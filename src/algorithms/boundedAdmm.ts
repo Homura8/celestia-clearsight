@@ -1,0 +1,348 @@
+import { LinearRgbImage } from '../optics/chromatic';
+import { normalizedCsfWeight } from '../optics/csf';
+import { fft2d } from '../optics/fft';
+import { PsfResult } from '../optics/types';
+import {
+  createPaddedWorkspace,
+  cropPaddedPlane,
+  kernelToOtf,
+  reflectPadPlane,
+} from './linearConvolve';
+import { AlgorithmParams, AlgorithmResult } from './types';
+
+interface AdmmOptions {
+  useCsfWeighting: boolean;
+  luminanceCdM2: number;
+  pixelsPerDegree: number;
+}
+
+/**
+ * Solve the physically box-constrained convex pre-compensation problem for a single linear plane:
+ *
+ *   min_{0 <= X <= 1}  0.5 * || F^{-1}( W(w) * (K(w)*X(w) - T(w)) ) ||_2^2 + lambda_TV * ||nabla X||_1
+ *
+ * Solved via Alternating Direction Method of Multipliers (ADMM / Half-Quadratic Splitting):
+ *   Variables:
+ *     X: primal image updated analytically in Fourier domain (1 FFT + 1 IFFT per iteration)
+ *     Z: box-constrained projection onto [0, 1] (enforces physical display bounds inside optimization!)
+ *     Wx, Wy: gradient auxiliary variables updated via L1 soft thresholding (controls Gibbs ringing!)
+ *
+ * When `useCsfWeighting = false`: implements Montalto et al. (2015) / PyOLimp HQS-PC bounded TV solver.
+ * When `useCsfWeighting = true`: implements ClearSight Perceptual CSF-Weighted Bounded ADMM,
+ * weighting spatial frequencies by Barten's human Contrast Sensitivity Function W_CSF(u) so display
+ * dynamic range is focused on human-visible reading frequencies rather than wasted on OTF nulls
+ * or frequencies above visual resolution.
+ */
+function solveBoundedAdmmPlane(
+  src: Float32Array,
+  width: number,
+  height: number,
+  kernel: Float32Array,
+  kernelSize: number,
+  params: AlgorithmParams,
+  opts: AdmmOptions,
+  extraTvScale: number = 1.0
+): { plane: Float32Array; rawMin: number; rawMax: number; clippedCount: number } {
+  const ws = createPaddedWorkspace(width, height, kernelSize);
+  const { fftW, fftH } = ws;
+  const total = fftW * fftH;
+
+  // Apply controlled contrast headroom in linear light:
+  // T = c_low + (c_high - c_low) * Y, giving room at dark/bright edges for physical counter-edges
+  const head = Math.max(0, Math.min(0.28, params.contrastHeadroom * params.strength));
+  const cLow = head * 0.65; // Slightly less lift on blacks preserves dark text ink legibility!
+  const cHigh = 1 - head;
+  const cSpan = cHigh - cLow;
+
+  const targetSmall = new Float32Array(width * height);
+  for (let i = 0; i < targetSmall.length; i++) {
+    targetSmall[i] = cLow + cSpan * src[i];
+  }
+
+  const targetPad = reflectPadPlane(targetSmall, ws);
+
+  // Precompute FFT(T) and OTF(K)
+  const tRe = new Float64Array(targetPad);
+  const tIm = new Float64Array(total);
+  fft2d(tRe, tIm, fftW, fftH, false);
+
+  const otf = kernelToOtf(kernel, kernelSize, fftW, fftH);
+  const kRe = otf.re;
+  const kIm = otf.im;
+
+  // Precompute spectral weights W^2, numerator W^2 * K* * T, and ADMM denominator
+  // Penalty weights scale gracefully with `strength`
+  const strength = Math.max(0.05, Math.min(1.0, params.strength));
+  const lambdaTv = Math.max(1e-4, params.tvWeight * extraTvScale * (1.5 - 0.8 * strength));
+  const rhoZ = 0.08 + 0.35 * (1 - strength); // Box-constraint coupling
+  const rhoW = Math.max(0.04, lambdaTv * 14); // Gradient TV splitting weight
+
+  const rhsDataRe = new Float64Array(total);
+  const rhsDataIm = new Float64Array(total);
+  const invDenom = new Float64Array(total);
+  const dxReTable = new Float64Array(fftW);
+  const dxImTable = new Float64Array(fftW);
+  const dyReTable = new Float64Array(fftH);
+  const dyImTable = new Float64Array(fftH);
+
+  // Forward difference filter FFTs: D_x = [1, -1] => 1 - exp(+i*wx) or 1 - exp(-i*wx)
+  // Using spatial diff: (Dx x)[n] = x[(n+1)%N] - x[n] => FFT multiplier: exp(+i*w) - 1
+  for (let x = 0; x < fftW; x++) {
+    const wx = (2 * Math.PI * x) / fftW;
+    dxReTable[x] = Math.cos(wx) - 1;
+    dxImTable[x] = Math.sin(wx);
+  }
+  for (let y = 0; y < fftH; y++) {
+    const wy = (2 * Math.PI * y) / fftH;
+    dyReTable[y] = Math.cos(wy) - 1;
+    dyImTable[y] = Math.sin(wy);
+  }
+
+  const dfX = opts.pixelsPerDegree / fftW;
+  const dfY = opts.pixelsPerDegree / fftH;
+  const halfW = fftW >> 1;
+  const halfH = fftH >> 1;
+
+  for (let y = 0; y < fftH; y++) {
+    const sy = y <= halfH ? y : y - fftH;
+    const fy = sy * dfY;
+    const dyr = dyReTable[y];
+    const dyi = dyImTable[y];
+    const dy2 = dyr * dyr + dyi * dyi;
+    const rowOff = y * fftW;
+
+    for (let x = 0; x < fftW; x++) {
+      const sx = x <= halfW ? x : x - fftW;
+      const fx = sx * dfX;
+      const dxr = dxReTable[x];
+      const dxi = dxImTable[x];
+      const dx2 = dxr * dxr + dxi * dxi;
+      const idx = rowOff + x;
+
+      let w2 = 1.0;
+      if (opts.useCsfWeighting) {
+        const freqCpd = Math.hypot(fx, fy);
+        // Normalized Barten CSF weight (keeps DC = 1.0, prioritizes 1-14 cpd reading band,
+        // tapers weights above visual acuity limit to avoid wasting dynamic range on invisible frequencies)
+        const w = normalizedCsfWeight(freqCpd, opts.luminanceCdM2, 0.12);
+        w2 = w * w;
+      }
+
+      const hr = kRe[idx];
+      const hi = kIm[idx];
+      const h2 = hr * hr + hi * hi;
+
+      // W^2 * K* * T
+      const tr = tRe[idx];
+      const ti = tIm[idx];
+      rhsDataRe[idx] = w2 * (hr * tr + hi * ti);
+      rhsDataIm[idx] = w2 * (hr * ti - hi * tr);
+
+      invDenom[idx] = 1.0 / (w2 * h2 + rhoZ + rhoW * (dx2 + dy2));
+    }
+  }
+
+  // Initialize primal/dual ADMM variables at target image
+  const xCur = new Float64Array(targetPad);
+  const zCur = new Float64Array(targetPad);
+  const uZ = new Float64Array(total);
+  const wX = new Float64Array(total);
+  const wY = new Float64Array(total);
+  const uX = new Float64Array(total);
+  const uY = new Float64Array(total);
+
+  // Reusable scratch buffers
+  const bufRe = new Float64Array(total);
+  const bufIm = new Float64Array(total);
+  const tvThresh = lambdaTv / rhoW;
+  const iterations = Math.max(3, Math.min(30, Math.round(params.admmIterations)));
+
+  let rawMin = Infinity;
+  let rawMax = -Infinity;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    // --- Step 1: X-update (exact closed-form Fourier solve) ---
+    // Spatial RHS = rhoZ * (Z - uZ) + rhoW * (D_x^T (wX - uX) + D_y^T (wY - uY))
+    // Note: adjoint of forward difference (x[n+1] - x[n]) is backward divergence (v[n-1] - v[n])
+    for (let y = 0; y < fftH; y++) {
+      const yPrev = y === 0 ? fftH - 1 : y - 1;
+      const rowOff = y * fftW;
+      const prevRowOff = yPrev * fftW;
+      for (let x = 0; x < fftW; x++) {
+        const xPrev = x === 0 ? fftW - 1 : x - 1;
+        const idx = rowOff + x;
+        const idxLeft = rowOff + xPrev;
+        const idxUp = prevRowOff + x;
+
+        const divX = (wX[idxLeft] - uX[idxLeft]) - (wX[idx] - uX[idx]);
+        const divY = (wY[idxUp] - uY[idxUp]) - (wY[idx] - uY[idx]);
+        bufRe[idx] = rhoZ * (zCur[idx] - uZ[idx]) + rhoW * (divX + divY);
+        bufIm[idx] = 0;
+      }
+    }
+
+    fft2d(bufRe, bufIm, fftW, fftH, false);
+
+    for (let i = 0; i < total; i++) {
+      const invD = invDenom[i];
+      bufRe[i] = (rhsDataRe[i] + bufRe[i]) * invD;
+      bufIm[i] = (rhsDataIm[i] + bufIm[i]) * invD;
+    }
+
+    fft2d(bufRe, bufIm, fftW, fftH, true);
+    xCur.set(bufRe);
+
+    // Track unconstrained X range on the first iteration for transparency diagnostics
+    if (iter === 0) {
+      for (let y = 0; y < height; y++) {
+        const rowOff = (y + ws.pad) * fftW + ws.pad;
+        for (let x = 0; x < width; x++) {
+          const v = xCur[rowOff + x];
+          if (v < rawMin) rawMin = v;
+          if (v > rawMax) rawMax = v;
+        }
+      }
+    }
+
+    // --- Step 2: Z-update (exact [0, 1] physical display projection) + uZ dual update ---
+    for (let i = 0; i < total; i++) {
+      const v = xCur[i] + uZ[i];
+      const zNew = v < 0 ? 0 : v > 1 ? 1 : v;
+      zCur[i] = zNew;
+      uZ[i] = v - zNew;
+    }
+
+    // --- Step 3: W-update (isotropic TV shrinkage for directional ringing suppression) + uW dual update ---
+    for (let y = 0; y < fftH; y++) {
+      const yNext = y === fftH - 1 ? 0 : y + 1;
+      const rowOff = y * fftW;
+      const nextRowOff = yNext * fftW;
+      for (let x = 0; x < fftW; x++) {
+        const xNext = x === fftW - 1 ? 0 : x + 1;
+        const idx = rowOff + x;
+
+        const gx = xCur[rowOff + xNext] - xCur[idx];
+        const gy = xCur[nextRowOff + x] - xCur[idx];
+        const vx = gx + uX[idx];
+        const vy = gy + uY[idx];
+        const mag = Math.hypot(vx, vy);
+
+        let wxNew = 0;
+        let wyNew = 0;
+        if (mag > tvThresh) {
+          const scale = (mag - tvThresh) / mag;
+          wxNew = vx * scale;
+          wyNew = vy * scale;
+        }
+        wX[idx] = wxNew;
+        wY[idx] = wyNew;
+        uX[idx] = vx - wxNew;
+        uY[idx] = vy - wyNew;
+      }
+    }
+  }
+
+  // Return Z (strictly feasible in [0, 1]) cropped to original image region
+  const plane = cropPaddedPlane(zCur, ws, true);
+  let clippedCount = 0;
+  for (let i = 0; i < plane.length; i++) {
+    if (plane[i] <= 0.001 || plane[i] >= 0.999) clippedCount++;
+  }
+
+  return { plane, rawMin, rawMax, clippedCount };
+}
+
+/**
+ * Run either:
+ * - 'bounded-tv-admm' (Montalto 2015 / PyOLimp HQS-PC bounded TV solver), or
+ * - 'csf-perceptual-admm' (ClearSight Barten CSF-weighted + chroma-stabilized bounded ADMM).
+ */
+export function runBoundedAdmmPrecompensation(
+  src: LinearRgbImage,
+  psf: PsfResult,
+  params: AlgorithmParams,
+  options: { useCsfWeighting: boolean; luminanceCdM2: number }
+): AlgorithmResult {
+  const t0 = performance.now();
+  const { width, height } = src;
+  const n = width * height;
+
+  const admmOpts: AdmmOptions = {
+    useCsfWeighting: options.useCsfWeighting,
+    luminanceCdM2: options.luminanceCdM2,
+    pixelsPerDegree: psf.residual.pixelsPerDegree,
+  };
+
+  // In CSF-perceptual mode, slightly boost TV regularization on blue channel (lower cone density
+  // and stronger chromatic defocus in myopia) to suppress unpleasant blue/yellow chromatic halos
+  const rTvScale = options.useCsfWeighting ? 1.05 : 1.0;
+  const gTvScale = 1.0;
+  const bTvScale = options.useCsfWeighting ? 1.35 : 1.0;
+
+  const resR = solveBoundedAdmmPlane(
+    src.r,
+    width,
+    height,
+    psf.channels[0],
+    psf.size,
+    params,
+    admmOpts,
+    rTvScale
+  );
+  const resG = solveBoundedAdmmPlane(
+    src.g,
+    width,
+    height,
+    psf.channels[1],
+    psf.size,
+    params,
+    admmOpts,
+    gTvScale
+  );
+  const resB = solveBoundedAdmmPlane(
+    src.b,
+    width,
+    height,
+    psf.channels[2],
+    psf.size,
+    params,
+    admmOpts,
+    bTvScale
+  );
+
+  // For CSF-perceptual mode, gently damp excessive chromatic overshoot relative to luminance
+  // so grayscale/black-on-white text doesn't pick up distracting cyan/orange LCA fringes
+  // while still allowing moderate chromatic correction.
+  if (options.useCsfWeighting) {
+    for (let i = 0; i < n; i++) {
+      const origChroma =
+        Math.abs(src.r[i] - src.g[i]) + Math.abs(src.b[i] - src.g[i]);
+      if (origChroma < 0.03) {
+        // Near-achromatic source pixel (e.g. text/UI): damp excessive RGB divergence toward
+        // luminance to prevent jarring cyan/magenta chromatic fringes on black-and-white text
+        // while retaining mild longitudinal chromatic compensation.
+        const lum = 0.2126 * resR.plane[i] + 0.7152 * resG.plane[i] + 0.0722 * resB.plane[i];
+        const damp = 0.65;
+        resR.plane[i] = resR.plane[i] * (1 - damp) + lum * damp;
+        resG.plane[i] = resG.plane[i] * (1 - damp) + lum * damp;
+        resB.plane[i] = resB.plane[i] * (1 - damp) + lum * damp;
+      }
+    }
+  }
+
+  return {
+    algorithmId: options.useCsfWeighting ? 'csf-perceptual-admm' : 'bounded-tv-admm',
+    displayed: {
+      width,
+      height,
+      r: resR.plane,
+      g: resG.plane,
+      b: resB.plane,
+    },
+    computeTimeMs: performance.now() - t0,
+    preClipMin: Math.min(resR.rawMin, resG.rawMin, resB.rawMin),
+    preClipMax: Math.max(resR.rawMax, resG.rawMax, resB.rawMax),
+    clippedFraction: (resR.clippedCount + resG.clippedCount + resB.clippedCount) / (3 * n),
+    iterationsUsed: Math.max(3, Math.min(30, Math.round(params.admmIterations))),
+  };
+}

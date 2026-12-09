@@ -1,2 +1,103 @@
-# celestia-clearsight
-Celestia ClearSight - Personalised computational vision accessibility
+# Celestia ClearSight — Optical Lab
+
+> **Experimental Accessibility Research Prototype:** Celestia ClearSight is an experimental computational vision accessibility research tool. It is **not** a medical device, does not diagnose or treat ocular conditions, and does **not** replace prescribed eyeglasses, contact lenses, or professional eye care. All prescriptions, screenshots, uploaded images, and reading-test records remain strictly local in your browser.
+
+**Celestia ClearSight** investigates whether personalised, software-only optical pre-compensation on ordinary consumer displays can genuinely improve readability for people with refractive and focusing impairments—covering **myopia**, **hyperopia**, **presbyopia**, **regular astigmatism**, and their **combinations**—and honestly compares optical pre-compensation against conventional accessibility adaptations (magnification, bold/wider typography, positive polarity, high contrast, and unsharp masking) before investing in a real-time Android accessibility filter.
+
+---
+
+## Quick Start (Reproducible Setup)
+
+**Requirements:** Node.js ≥ 20 (tested on Node v26 / npm 12) and Python 3 (optional, for independent analytical cross-validation).
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Launch the interactive ClearSight Optical Lab (desktop & mobile responsive)
+npm run dev
+
+# 3. Run the analytical physics & algorithm unit test suite (21 tests)
+npm test
+
+# 4. Run the independent Python vs. TypeScript optical cross-validation (15 checks)
+python3 scripts/cross_validate_reference.py
+
+# 5. Run the reproducible 6-condition × 9-algorithm optical benchmark
+npm run benchmark
+
+# 6. Typecheck and build production bundle
+npm run build
+```
+
+---
+
+## What ClearSight Optical Lab Includes
+
+### 1. Physically Grounded Optical Engine (`src/optics/`)
+- **Clinical Prescription & Accommodation (`prescription.ts`)**:
+  - Minus- and plus-cylinder clinical transposition.
+  - Independent per-meridian vertex-distance conversion ($F_c = F_s / (1 - d_v F_s)$) from spectacle plane to corneal/entrance-pupil plane.
+  - Thibos power vectors $(M, J_0, J_{45})$ and blur strength $B = \sqrt{M^2 + J_0^2 + J_{45}^2}$.
+  - Unified residual refractive error $\Delta P(\theta) = -F_c(\theta) + A - 1/z_d$ across myopia, hyperopia, presbyopia, and regular astigmatism, with Hofstetter age-based or manual accommodation, sustained-comfort lag modeling, and **binocular mismatch analysis** (OD vs. OS).
+- **Wavefront Fourier Optics & Chromatic Modeling (`zernike.ts`, `chromatic.ts`, `psf.ts`, `fft.ts`)**:
+  - Exact OSA/ANSI Z80.28 orthonormal Zernike polynomials (2nd-order defocus/astigmatism + extensible 3rd/4th-order coma, trefoil, and spherical aberration).
+  - Polychromatic RGB Fraunhofer PSF incorporating **Thibos (1992) / Marimont & Wandell (1994) longitudinal chromatic aberration (LCA)**, optional **Stiles–Crawford cone apodization**, and automatic Nyquist phase-sampling checks.
+  - Strictly **linear-light IEC 61966-2-1 sRGB EOTF/OETF** processing and Hunt–Pointer–Estevez LMS cone transforms.
+  - Comparative PSF toggles (**Wave Polychromatic**, **Wave Monochromatic**, **Geometric Pillbox**, **Gaussian Approx**) to expose why Gaussian blur misses real ocular MTF zero crossings and phase reversals.
+- **Human Visual System Modeling (`csf.ts`)**:
+  - **Barten (1999/2003) Contrast Sensitivity Function** in cycles per degree (cpd) and **Watson–Yellott (2012) pupil diameter vs. luminance/age/polarity** model (capturing the positive-polarity pupil constriction advantage).
+
+### 2. Pre-Compensation Algorithms & Fair Accessibility Baselines (`src/algorithms/`, `src/gpu/`)
+All methods output physically valid display signals strictly in linear `[0, 1]` and are evaluated through the **exact same optical forward PSF**:
+- **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`)**: Convex box-constrained `[0, 1]` ADMM solver weighting retinal fidelity by Barten CSF with polychromatic LCA support, linear headroom budgeting, TV ringing control, and achromatic text chroma damping.
+- **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast Fourier ADMM realization of Montalto et al. (2015) / PyOLimp HQS-PC box-constrained total-variation pre-compensation.
+- **Real-Time Compact FIR Shader (`realtime-fir` + `src/gpu/webglFilter.ts`)**: 15×15 personalized CSF-regularized spatial inverse filter executing in a single linear-light **WebGL2 fragment shader pass** (`< 0.10 ms/frame` on Apple Silicon Metal; 60+ fps mobile GPU prototype).
+- **Wiener + Linear Rescaling (`wiener-affine`) & Hard Clipping (`wiener-clipped`)**: Alonso (2005) / Huang (2012) baselines exposing dynamic-range burst, contrast collapse, and clipping halos.
+- **Contrast–Ringing Tone-Mapped Deconvolution (`ji-tonemap`)**: Ji et al. (CVPR 2014) mode-anchored tone-mapping trade-off.
+- **Conventional Accessibility Baselines**: Non-personalized **Unsharp Mask**, **High-Contrast Boost**, plus live **Bold + Wider Tracking**, **1.32× Magnified Typography**, and **Positive vs. Negative Polarity** comparisons.
+
+### 3. Five Interactive Lab Workspaces (`src/ui/`)
+Switchable between **Guided Mode** (plain-language presets & essential controls) and **Scientific Lab Mode** (full clinical, Zernike HOA, PSF model, and solver controls):
+1. **Optical Lab & Compare**: Retinal Simulation 4-Up (with optional Fellow-Eye binocular mismatch simulation), Direct Real-Eye Uncorrected Viewing (vs. Bold/Magnified baselines), Split Curtain, Live WebGL2 GPU mode, 5 procedural test stimuli (including high-risk dosages/digits & multilingual text), custom text, and 100%-local image upload.
+2. **PSF, MTF & Benchmarks**: Linear/Log/RGB 2D PSF viewer, SVG MTF & Barten CSF plot with **First OTF Zero Crossing** marker, one-click 9-algorithm comparison table, and **Parameter Mismatch Robustness Sweeps** (defocus ±0.75 D, distance ±15 cm, pupil ±1.5 mm).
+3. **Screen & Eye Calibration**: ISO/IEC 7810 ID-1 credit-card physical PPI/PPD calibrator, Astigmatism Clock-Dial screening, Duochrome red–green focus direction check, and live 5-diopter uncorrected visual sweep.
+4. **Uncorrected Readability Lab (Human Evaluation)**: Randomized **ISO Landolt C Optotype Acuity** (optional blind A–E labels, arrow-key or tap input) and **MNREAD-inspired 60-character Continuous Reading Performance Test** computing **RA, MRS, CPS, and RAI** with local JSON export.
+5. **Science, Limits & Android**: Concise in-app reference of optical equations, physical limits, literature findings, and Android portability blueprint.
+
+---
+
+## Architecture & Repository Layout
+
+```text
+celestia-clearsight/
+├── src/
+│   ├── optics/          # Pure TS optical physics (Rx, vertex, power vectors, Zernike, LCA, CSF, FFT, PSF/MTF)
+│   ├── algorithms/      # Linear-light convolution, ADMM solvers, Wiener, Ji, compact FIR, baselines
+│   ├── gpu/             # WebGL2 single-pass linear-light real-time shader + frame timer
+│   ├── metrics/         # Retinal PSNR/SSIM/CSF-error/Edge/Contrast/Ringing, mismatch sweeps, MNREAD scoring
+│   ├── stimuli/         # Procedural text/dosage, mobile UI, Sloan/Landolt C, Siemens Star, natural scene
+│   ├── worker/          # Off-main-thread Web Worker compute pipeline
+│   └── ui/components/   # Dual-mode Optical Lab UI workspaces
+├── tests/               # Analytical optics validation (15 tests) & algorithm/MNREAD tests (6 tests)
+├── scripts/
+│   ├── cross_validate_reference.py  # Independent Python verification of optical equations (0.00e+00 err)
+│   └── run_benchmark.ts             # Reproducible 6-condition × 9-algorithm benchmark CLI
+└── docs/
+    ├── RESEARCH_AND_VALIDATION.md   # Literature review, independent findings, benchmark tables & limits
+    └── ANDROID_ARCHITECTURE.md      # Rootless Android accessibility filter portability analysis
+```
+
+---
+
+## Key Documentation
+
+- **Scientific Analysis, Validation & Limitations**: [docs/RESEARCH_AND_VALIDATION.md](docs/RESEARCH_AND_VALIDATION.md)
+- **Future Android Portability Architecture**: [docs/ANDROID_ARCHITECTURE.md](docs/ANDROID_ARCHITECTURE.md)
+
+---
+
+## External Resources & Licensing Verification
+
+- **PyOLimp** (`pyolimp/pyolimp`, verified **MIT License**) and **ChromaCorrect** (`complight/ChromaCorrect`, verified **MIT License**) were inspected as scientific reference implementations and critically audited (see [docs/RESEARCH_AND_VALIDATION.md](docs/RESEARCH_AND_VALIDATION.md) for documented optical discrepancies discovered during review).
+- All optical physics, FFT, solver, shader, metric, and UI code in Celestia ClearSight was authored independently from first principles with zero external optical or neural-weight dependencies.
