@@ -16,6 +16,7 @@ import {
   linearRgbToRgba,
   OpticalConfig,
   OpticalModelReliability,
+  PhysicalCalibrationStatus,
   PsfResult,
   resolveMatchingPsf,
   rgbaToLinearRgb,
@@ -24,6 +25,7 @@ import {
   computeOpticalFingerprint,
   computeParamsFingerprint,
 } from '../../optics/profileValidation';
+import { ComputeWorkerClient, SupersededRequestError } from '../../worker/client';
 import {
   LandoltDirection,
   LandoltTrialGeometry,
@@ -53,6 +55,9 @@ interface ReadabilityWorkspaceProps {
   psf: PsfResult | null;
   psfFingerprint: string | null;
   algoParams: AlgorithmParams;
+  calibrationStatus: PhysicalCalibrationStatus;
+  onOpenCalibration?: () => void;
+  workerClient: ComputeWorkerClient | null;
 }
 
 type LandoltConditionId =
@@ -106,6 +111,7 @@ interface TrialRunSnapshot<TCond extends string> {
   paramsFingerprint: string;
   modelReliability: OpticalModelReliability;
   capturedEnergyFraction: number;
+  calibrationStatusAtStart: PhysicalCalibrationStatus;
   startedAtIso: string;
 }
 
@@ -128,6 +134,9 @@ interface LandoltRunRecord {
   configFingerprint: string;
   paramsFingerprint: string;
   modelReliability: OpticalModelReliability;
+  physicalScaleValidAtStart: boolean;
+  physicalScaleStateAtStart: PhysicalCalibrationStatus['state'];
+  scaleChangedDuringRun: boolean;
   startedAtIso: string;
 }
 
@@ -139,6 +148,9 @@ interface ReadingRunRecord {
   configFingerprint: string;
   paramsFingerprint: string;
   modelReliability: OpticalModelReliability;
+  physicalScaleValidAtStart: boolean;
+  physicalScaleStateAtStart: PhysicalCalibrationStatus['state'];
+  scaleChangedDuringRun: boolean;
   sentenceReused: boolean;
   startedAtIso: string;
 }
@@ -189,6 +201,9 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   psf,
   psfFingerprint,
   algoParams,
+  calibrationStatus,
+  onOpenCalibration,
+  workerClient,
 }) => {
   const [subTest, setSubTest] = useState<'landolt' | 'mnread'>('landolt');
   const [blindMode, setBlindMode] = useState(true);
@@ -246,6 +261,8 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   const [landoltConsecFails, setLandoltConsecFails] = useState(0);
   const [landoltComfort, setLandoltComfort] = useState(3);
   const [landoltGeom, setLandoltGeom] = useState<LandoltTrialGeometry | null>(null);
+  const [landoltFiltering, setLandoltFiltering] = useState(false);
+  const [landoltScaleChangedDuringRun, setLandoltScaleChangedDuringRun] = useState(false);
   const [landoltResults, setLandoltResults] = useState<
     Partial<Record<LandoltConditionId, LandoltRunRecord>>
   >({});
@@ -269,6 +286,8 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   const [readingTrials, setReadingTrials] = useState<MnreadTrial[]>([]);
   const [readingComfort, setReadingComfort] = useState(3);
   const [readingGeom, setReadingGeom] = useState<MnreadSentenceGeometry | null>(null);
+  const [readingFiltering, setReadingFiltering] = useState(false);
+  const [readingScaleChangedDuringRun, setReadingScaleChangedDuringRun] = useState(false);
   const [readingResults, setReadingResults] = useState<
     Partial<Record<ReadingConditionId, ReadingRunRecord>>
   >({});
@@ -280,6 +299,38 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   const landoltActive = landoltPhase === 'running';
   const readingRunning =
     readingPhase === 'masked' || readingPhase === 'timing' || readingPhase === 'scoring';
+
+  // Abort any queued trial worker jobs if the user leaves the Readability Lab cleanly
+  useEffect(() => {
+    return () => {
+      workerClient?.cancelTrialJobs();
+    };
+  }, [workerClient]);
+
+  // Detect mid-run physical scale / zoom / display changes during active runs
+  useEffect(() => {
+    if (!landoltActive || !landoltSnapshot) return;
+    if (
+      calibrationStatus.state !== landoltSnapshot.calibrationStatusAtStart.state ||
+      calibrationStatus.isValidPhysicalScale !==
+        landoltSnapshot.calibrationStatusAtStart.isValidPhysicalScale ||
+      calibrationStatus.shortLabel !== landoltSnapshot.calibrationStatusAtStart.shortLabel
+    ) {
+      setLandoltScaleChangedDuringRun(true);
+    }
+  }, [landoltActive, landoltSnapshot, calibrationStatus]);
+
+  useEffect(() => {
+    if (!readingRunning || !readingSnapshot) return;
+    if (
+      calibrationStatus.state !== readingSnapshot.calibrationStatusAtStart.state ||
+      calibrationStatus.isValidPhysicalScale !==
+        readingSnapshot.calibrationStatusAtStart.isValidPhysicalScale ||
+      calibrationStatus.shortLabel !== readingSnapshot.calibrationStatusAtStart.shortLabel
+    ) {
+      setReadingScaleChangedDuringRun(true);
+    }
+  }, [readingRunning, readingSnapshot, calibrationStatus]);
 
   const makeFrozenSnapshot = <TCond extends string>(cond: TCond): TrialRunSnapshot<TCond> => {
     const frozenCfg = cloneOpticalConfig(config);
@@ -296,6 +347,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       paramsFingerprint: computeParamsFingerprint('csf-perceptual-admm', frozenParams),
       modelReliability: frozenPsf.modelReliability,
       capturedEnergyFraction: frozenPsf.capturedEnergyFraction,
+      calibrationStatusAtStart: { ...calibrationStatus },
       startedAtIso: new Date().toISOString(),
     };
   };
@@ -319,6 +371,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   };
 
   const startLandolt = () => {
+    workerClient?.cancelTrialJobs();
     if (!sessionFingerprint) setSessionFingerprint(currentFullFp);
     const snap = makeFrozenSnapshot(activeLandoltCond);
     setLandoltSnapshot(snap);
@@ -329,36 +382,111 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
     setLandoltResponses([]);
     setLandoltConsecFails(0);
     setLandoltComfort(3);
+    setLandoltScaleChangedDuringRun(false);
+    // Lock responses synchronously before the worker effect runs for compensated conditions
+    setLandoltFiltering(Boolean(workerClient && activeLandoltCond !== 'unmodified'));
     setLandoltPhase('running');
   };
 
   // Render active Landolt C optotype STRICTLY from the frozen run snapshot (never reactive sidebar!)
+  // Executes compensation off the main thread via trialWorker so mobile UI stays responsive.
   useEffect(() => {
     if (landoltPhase !== 'running' || !landoltCanvasRef.current || !landoltSnapshot) return;
     const lm = LANDOLT_LEVELS_LOGMAR[landoltLevelIdx];
     const dir = landoltLevelDirs[landoltTrialInLevel];
     if (lm === undefined || !dir) return;
 
+    let cancelled = false;
+    const targetCanvas = landoltCanvasRef.current;
+    const offscreen = document.createElement('canvas');
     const geom = renderLandoltTrialCanvas(
-      landoltCanvasRef.current,
+      offscreen,
       lm,
       landoltSnapshot.psf.residual.pixelsPerDegree,
       dir,
       landoltSnapshot.config.polarity
     );
+    setLandoltGeom(geom);
+
+    const paintCanvas = (rgba: Uint8ClampedArray) => {
+      if (cancelled) return;
+      targetCanvas.width = geom.width;
+      targetCanvas.height = geom.height;
+      targetCanvas
+        .getContext('2d')
+        ?.putImageData(new ImageData(new Uint8ClampedArray(rgba), geom.width, geom.height), 0, 0);
+    };
+
+    const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+    if (!offCtx) return;
+    const rawRgba = offCtx.getImageData(0, 0, geom.width, geom.height).data;
+
+    if (landoltSnapshot.conditionId === 'unmodified') {
+      paintCanvas(rawRgba);
+      setLandoltFiltering(false);
+      return;
+    }
+
+    if (workerClient) {
+      setLandoltFiltering(true);
+      workerClient
+        .filterStimulus({
+          rgba: rawRgba,
+          width: geom.width,
+          height: geom.height,
+          config: landoltSnapshot.config,
+          psf: landoltSnapshot.psf,
+          algorithmId: landoltSnapshot.conditionId,
+          params: landoltSnapshot.algoParams,
+        })
+        .then((resp) => {
+          if (cancelled) return;
+          paintCanvas(resp.rgba);
+          setLandoltFiltering(false);
+        })
+        .catch((err) => {
+          if (cancelled || err instanceof SupersededRequestError) return;
+          // Graceful local fallback if worker crashed unexpectedly
+          applyAlgorithmToCanvas(
+            offscreen,
+            landoltSnapshot.conditionId,
+            landoltSnapshot.config,
+            landoltSnapshot.psf,
+            landoltSnapshot.algoParams
+          );
+          const fallbackRgba = offCtx.getImageData(0, 0, geom.width, geom.height).data;
+          paintCanvas(fallbackRgba);
+          setLandoltFiltering(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     applyAlgorithmToCanvas(
-      landoltCanvasRef.current,
+      offscreen,
       landoltSnapshot.conditionId,
       landoltSnapshot.config,
       landoltSnapshot.psf,
       landoltSnapshot.algoParams
     );
-    setLandoltGeom(geom);
-  }, [landoltPhase, landoltLevelIdx, landoltTrialInLevel, landoltLevelDirs, landoltSnapshot]);
+    paintCanvas(offCtx.getImageData(0, 0, geom.width, geom.height).data);
+    setLandoltFiltering(false);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    landoltPhase,
+    landoltLevelIdx,
+    landoltTrialInLevel,
+    landoltLevelDirs,
+    landoltSnapshot,
+    workerClient,
+  ]);
 
   const recordLandoltAnswer = useCallback(
     (dir: LandoltDirection) => {
-      if (landoltPhase !== 'running' || !landoltSnapshot) return;
+      if (landoltPhase !== 'running' || !landoltSnapshot || landoltFiltering) return;
       const lm = LANDOLT_LEVELS_LOGMAR[landoltLevelIdx];
       const expected = landoltLevelDirs[landoltTrialInLevel];
       if (lm === undefined || !expected) return;
@@ -380,6 +508,9 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       setLandoltResponses(nextResponses);
 
       if (landoltTrialInLevel + 1 < LANDOLT_TRIALS_PER_LEVEL) {
+        if (workerClient && landoltSnapshot.conditionId !== 'unmodified') {
+          setLandoltFiltering(true);
+        }
         setLandoltTrialInLevel((t) => t + 1);
       } else {
         const levelCorrect = nextResponses.filter(
@@ -395,8 +526,12 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
           landoltLevelIdx + 1 >= LANDOLT_LEVELS_LOGMAR.length
         ) {
           // Move to POST-RUN comfort rating before saving record
+          setLandoltFiltering(false);
           setLandoltPhase('comfort');
         } else {
+          if (workerClient && landoltSnapshot.conditionId !== 'unmodified') {
+            setLandoltFiltering(true);
+          }
           setLandoltLevelIdx((l) => l + 1);
           setLandoltTrialInLevel(0);
           setLandoltLevelDirs(drawIidUniform(DIRECTIONS, LANDOLT_TRIALS_PER_LEVEL));
@@ -406,12 +541,14 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
     [
       landoltPhase,
       landoltSnapshot,
+      landoltFiltering,
       landoltLevelIdx,
       landoltTrialInLevel,
       landoltLevelDirs,
       landoltResponses,
       landoltConsecFails,
       landoltGeom,
+      workerClient,
     ]
   );
 
@@ -437,12 +574,16 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       configFingerprint: landoltSnapshot.configFingerprint,
       paramsFingerprint: landoltSnapshot.paramsFingerprint,
       modelReliability: landoltSnapshot.modelReliability,
+      physicalScaleValidAtStart: landoltSnapshot.calibrationStatusAtStart.isValidPhysicalScale,
+      physicalScaleStateAtStart: landoltSnapshot.calibrationStatusAtStart.state,
+      scaleChangedDuringRun: landoltScaleChangedDuringRun,
       startedAtIso: landoltSnapshot.startedAtIso,
     };
     const nextResults = { ...landoltResults, [landoltSnapshot.conditionId]: record };
     setLandoltResults(nextResults);
     setLandoltPhase('idle');
     setLandoltSnapshot(null);
+    setLandoltScaleChangedDuringRun(false);
 
     // Suggest next uncompleted condition in counterbalanced order
     const nextCond = landoltOrder.find((id) => !nextResults[id]);
@@ -452,6 +593,9 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   useEffect(() => {
     if (landoltPhase !== 'running') return;
     const onKey = (e: KeyboardEvent) => {
+      if (landoltFiltering || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         recordLandoltAnswer('up');
@@ -468,10 +612,11 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [landoltPhase, recordLandoltAnswer]);
+  }, [landoltPhase, landoltFiltering, recordLandoltAnswer]);
 
   // --- MNREAD-STYLE READING FLOW (MASKED UNTIL CANVAS PAINTED, FROZEN SNAPSHOT) ---
   const startReadingRun = () => {
+    workerClient?.cancelTrialJobs();
     if (!sessionFingerprint) setSessionFingerprint(currentFullFp);
     const snap = makeFrozenSnapshot(activeReadingCond);
     const { deck, reused } = drawUniqueSentences(READING_LEVELS_LOGMAR.length);
@@ -486,6 +631,8 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
     setReadingErrors(0);
     setReadingComfort(3);
     setReadingGeom(null);
+    setReadingFiltering(false);
+    setReadingScaleChangedDuringRun(false);
   };
 
   useEffect(() => {
@@ -496,17 +643,21 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
     return () => window.clearInterval(id);
   }, [readingPhase, readingTimerStart]);
 
-  // Render sentence ONLY when revealed ('timing' phase) using FROZEN snapshot,
-  // and start timer ONLY AFTER synchronous filter computation & canvas paint complete!
+  // Render sentence ONLY when revealed ('timing' phase) using FROZEN snapshot.
+  // Compensation runs off-thread via trialWorker, and timer starts ONLY AFTER filtered pixels paint!
   useEffect(() => {
     if (readingPhase !== 'timing' || !readingCanvasRef.current || !readingSnapshot) return;
     const lm = READING_LEVELS_LOGMAR[readingStepIdx];
     const sentence = readingDeck[readingStepIdx];
     if (lm === undefined || !sentence) return;
 
+    let cancelled = false;
+    let rafId = 0;
+    const targetCanvas = readingCanvasRef.current;
+    const offscreen = document.createElement('canvas');
     const viewportW = Math.max(300, window.innerWidth - 64);
     const geom = renderMnreadSentenceCanvas(
-      readingCanvasRef.current,
+      offscreen,
       sentence,
       lm,
       readingSnapshot.psf.residual.pixelsPerDegree,
@@ -514,27 +665,81 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       readingSnapshot.conditionId === 'bold-tracked',
       viewportW
     );
+    setReadingGeom(geom);
+
+    const commitPixelsAndStartClock = (rgba: Uint8ClampedArray) => {
+      if (cancelled) return;
+      targetCanvas.width = geom.width;
+      targetCanvas.height = geom.height;
+      targetCanvas
+        .getContext('2d')
+        ?.putImageData(new ImageData(new Uint8ClampedArray(rgba), geom.width, geom.height), 0, 0);
+      setReadingFiltering(false);
+      rafId = requestAnimationFrame(() => {
+        if (!cancelled) {
+          setReadingTimerStart(performance.now());
+        }
+      });
+    };
+
+    const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+    if (!offCtx) return;
+    const rawRgba = offCtx.getImageData(0, 0, geom.width, geom.height).data;
+
+    if (
+      readingSnapshot.conditionId === 'unmodified' ||
+      readingSnapshot.conditionId === 'bold-tracked'
+    ) {
+      commitPixelsAndStartClock(rawRgba);
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+      };
+    }
+
+    if (workerClient) {
+      setReadingFiltering(true);
+      workerClient
+        .filterStimulus({
+          rgba: rawRgba,
+          width: geom.width,
+          height: geom.height,
+          config: readingSnapshot.config,
+          psf: readingSnapshot.psf,
+          algorithmId: readingSnapshot.conditionId,
+          params: readingSnapshot.algoParams,
+        })
+        .then((resp) => commitPixelsAndStartClock(resp.rgba))
+        .catch((err) => {
+          if (cancelled || err instanceof SupersededRequestError) return;
+          applyAlgorithmToCanvas(
+            offscreen,
+            readingSnapshot.conditionId,
+            readingSnapshot.config,
+            readingSnapshot.psf,
+            readingSnapshot.algoParams
+          );
+          commitPixelsAndStartClock(offCtx.getImageData(0, 0, geom.width, geom.height).data);
+        });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+      };
+    }
+
     applyAlgorithmToCanvas(
-      readingCanvasRef.current,
+      offscreen,
       readingSnapshot.conditionId,
       readingSnapshot.config,
       readingSnapshot.psf,
       readingSnapshot.algoParams
     );
-    setReadingGeom(geom);
-
-    // Start clock on the animation frame AFTER filtered pixels are committed to the canvas
-    let cancelled = false;
-    const rafId = requestAnimationFrame(() => {
-      if (!cancelled) {
-        setReadingTimerStart(performance.now());
-      }
-    });
+    commitPixelsAndStartClock(offCtx.getImageData(0, 0, geom.width, geom.height).data);
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
     };
-  }, [readingPhase, readingStepIdx, readingDeck, readingSnapshot]);
+  }, [readingPhase, readingStepIdx, readingDeck, readingSnapshot, workerClient]);
 
   const revealAndStartTimer = () => {
     setReadingElapsedSec(0);
@@ -553,6 +758,10 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
 
   const commitReadingStep = (abandoned: boolean) => {
     if (!readingSnapshot) return;
+    if (abandoned) {
+      workerClient?.cancelTrialJobs();
+      setReadingFiltering(false);
+    }
     const lm = READING_LEVELS_LOGMAR[readingStepIdx];
     if (!abandoned && (readingPhase !== 'scoring' || readingElapsedSec <= 0.1)) {
       return; // Never fabricate fallback duration!
@@ -593,6 +802,9 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       configFingerprint: readingSnapshot.configFingerprint,
       paramsFingerprint: readingSnapshot.paramsFingerprint,
       modelReliability: readingSnapshot.modelReliability,
+      physicalScaleValidAtStart: readingSnapshot.calibrationStatusAtStart.isValidPhysicalScale,
+      physicalScaleStateAtStart: readingSnapshot.calibrationStatusAtStart.state,
+      scaleChangedDuringRun: readingScaleChangedDuringRun,
       sentenceReused: readingRunReusedSentence,
       startedAtIso: readingSnapshot.startedAtIso,
     };
@@ -600,6 +812,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
     setReadingResults(nextResults);
     setReadingPhase('idle');
     setReadingSnapshot(null);
+    setReadingScaleChangedDuringRun(false);
 
     const nextCond = readingOrder.find((id) => !nextResults[id]);
     if (nextCond) setActiveReadingCond(nextCond);
@@ -613,6 +826,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       liveOpticalConfig: config,
       liveConfigFingerprint: currentOptFp,
       liveParamsFingerprint: currentParamsFp,
+      physicalCalibrationStatus: calibrationStatus,
       counterbalancedOrder: {
         landolt: landoltOrder,
         reading: readingOrder,
@@ -642,14 +856,19 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   };
 
   const resetAllSessions = () => {
+    workerClient?.cancelTrialJobs();
     setLandoltResults({});
     setReadingResults({});
     setSessionFingerprint(null);
     setRevealed(false);
     setLandoltPhase('idle');
     setLandoltSnapshot(null);
+    setLandoltFiltering(false);
+    setLandoltScaleChangedDuringRun(false);
     setReadingPhase('idle');
     setReadingSnapshot(null);
+    setReadingFiltering(false);
+    setReadingScaleChangedDuringRun(false);
     setLandoltBlindMap(createBlindMap(LANDOLT_CONDITIONS.map((c) => c.id)));
     setReadingBlindMap(createBlindMap(READING_CONDITIONS.map((c) => c.id)));
     const newLOrder = fisherYatesShuffle(LANDOLT_CONDITIONS.map((c) => c.id));
@@ -673,12 +892,29 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   return (
     <div className="workspace">
       <div className="callout-warn">
-        <strong>Experimental Uncorrected Human Readability Lab (Non-Clinical):</strong> Simulated
-        retinal SSIM does not guarantee easier human reading. Calibrate your screen PPI first,
-        remove eyewear, position at <span className="mono">{config.viewingDistanceCm} cm</span>, and
-        compare conditions at strict <strong>1:1 CSS pixels</strong>. Active runs freeze their
-        optical snapshot and score on actual rendered angular sizes. All records stay local.
+        <div>
+          <strong>Experimental Uncorrected Human Readability Lab (Non-Clinical):</strong> Simulated
+          retinal SSIM does not guarantee easier human reading. Calibrate your screen PPI first,
+          remove eyewear, position at <span className="mono">{config.viewingDistanceCm} cm</span>, and
+          compare conditions at strict <strong>1:1 CSS pixels</strong>. Active runs freeze their
+          optical snapshot and score on actual rendered angular sizes. All records stay local.
+        </div>
       </div>
+
+      {!calibrationStatus.isValidPhysicalScale && (
+        <div className="callout-warn">
+          <AlertTriangle size={16} />
+          <span>
+            <strong>Physical scale notice ({calibrationStatus.shortLabel}):</strong>{' '}
+            {calibrationStatus.detail}
+          </span>
+          {onOpenCalibration && (
+            <button type="button" className="btn-secondary btn-sm" onClick={onOpenCalibration}>
+              Calibrate Screen
+            </button>
+          )}
+        </div>
+      )}
 
       {livePsf.modelReliability !== 'reliable' && (
         <div
@@ -816,7 +1052,20 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
           )}
 
           {landoltPhase === 'running' && landoltSnapshot && (
-            <div className="landolt-stage">
+            <div
+              className="landolt-stage"
+              data-filtering={landoltFiltering ? 'true' : 'false'}
+            >
+              {landoltScaleChangedDuringRun && (
+                <div className="callout-warn" role="alert">
+                  <AlertTriangle size={15} />
+                  <span>
+                    <strong>Physical scale changed during this run ({calibrationStatus.shortLabel}):</strong>{' '}
+                    Zoom or display geometry shifted after this trial started; this run will be
+                    flagged in saved results.
+                  </span>
+                </div>
+              )}
               <div className="trial-progress">
                 <span>
                   Condition: <strong>{landoltLabel(landoltSnapshot.conditionId)}</strong>
@@ -845,25 +1094,35 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
               )}
 
               <div className="physical-canvas-frame">
-                <canvas
-                  ref={landoltCanvasRef}
-                  className="optotype-canvas-exact"
-                  style={
-                    landoltGeom
-                      ? { width: `${landoltGeom.width}px`, height: `${landoltGeom.height}px` }
-                      : undefined
-                  }
-                />
+                <div className="canvas-bezel">
+                  <canvas
+                    ref={landoltCanvasRef}
+                    width={landoltGeom?.width}
+                    height={landoltGeom?.height}
+                    className={`optotype-canvas-exact physical-canvas-exact ${landoltFiltering ? 'preview-stale' : ''}`}
+                    style={
+                      landoltGeom
+                        ? { width: `${landoltGeom.width}px`, height: `${landoltGeom.height}px` }
+                        : undefined
+                    }
+                  />
+                </div>
               </div>
 
               <div className="dpad" role="group" aria-label="Landolt C gap direction">
-                <button type="button" className="dpad-btn" onClick={() => recordLandoltAnswer('up')}>
+                <button
+                  type="button"
+                  className="dpad-btn"
+                  disabled={landoltFiltering}
+                  onClick={() => recordLandoltAnswer('up')}
+                >
                   <ArrowUp size={20} /> Up
                 </button>
                 <div className="dpad-mid">
                   <button
                     type="button"
                     className="dpad-btn"
+                    disabled={landoltFiltering}
                     onClick={() => recordLandoltAnswer('left')}
                   >
                     <ArrowLeft size={20} /> Left
@@ -871,6 +1130,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
                   <button
                     type="button"
                     className="dpad-btn"
+                    disabled={landoltFiltering}
                     onClick={() => recordLandoltAnswer('right')}
                   >
                     Right <ArrowRight size={20} />
@@ -879,6 +1139,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
                 <button
                   type="button"
                   className="dpad-btn"
+                  disabled={landoltFiltering}
                   onClick={() => recordLandoltAnswer('down')}
                 >
                   <ArrowDown size={20} /> Down
@@ -888,6 +1149,19 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
                 Use arrow keys (↑ ↓ ← →) or buttons. Stops automatically if performance drops to
                 chance.
               </span>
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => {
+                  workerClient?.cancelTrialJobs();
+                  setLandoltPhase('idle');
+                  setLandoltSnapshot(null);
+                  setLandoltFiltering(false);
+                  setLandoltScaleChangedDuringRun(false);
+                }}
+              >
+                Cancel Run
+              </button>
             </div>
           )}
 
@@ -1012,6 +1286,16 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
 
           {readingRunning && readingSnapshot && (
             <div className="mnread-stage">
+              {readingScaleChangedDuringRun && (
+                <div className="callout-warn" role="alert">
+                  <AlertTriangle size={15} />
+                  <span>
+                    <strong>Physical scale changed during this run ({calibrationStatus.shortLabel}):</strong>{' '}
+                    Zoom or display geometry shifted after this reading run started; this run will
+                    be flagged in saved results.
+                  </span>
+                </div>
+              )}
               <div className="trial-progress">
                 <span>
                   Condition: <strong>{readingLabel(readingSnapshot.conditionId)}</strong>
@@ -1073,22 +1357,31 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
 
               {readingPhase === 'timing' && (
                 <>
+                  {readingFiltering && (
+                    <div className="inline-alert">
+                      <span>Preparing filtered sentence off-thread (timer paused until painted)…</span>
+                    </div>
+                  )}
                   <div className="physical-canvas-frame">
-                    <canvas
-                      ref={readingCanvasRef}
-                      className="mnread-canvas-exact"
-                      style={
-                        readingGeom
-                          ? { width: `${readingGeom.width}px`, height: `${readingGeom.height}px` }
-                          : undefined
-                      }
-                    />
+                    <div className="canvas-bezel">
+                      <canvas
+                        ref={readingCanvasRef}
+                        width={readingGeom?.width}
+                        height={readingGeom?.height}
+                        className={`mnread-canvas-exact physical-canvas-exact ${readingFiltering ? 'preview-stale' : ''}`}
+                        style={
+                          readingGeom
+                            ? { width: `${readingGeom.width}px`, height: `${readingGeom.height}px` }
+                            : undefined
+                        }
+                      />
+                    </div>
                   </div>
                   <div className="mnread-controls">
                     <button
                       type="button"
                       className="btn-primary"
-                      disabled={readingTimerStart === null}
+                      disabled={readingTimerStart === null || readingFiltering}
                       onClick={stopReadingTimer}
                     >
                       Finished Reading — Stop Timer ({readingElapsedSec.toFixed(2)} s)

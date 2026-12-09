@@ -291,8 +291,17 @@ export function analyzeBinocularMismatch(
   };
 }
 
+export type ClinicalPresetId =
+  | 'mild-myopia'
+  | 'moderate-myopia'
+  | 'presbyopia-56'
+  | 'hyperopia-fatigue'
+  | 'astigmatism-wtr'
+  | 'combined-complex'
+  | 'emmetrope-ref';
+
 export interface ClinicalPreset {
-  id: string;
+  id: ClinicalPresetId;
   name: string;
   condition: 'Myopia' | 'Hyperopia' | 'Presbyopia' | 'Astigmatism' | 'Combined' | 'Reference';
   shortDescription: string;
@@ -454,3 +463,116 @@ export const DEFAULT_OPTICAL_CONFIG: OpticalConfig = {
   enableStilesCrawford: false,
   hoa: { ...DEFAULT_HOA },
 };
+
+/**
+ * Apply an illustrative starting clinical preset cleanly onto an existing OpticalConfig,
+ * preserving display geometry (PPI, polarity, luminance, PSF model) while replacing
+ * eye prescription, fellow eye, accommodation overrides, and HOAs completely so no stale
+ * optional fields (such as `addD` or `manualAccommodationD`) leak across presets.
+ */
+export function applyClinicalPreset(
+  baseConfig: OpticalConfig,
+  presetId: ClinicalPresetId
+): OpticalConfig {
+  const preset = CLINICAL_PRESETS.find((p) => p.id === presetId);
+  if (!preset) return baseConfig;
+  const patch = preset.configPatch;
+  return {
+    ...baseConfig,
+    ...patch,
+    eye: patch.eye ? { ...patch.eye } : { ...baseConfig.eye },
+    otherEye: patch.otherEye ? { ...patch.otherEye } : undefined,
+    useManualAccommodationMax: patch.useManualAccommodationMax ?? false,
+    manualAccommodationMaxD:
+      patch.manualAccommodationMaxD ?? DEFAULT_OPTICAL_CONFIG.manualAccommodationMaxD,
+    manualAccommodationD: patch.manualAccommodationD ?? 0,
+    hoa: patch.hoa ? { ...patch.hoa } : { ...DEFAULT_HOA },
+  };
+}
+
+function eyesMatch(a: EyePrescription, b: EyePrescription, eps: number): boolean {
+  if (Math.abs(a.sphereD - b.sphereD) > eps) return false;
+  if (Math.abs(a.cylinderD - b.cylinderD) > eps) return false;
+  if (Math.abs(b.cylinderD) > eps) {
+    const a1 = normalizeAxisDeg(a.axisDeg);
+    const a2 = normalizeAxisDeg(b.axisDeg);
+    if (Math.abs(a1 - a2) > 0.5 && Math.abs(Math.abs(a1 - a2) - 180) > 0.5) return false;
+  }
+  if (Math.abs(a.vertexDistanceMm - b.vertexDistanceMm) > eps) return false;
+  if (Math.abs((a.addD ?? 0) - (b.addD ?? 0)) > eps) return false;
+  return true;
+}
+
+/**
+ * Deterministically match an OpticalConfig against CLINICAL_PRESETS across all
+ * observer/ocular parameters (including near `addD`, manual accommodation overrides,
+ * fellow eye, pupil, and HOAs) so UI badges never claim a preset is active after the
+ * user customises any optical parameter, calibrates, or restores a custom profile.
+ */
+export function matchClinicalPreset(config: OpticalConfig): ClinicalPreset | null {
+  const eps = 1e-3;
+  for (const preset of CLINICAL_PRESETS) {
+    const patch = preset.configPatch;
+    if (patch.eye && !eyesMatch(config.eye, patch.eye, eps)) continue;
+
+    if (patch.otherEye) {
+      if (!config.otherEye || !eyesMatch(config.otherEye, patch.otherEye, eps)) continue;
+    } else if (config.otherEye) {
+      continue;
+    }
+
+    if (patch.ageYears !== undefined && config.ageYears !== patch.ageYears) continue;
+
+    const expectedUseManualMax = patch.useManualAccommodationMax ?? false;
+    if (config.useManualAccommodationMax !== expectedUseManualMax) continue;
+    if (expectedUseManualMax) {
+      const expectedMaxD =
+        patch.manualAccommodationMaxD ?? DEFAULT_OPTICAL_CONFIG.manualAccommodationMaxD;
+      if (Math.abs(config.manualAccommodationMaxD - expectedMaxD) > eps) continue;
+    }
+
+    if (
+      patch.accommodationMode !== undefined &&
+      config.accommodationMode !== patch.accommodationMode
+    ) {
+      continue;
+    }
+    if (config.accommodationMode === 'manual') {
+      const expectedManualAcc = patch.manualAccommodationD ?? 0;
+      if (Math.abs(config.manualAccommodationD - expectedManualAcc) > eps) continue;
+    }
+
+    if (
+      patch.viewingDistanceCm !== undefined &&
+      config.viewingDistanceCm !== patch.viewingDistanceCm
+    ) {
+      continue;
+    }
+    if (
+      patch.pupilDiameterMm !== undefined &&
+      Math.abs(config.pupilDiameterMm - patch.pupilDiameterMm) > eps
+    ) {
+      continue;
+    }
+    if (
+      patch.autoPupilFromLuminance !== undefined &&
+      config.autoPupilFromLuminance !== patch.autoPupilFromLuminance
+    ) {
+      continue;
+    }
+    const pHoa = patch.hoa ?? DEFAULT_HOA;
+    if (
+      Math.abs(config.hoa.c3m3 - pHoa.c3m3) > eps ||
+      Math.abs(config.hoa.c3m1 - pHoa.c3m1) > eps ||
+      Math.abs(config.hoa.c3p1 - pHoa.c3p1) > eps ||
+      Math.abs(config.hoa.c3p3 - pHoa.c3p3) > eps ||
+      Math.abs(config.hoa.c40 - pHoa.c40) > eps ||
+      Math.abs(config.hoa.c4m2 - pHoa.c4m2) > eps ||
+      Math.abs(config.hoa.c4p2 - pHoa.c4p2) > eps
+    ) {
+      continue;
+    }
+    return preset;
+  }
+  return null;
+}

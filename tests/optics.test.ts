@@ -3,14 +3,17 @@ import {
   analyticalDiffractionMtf,
   analyticalGeometricFirstZeroCpd,
   analyzeBinocularMismatch,
+  applyClinicalPreset,
   bartenCsf,
   buildCalibrationConfigForResidual,
   buildCalibrationPatchModel,
+  CLINICAL_PRESETS,
   computePixelsPerDegree,
   computeResidualRefraction,
   DEFAULT_HOA,
   DEFAULT_OPTICAL_CONFIG,
   estimatePupilDiameterMm,
+  evaluatePhysicalCalibrationStatus,
   evalWavefrontUm,
   evalZernike,
   fft1d,
@@ -20,6 +23,7 @@ import {
   linearToSrgb,
   lmsToLinearRgb,
   linearRgbToLms,
+  matchClinicalPreset,
   meridiansToPowerVectors,
   ocularLcaExcessPowerD,
   powerVectorsToMinusCylinder,
@@ -38,6 +42,7 @@ import {
   computeOpticalFingerprint,
   sanitizeStoredProfile,
 } from '../src/optics/profileValidation';
+import { ComputeWorkerClient, SupersededRequestError } from '../src/worker/client';
 
 describe('FFT & Parseval mathematical identities', () => {
   it('matches direct O(N^2) DFT and satisfies Parseval theorem in 1D', () => {
@@ -761,5 +766,228 @@ describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
       algorithmId: 'realtime-fir',
       isActiveAlreadyPersonalized: false,
     });
+  });
+
+  it('tracks application-wide physical calibration validity across uncalibrated, calibrated, manual-override, zoomed, and device-changed states', () => {
+    const baseEnv = {
+      dpr: 2,
+      screenW: 1512,
+      screenH: 982,
+      visualViewportScale: 1,
+    };
+
+    const uncal = evaluatePhysicalCalibrationStatus(110, undefined, baseEnv);
+    expect(uncal.state).toBe('uncalibrated');
+    expect(uncal.isValidPhysicalScale).toBe(false);
+
+    const meta = {
+      dpr: 2,
+      screenW: 1512,
+      screenH: 982,
+      calibratedPpi: 127,
+      referenceEdgeMm: 85.6,
+      calibratedAtIso: '2026-12-09T10:00:00.000Z',
+    };
+
+    const valid = evaluatePhysicalCalibrationStatus(127, meta, baseEnv);
+    expect(valid.state).toBe('calibrated');
+    expect(valid.isValidPhysicalScale).toBe(true);
+    expect(valid.shortLabel).toContain('127 PPI');
+
+    const manual = evaluatePhysicalCalibrationStatus(140, meta, baseEnv);
+    expect(manual.state).toBe('manual-override');
+    expect(manual.isValidPhysicalScale).toBe(false);
+
+    const zoomed = evaluatePhysicalCalibrationStatus(127, meta, {
+      ...baseEnv,
+      visualViewportScale: 1.25,
+    });
+    expect(zoomed.state).toBe('zoomed');
+    expect(zoomed.isValidPhysicalScale).toBe(false);
+
+    const changedScreen = evaluatePhysicalCalibrationStatus(127, meta, {
+      ...baseEnv,
+      screenW: 1920,
+      screenH: 1080,
+    });
+    expect(changedScreen.state).toBe('device-changed');
+    expect(changedScreen.isValidPhysicalScale).toBe(false);
+
+    const changedDpr = evaluatePhysicalCalibrationStatus(127, meta, {
+      ...baseEnv,
+      dpr: 1,
+    });
+    expect(changedDpr.state).toBe('device-changed');
+    expect(changedDpr.isValidPhysicalScale).toBe(false);
+
+    // Sanitizer preserves valid calibratedPpi/referenceEdgeMm and clamps/drops malformed values
+    const cleanValid = sanitizeStoredProfile({ calibrationMeta: meta });
+    expect(cleanValid.calibrationMeta?.calibratedPpi).toBe(127);
+    expect(cleanValid.calibrationMeta?.referenceEdgeMm).toBe(85.6);
+
+    const cleanDirty = sanitizeStoredProfile({
+      calibrationMeta: {
+        dpr: 2,
+        screenW: 1440,
+        screenH: 900,
+        calibratedPpi: 9999,
+        referenceEdgeMm: -10,
+      },
+    });
+    expect(cleanDirty.calibrationMeta?.calibratedPpi).toBe(400);
+    expect(cleanDirty.calibrationMeta?.referenceEdgeMm).toBeUndefined();
+
+    // Legacy calibrationMeta without calibratedPpi MUST NOT report valid calibrated scale
+    const legacyMeta = { dpr: 2, screenW: 1512, screenH: 982 };
+    const legacyStatus = evaluatePhysicalCalibrationStatus(180, legacyMeta, baseEnv);
+    expect(legacyStatus.state).toBe('legacy-unverified');
+    expect(legacyStatus.isValidPhysicalScale).toBe(false);
+  });
+
+  it('applies and deterministically matches every clinical preset while unmatching edited or calibrated profiles', () => {
+    for (const preset of CLINICAL_PRESETS) {
+      const applied = applyClinicalPreset(DEFAULT_OPTICAL_CONFIG, preset.id);
+      const matched = matchClinicalPreset(applied);
+      expect(matched?.id).toBe(preset.id);
+
+      // Editing sphere breaks preset match so UI never displays stale preset labels
+      const editedSphere = {
+        ...applied,
+        eye: { ...applied.eye, sphereD: applied.eye.sphereD - 0.5 },
+      };
+      expect(matchClinicalPreset(editedSphere)).toBeNull();
+
+      // Editing viewing distance breaks preset match
+      const editedDist = { ...applied, viewingDistanceCm: applied.viewingDistanceCm + 10 };
+      expect(matchClinicalPreset(editedDist)).toBeNull();
+    }
+
+    // Eye-tuned calibration profile (corneal plane, relaxed) must not match a spectacle preset
+    const tuned = buildCalibrationConfigForResidual(DEFAULT_OPTICAL_CONFIG, 1.0, 0, 0);
+    expect(matchClinicalPreset(tuned)).toBeNull();
+
+    // Applying a preset onto a heavily customized config MUST NOT leak stale addD, manual
+    // accommodation overrides, or custom fellow-eye parameters into the selected preset
+    const dirtyBase: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: -1.0, cylinderD: -0.5, axisDeg: 90, addD: 2.25, vertexDistanceMm: 12 },
+      otherEye: { sphereD: -4.5, cylinderD: -1.0, axisDeg: 20, addD: 2.0, vertexDistanceMm: 12 },
+      useManualAccommodationMax: true,
+      manualAccommodationMaxD: 1.25,
+      accommodationMode: 'manual',
+      manualAccommodationD: 3.0,
+      displayPpi: 144,
+      polarity: 'negative',
+    };
+    const cleanApplied = applyClinicalPreset(dirtyBase, 'mild-myopia');
+    expect(cleanApplied.eye.addD ?? 0).toBe(0);
+    expect(cleanApplied.useManualAccommodationMax).toBe(false);
+    expect(cleanApplied.manualAccommodationD).toBe(0);
+    expect(cleanApplied.displayPpi).toBe(144);
+    expect(cleanApplied.polarity).toBe('negative');
+    expect(matchClinicalPreset(cleanApplied)?.id).toBe('mild-myopia');
+    expect(computeResidualRefraction(cleanApplied).maxAccommodationD).toBeCloseTo(
+      computeResidualRefraction(applyClinicalPreset(DEFAULT_OPTICAL_CONFIG, 'mild-myopia'))
+        .maxAccommodationD,
+      6
+    );
+
+    // Customizing addD, manual accommodation overrides, or fellow eye MUST unmatch the preset
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        eye: { ...cleanApplied.eye, addD: 1.5 },
+      })
+    ).toBeNull();
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        useManualAccommodationMax: true,
+      })
+    ).toBeNull();
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        accommodationMode: 'manual',
+        manualAccommodationD: 2.0,
+      })
+    ).toBeNull();
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        otherEye: { ...cleanApplied.otherEye!, sphereD: -5.0 },
+      })
+    ).toBeNull();
+  });
+
+  it('coalesces rapid simulateRetinal calls with latest-wins scheduling and invalidates in-flight calls on cancel', async () => {
+    const postedByWorker: Array<Array<{ type: string; requestId: number }>> = [];
+    const instances: Array<{
+      onmessage: ((ev: { data: unknown }) => void) | null;
+      onerror: ((ev: unknown) => void) | null;
+      postMessage: (msg: { type: string; requestId: number }) => void;
+      terminate: () => void;
+    }> = [];
+
+    class MockWorker {
+      public onmessage: ((ev: { data: unknown }) => void) | null = null;
+      public onerror: ((ev: unknown) => void) | null = null;
+      private readonly log: Array<{ type: string; requestId: number }> = [];
+      constructor() {
+        postedByWorker.push(this.log);
+        instances.push(this);
+      }
+      postMessage(msg: { type: string; requestId: number }) {
+        this.log.push({ type: msg.type, requestId: msg.requestId });
+      }
+      terminate() {
+        // noop
+      }
+    }
+
+    const originalWorker = globalThis.Worker;
+    (globalThis as unknown as { Worker: typeof Worker }).Worker =
+      MockWorker as unknown as typeof Worker;
+
+    try {
+      const client = new ComputeWorkerClient();
+      const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 25 });
+      const rgba = new Uint8ClampedArray(16);
+
+      // Fire 3 rapid simulateRetinal requests while #1 is still in flight
+      const p1 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+      const p2 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+      const p3 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+
+      // #2 MUST be immediately superseded without ever being posted to previewWorker
+      await expect(p2).rejects.toBeInstanceOf(SupersededRequestError);
+      expect(postedByWorker[0].length).toBe(1);
+      const req1Id = postedByWorker[0][0].requestId;
+
+      // Finish #1 -> only #3 is flushed next (never #2)
+      instances[0].onmessage?.({
+        data: { type: 'simulate-retinal-result', requestId: req1Id, rgba: new Uint8ClampedArray(16) },
+      });
+      await expect(p1).resolves.toMatchObject({ type: 'simulate-retinal-result', requestId: req1Id });
+      expect(postedByWorker[0].length).toBe(2);
+      const req3Id = postedByWorker[0][1].requestId;
+
+      // Queue #4 while #3 is in flight, then cancelSimulateRetinal() (e.g. user switched back to optical mode)
+      const p4 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+      client.cancelSimulateRetinal();
+
+      await expect(p3).rejects.toBeInstanceOf(SupersededRequestError);
+      await expect(p4).rejects.toBeInstanceOf(SupersededRequestError);
+
+      // Late completion of #3 from worker must be silently ignored and NOT flush cancelled #4
+      instances[0].onmessage?.({
+        data: { type: 'simulate-retinal-result', requestId: req3Id, rgba: new Uint8ClampedArray(16) },
+      });
+      expect(postedByWorker[0].length).toBe(2);
+
+      client.dispose();
+    } finally {
+      (globalThis as unknown as { Worker: typeof Worker }).Worker = originalWorker;
+    }
   });
 });

@@ -71,6 +71,8 @@ export interface CalibrationDeviceMeta {
   dpr: number;
   screenW: number;
   screenH: number;
+  calibratedPpi?: number;
+  referenceEdgeMm?: number;
   calibratedAtIso?: string;
 }
 
@@ -224,6 +226,18 @@ export function sanitizeStoredProfile(raw: unknown): StoredProfile {
         dpr: finiteClamp(cm.dpr, 1, 0.25, 8),
         screenW: Math.round(finiteClamp(cm.screenW, 1440, 200, 16384)),
         screenH: Math.round(finiteClamp(cm.screenH, 900, 200, 16384)),
+        calibratedPpi:
+          typeof cm.calibratedPpi === 'number' &&
+          Number.isFinite(cm.calibratedPpi) &&
+          cm.calibratedPpi > 0
+            ? Math.round(finiteClamp(cm.calibratedPpi, 110, 50, 400))
+            : undefined,
+        referenceEdgeMm:
+          typeof cm.referenceEdgeMm === 'number' &&
+          Number.isFinite(cm.referenceEdgeMm) &&
+          cm.referenceEdgeMm > 0
+            ? finiteClamp(cm.referenceEdgeMm, 85.6, 40, 120)
+            : undefined,
         calibratedAtIso:
           typeof cm.calibratedAtIso === 'string' ? cm.calibratedAtIso.slice(0, 40) : undefined,
       };

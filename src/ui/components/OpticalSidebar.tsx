@@ -2,9 +2,10 @@ import React, { useState } from 'react';
 import {
   AccommodationMode,
   analyzeBinocularMismatch,
+  applyClinicalPreset,
   CLINICAL_PRESETS,
+  ClinicalPresetId,
   CylinderNotation,
-  DEFAULT_HOA,
   DisplayPolarity,
   OpticalConfig,
   PsfModelType,
@@ -55,18 +56,8 @@ export const OpticalSidebar: React.FC<OpticalSidebarProps> = ({
     onChangeConfig({ ...config, otherEye: { ...current, ...patch } });
   };
 
-  const applyPreset = (presetId: string) => {
-    const found = CLINICAL_PRESETS.find((p) => p.id === presetId);
-    if (!found) return;
-    onChangeConfig({
-      ...config,
-      ...found.configPatch,
-      eye: { ...config.eye, ...(found.configPatch.eye ?? {}) },
-      otherEye: found.configPatch.otherEye
-        ? { ...found.configPatch.otherEye }
-        : config.otherEye,
-      hoa: found.configPatch.hoa ? { ...found.configPatch.hoa } : { ...DEFAULT_HOA },
-    });
+  const applyPreset = (presetId: ClinicalPresetId) => {
+    onChangeConfig(applyClinicalPreset(config, presetId));
   };
 
   const binocular =

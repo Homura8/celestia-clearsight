@@ -38,3 +38,9 @@ jobs:
 
       - name: Run multi-stimulus optical benchmark smoke check
         run: npm run benchmark
+
+      - name: Install Playwright Chromium for browser regression suite
+        run: npx playwright install --with-deps chromium
+
+      - name: Run automated browser regression suite (Playwright)
+        run: npm run test:e2e

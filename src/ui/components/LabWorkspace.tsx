@@ -10,7 +10,7 @@ import {
   BrowserParityReport,
   runBrowserParityVerification,
 } from '../../gpu/verifyWebglParity';
-import { OpticalConfig, PsfResult } from '../../optics';
+import { OpticalConfig, PhysicalCalibrationStatus, PsfResult } from '../../optics';
 import {
   renderStimulusToCanvas,
   STIMULUS_CATALOG,
@@ -35,6 +35,8 @@ interface LabWorkspaceProps {
   psf: PsfResult | null;
   isComputing: boolean;
   previewStale?: boolean;
+  calibrationStatus?: PhysicalCalibrationStatus;
+  onOpenCalibration?: () => void;
   simulateOtherEye: boolean;
   onToggleOtherEye: (v: boolean) => void;
 }
@@ -73,6 +75,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   psf,
   isComputing,
   previewStale,
+  calibrationStatus,
+  onOpenCalibration,
   simulateOtherEye,
   onToggleOtherEye,
 }) => {
@@ -92,6 +96,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const displayedRef = useRef<HTMLCanvasElement | null>(null);
   const unmodRetinalRef = useRef<HTMLCanvasElement | null>(null);
   const compRetinalRef = useRef<HTMLCanvasElement | null>(null);
+  const splitLeftRef = useRef<HTMLCanvasElement | null>(null);
+  const splitRightRef = useRef<HTMLCanvasElement | null>(null);
   const otherEyeRetinalRef = useRef<HTMLCanvasElement | null>(null);
   const typoBaselineRef = useRef<HTMLCanvasElement | null>(null);
   const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -100,7 +106,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const canvasW = 448;
   const canvasH = 336;
 
-  // Paint worker outputs onto visible canvases whenever result or viewLayout changes
+  // Paint worker outputs onto visible canvases whenever result, viewLayout, or splitTarget changes
   useEffect(() => {
     if (!result) return;
     const srcCanvas = sourceCanvasRef.current;
@@ -113,10 +119,23 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     paintRgbaToCanvas(displayedRef.current, result.displayedRgba, canvasW, canvasH);
     paintRgbaToCanvas(unmodRetinalRef.current, result.unmodifiedRetinalRgba, canvasW, canvasH);
     paintRgbaToCanvas(compRetinalRef.current, result.compensatedRetinalRgba, canvasW, canvasH);
+    if (viewLayout === 'split-swipe') {
+      if (splitTarget === 'retinal') {
+        paintRgbaToCanvas(splitLeftRef.current, result.unmodifiedRetinalRgba, canvasW, canvasH);
+        paintRgbaToCanvas(splitRightRef.current, result.compensatedRetinalRgba, canvasW, canvasH);
+      } else {
+        if (srcCanvas && splitLeftRef.current) {
+          splitLeftRef.current.width = canvasW;
+          splitLeftRef.current.height = canvasH;
+          splitLeftRef.current.getContext('2d')?.drawImage(srcCanvas, 0, 0);
+        }
+        paintRgbaToCanvas(splitRightRef.current, result.displayedRgba, canvasW, canvasH);
+      }
+    }
     if (result.otherEyeRetinalRgba) {
       paintRgbaToCanvas(otherEyeRetinalRef.current, result.otherEyeRetinalRgba, canvasW, canvasH);
     }
-  }, [result, viewLayout, sourceCanvasRef]);
+  }, [result, viewLayout, splitTarget, sourceCanvasRef]);
 
   // Render typographic accessibility baseline for Direct Real-Eye comparison
   useEffect(() => {
@@ -133,14 +152,14 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     });
   }, [viewLayout, stimulusId, config.polarity, psf, typoCompare, customText, uploadedImage]);
 
-  // Track actual rendered CSS scale vs backing pixel width on displayed canvas
+  // Track actual rendered content-box CSS scale vs backing pixel width on displayed canvas
   useEffect(() => {
     const el = displayedRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const measure = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0) {
-        setRenderedCssScale(rect.width / canvasW);
+      const contentW = el.clientWidth || el.getBoundingClientRect().width;
+      if (contentW > 0) {
+        setRenderedCssScale(contentW / canvasW);
       }
     };
     measure();
@@ -427,11 +446,13 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
       {viewLayout === 'direct-uncorrected' && (
         <div className="direct-view-section">
           <div className="callout-info">
-            <strong>Direct Real-Eye Viewing Protocol:</strong> Remove your corrective eyewear and
-            position your eyes at your configured viewing distance (
-            <span className="mono">{config.viewingDistanceCm} cm</span>). Keep{' '}
-            <strong>1:1 Physical Scale</strong> enabled so display pixel density matches the modeled
-            PSF angular pitch ({psf ? `${psf.residual.pixelsPerDegree.toFixed(1)} px/deg` : '—'}).
+            <div>
+              <strong>Direct Real-Eye Viewing Protocol:</strong> Remove your corrective eyewear and
+              position your eyes at your configured viewing distance (
+              <span className="mono">{config.viewingDistanceCm} cm</span>). Keep{' '}
+              <strong>1:1 Physical Scale</strong> enabled so display pixel density matches the modeled
+              PSF angular pitch ({psf ? `${psf.residual.pixelsPerDegree.toFixed(1)} px/deg` : '—'}).
+            </div>
           </div>
 
           <div className="direct-toolbar">
@@ -466,12 +487,17 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
               </label>
               <span
                 className={
-                  Math.abs(renderedCssScale - 1) < 0.03 ? 'badge badge-ok mono' : 'badge badge-warn mono'
+                  Math.abs(renderedCssScale - 1) < 0.01 ? 'badge badge-ok mono' : 'badge badge-warn mono'
                 }
               >
                 CSS scale: {renderedCssScale.toFixed(2)}×
-                {Math.abs(renderedCssScale - 1) < 0.03 ? ' (calibrated)' : ' (scaled!)'}
+                {Math.abs(renderedCssScale - 1) < 0.01 ? ' (1:1 exact)' : ' (scaled!)'}
               </span>
+              {calibrationStatus && !calibrationStatus.isValidPhysicalScale && onOpenCalibration && (
+                <button type="button" className="btn-ghost btn-xs" onClick={onOpenCalibration}>
+                  {calibrationStatus.shortLabel} — Calibrate →
+                </button>
+              )}
             </div>
           </div>
 
@@ -482,12 +508,15 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <span className="tag tag-muted">Baseline</span>
               </figcaption>
               <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
-                <canvas
-                  ref={origCopyRef}
-                  width={canvasW}
-                  height={canvasH}
-                  style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
-                />
+                <div className={physicalScaleLock ? 'canvas-bezel' : undefined}>
+                  <canvas
+                    ref={origCopyRef}
+                    width={canvasW}
+                    height={canvasH}
+                    className={physicalScaleLock ? 'physical-canvas-exact' : undefined}
+                    style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
+                  />
+                </div>
               </div>
             </figure>
 
@@ -497,12 +526,15 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <span className="tag tag-info">Zero Layout Reflow</span>
               </figcaption>
               <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
-                <canvas
-                  ref={displayedRef}
-                  width={canvasW}
-                  height={canvasH}
-                  style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
-                />
+                <div className={physicalScaleLock ? 'canvas-bezel canvas-bezel-accent' : undefined}>
+                  <canvas
+                    ref={displayedRef}
+                    width={canvasW}
+                    height={canvasH}
+                    className={physicalScaleLock ? 'physical-canvas-exact' : undefined}
+                    style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
+                  />
+                </div>
               </div>
             </figure>
 
@@ -515,12 +547,15 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <span className="tag tag-ok">Non-Optical Baseline</span>
               </figcaption>
               <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
-                <canvas
-                  ref={typoBaselineRef}
-                  width={canvasW}
-                  height={canvasH}
-                  style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
-                />
+                <div className={physicalScaleLock ? 'canvas-bezel' : undefined}>
+                  <canvas
+                    ref={typoBaselineRef}
+                    width={canvasW}
+                    height={canvasH}
+                    className={physicalScaleLock ? 'physical-canvas-exact' : undefined}
+                    style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
+                  />
+                </div>
               </div>
             </figure>
           </div>
@@ -561,17 +596,21 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
           <div className="split-stage" style={{ aspectRatio: `${canvasW} / ${canvasH}` }}>
             {/* Base layer: Left (Unmodified) */}
             <canvas
-              ref={splitTarget === 'retinal' ? unmodRetinalRef : origCopyRef}
+              ref={splitLeftRef}
               width={canvasW}
               height={canvasH}
               className="split-canvas"
+              data-split-layer="left"
+              data-split-target={splitTarget}
             />
             {/* Top layer clipped from left to right: Right (Compensated) */}
             <canvas
-              ref={splitTarget === 'retinal' ? compRetinalRef : displayedRef}
+              ref={splitRightRef}
               width={canvasW}
               height={canvasH}
               className="split-canvas split-overlay"
+              data-split-layer="right"
+              data-split-target={splitTarget}
               style={{ clipPath: `inset(0 0 0 ${splitPos}%)` }}
             />
             <div className="split-divider" style={{ left: `${splitPos}%` }}>
@@ -591,11 +630,13 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
       {viewLayout === 'webgl-live' && (
         <div className="webgl-section">
           <div className="callout-info">
-            <strong>WebGL2 Shader Microbenchmark Prototype (Not End-to-End Mobile Timing):</strong>{' '}
-            Executes a single-pass linear-light 15×15 spatial <strong>convolution</strong> shader on
-            your host GPU. Reported timings isolate browser texture-upload + fragment draw only and
-            do <em>not</em> include Android MediaProjection capture, compositor sync, or mobile
-            thermal/memory overhead. Compact 15×15 kernels work best when blur diameter ≤ 15 px.
+            <div>
+              <strong>WebGL2 Shader Microbenchmark Prototype (Not End-to-End Mobile Timing):</strong>{' '}
+              Executes a single-pass linear-light 15×15 spatial <strong>convolution</strong> shader on
+              your host GPU. Reported timings isolate browser texture-upload + fragment draw only and
+              do <em>not</em> include Android MediaProjection capture, compositor sync, or mobile
+              thermal/memory overhead. Compact 15×15 kernels work best when blur diameter ≤ 15 px.
+            </div>
           </div>
 
           <div className="webgl-controls">
@@ -676,12 +717,15 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
               <span className="tag tag-ok">15×15 RGB FIR Convolution Shader</span>
             </figcaption>
             <div className="physical-canvas-frame">
-              <canvas
-                ref={webglCanvasRef}
-                width={canvasW}
-                height={canvasH}
-                style={{ width: `${canvasW}px`, height: `${canvasH}px` }}
-              />
+              <div className="canvas-bezel canvas-bezel-accent">
+                <canvas
+                  ref={webglCanvasRef}
+                  width={canvasW}
+                  height={canvasH}
+                  className="physical-canvas-exact"
+                  style={{ width: `${canvasW}px`, height: `${canvasH}px` }}
+                />
+              </div>
             </div>
           </figure>
         </div>
