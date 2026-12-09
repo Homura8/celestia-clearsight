@@ -82,7 +82,27 @@ export function runUnsharpMaskBaseline(
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
-  const amount = Math.max(0, params.unsharpAmount * (0.4 + 0.8 * params.strength));
+  const strength = Math.max(0, Math.min(1, params.strength));
+
+  if (strength <= 1e-4) {
+    return {
+      algorithmId: 'unsharp-mask',
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+    };
+  }
+
+  const amount = Math.max(0, params.unsharpAmount * strength);
 
   const blurR = gaussianBlurPlane(src.r, width, height, params.unsharpSigmaPx);
   const blurG = gaussianBlurPlane(src.g, width, height, params.unsharpSigmaPx);
@@ -134,7 +154,27 @@ export function runHighContrastBaseline(
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
-  const gain = Math.max(1, params.highContrastGain);
+  const strength = Math.max(0, Math.min(1, params.strength));
+
+  if (strength <= 1e-4) {
+    return {
+      algorithmId: 'high-contrast',
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+    };
+  }
+
+  const gain = 1 + Math.max(0, params.highContrastGain - 1) * strength;
 
   const outR = new Float32Array(n);
   const outG = new Float32Array(n);

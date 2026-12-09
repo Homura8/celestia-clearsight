@@ -66,6 +66,11 @@ export interface SingleProcessResponse {
   preClipMin: number;
   preClipMax: number;
   iterationsUsed: number;
+  objectiveInitial?: number;
+  objectiveFinal?: number;
+  primalResidual?: number;
+  dualResidual?: number;
+  converged?: boolean;
 }
 
 export interface BenchmarkRow {
@@ -107,7 +112,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   try {
     if (msg.type === 'process-single') {
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const psf = generatePsf(msg.config, { maxKernelSize: 55 });
+      const psf = generatePsf(msg.config, { maxKernelSize: 65 });
 
       const algOut = runAlgorithm(
         msg.algorithmId,
@@ -143,7 +148,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       let otherEyeRetinalRgba: Uint8ClampedArray | null = null;
       if (msg.simulateOtherEye && msg.config.otherEye) {
         const otherPsf = generatePsf(msg.config, {
-          maxKernelSize: 55,
+          maxKernelSize: 65,
           eyeOverride: msg.config.otherEye,
         });
         const otherRetinal = simulateRetinalImage(algOut.displayed, otherPsf);
@@ -167,11 +172,16 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         preClipMin: algOut.preClipMin,
         preClipMax: algOut.preClipMax,
         iterationsUsed: algOut.iterationsUsed,
+        objectiveInitial: algOut.objectiveInitial,
+        objectiveFinal: algOut.objectiveFinal,
+        primalResidual: algOut.primalResidual,
+        dualResidual: algOut.dualResidual,
+        converged: algOut.converged,
       };
       self.postMessage(response);
     } else if (msg.type === 'benchmark-all') {
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const psf = generatePsf(msg.config, { maxKernelSize: 45 });
+      const psf = generatePsf(msg.config, { maxKernelSize: 55 });
       const rows: BenchmarkRow[] = [];
 
       for (const meta of ALGORITHM_CATALOG) {

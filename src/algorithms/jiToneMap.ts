@@ -19,8 +19,28 @@ export function runJiToneMapPrecompensation(
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
+  const strength = Math.max(0, Math.min(1, params.strength));
 
-  const effectiveK = Math.max(0.003, params.wienerReg * Math.pow(1.35 - params.strength, 2.0));
+  if (strength <= 1e-4) {
+    return {
+      algorithmId: 'ji-tonemap',
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+      notes: 'Strength = 0% (exact identity pass-through)',
+    };
+  }
+
+  const effectiveK = Math.max(0.003, params.wienerReg * Math.pow(1.35 - strength, 2.0));
   const rawR = computeUnconstrainedWienerPlane(
     src.r,
     width,
@@ -122,6 +142,15 @@ export function runJiToneMapPrecompensation(
     outR[i] = mapChannel(rawR[i]);
     outG[i] = mapChannel(rawG[i]);
     outB[i] = mapChannel(rawB[i]);
+  }
+
+  if (strength < 0.25) {
+    const blend = strength / 0.25;
+    for (let i = 0; i < n; i++) {
+      outR[i] = src.r[i] * (1 - blend) + outR[i] * blend;
+      outG[i] = src.g[i] * (1 - blend) + outG[i] * blend;
+      outB[i] = src.b[i] * (1 - blend) + outB[i] * blend;
+    }
   }
 
   return {

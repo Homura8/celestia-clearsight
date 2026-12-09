@@ -2,6 +2,7 @@ import {
   FeasibilityAssessment,
   MtfProfile,
   OpticalConfig,
+  OpticalModelReliability,
   PsfResult,
   ResidualRefractiveState,
   ZernikeSecondOrder,
@@ -64,12 +65,70 @@ export function analyticalGeometricFirstZeroCpd(
 }
 
 /**
+ * Compute exact 1D box-overlap integration weights for a pixel bin centered at `center`
+ * with width `oversample` over integer sample centers `i` (representing [i - 0.5, i + 0.5]).
+ *
+ * Strictly symmetric around `center` for BOTH even and odd oversample factors:
+ * e.g., for oversample = 2 and center = half, weights are [0.5, 1.0, 0.5] at [half-1, half, half+1].
+ * Forms an exact partition of unity across adjacent output pixels (zero centroid shift, exact energy conservation).
+ */
+function buildSymmetricBinWeights(
+  center: number,
+  oversample: number,
+  gridSize: number
+): Array<{ index: number; weight: number }> {
+  const lo = center - oversample * 0.5;
+  const hi = center + oversample * 0.5;
+  // Restrict to [1, gridSize - 1] so the unpaired index-0 Nyquist bin of an even FFT
+  // can never break exact left-right symmetry around half = gridSize / 2.
+  const iStart = Math.max(1, Math.floor(lo + 0.5));
+  const iEnd = Math.min(gridSize - 1, Math.ceil(hi - 0.5));
+  const taps: Array<{ index: number; weight: number }> = [];
+  for (let i = iStart; i <= iEnd; i++) {
+    const overlap = Math.min(hi, i + 0.5) - Math.max(lo, i - 0.5);
+    if (overlap > 1e-12) {
+      taps.push({ index: i, weight: overlap });
+    }
+  }
+  return taps;
+}
+
+/**
+ * Error function approximation (Abramowitz & Stegun 7.1.26, max error < 1.5e-7)
+ * used to quantify analytical truncation energy of Gaussian reference PSFs.
+ */
+function erfApprox(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y =
+    1 -
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+      Math.exp(-ax * ax);
+  return sign * y;
+}
+
+interface MonochromaticWaveResult {
+  psf: Float32Array;
+  strehlRatio: number;
+  gridSize: number;
+  pupilDiameterSamples: number;
+  oversample: number;
+  maxPhaseStepRad: number;
+  nyquistSafe: boolean;
+  capturedEnergyFraction: number;
+}
+
+/**
  * Compute monochromatic wave-optics PSF via Fraunhofer diffraction of the generalized pupil function:
  *   P(u, v) = A(u, v) * exp(i * 2*pi * W(u, v) / lambda)
  *   PSF = |FFT{P}|^2
  *
- * Uses automatic pupil grid sizing and optional oversampling to guarantee Nyquist phase sampling
- * (max phase step < pi across pupil) and exact angular pixel pitch (1 / PPD deg per output pixel).
+ * Improvements over naive sampling:
+ * - Exact symmetric fractional box integration (zero centroid shift for even oversample factors)
+ * - Direct numerical measurement of max adjacent-sample wavefront phase step (captures all HOAs)
+ * - Exact quantification of optical energy captured inside `outSize x outSize` before renormalization
  */
 function computeMonochromaticWavePsf(
   wavelengthNm: number,
@@ -79,37 +138,46 @@ function computeMonochromaticWavePsf(
   pixelsPerDegree: number,
   outSize: number,
   maxAbsMeridianD: number
-): { psf: Float32Array; strehlRatio: number; gridSize: number; oversample: number; nyquistSafe: boolean } {
+): MonochromaticWaveResult {
   const lambdaM = wavelengthNm * 1e-9;
   const lambdaUm = wavelengthNm * 1e-3;
   const pupilRadiusM = pupilDiameterMm * 0.5e-3;
   const radPerPixel = Math.PI / (180 * pixelsPerDegree);
 
-  // Choose oversampling factor s so both pupil diameter (>= 24 samples) and blur diameter fit cleanly
-  // Pupil diameter in samples = (D * N * (radPerPixel / s)) / lambdaM
-  // Nyquist requires: N > blurDiamRad / (radPerPixel / s) = blurDiamPx * s
   const blurDiamPx = (pupilDiameterMm * 1e-3 * maxAbsMeridianD) / radPerPixel;
+  // Account for HOA wavefront slope heuristically when sizing initial grid
+  const hoaRmsUm = Math.hypot(
+    config.hoa.c3m3,
+    config.hoa.c3m1,
+    config.hoa.c3p1,
+    config.hoa.c3p3,
+    config.hoa.c40,
+    config.hoa.c4m2,
+    config.hoa.c4p2
+  );
+  const hoaExtraPx = ((hoaRmsUm * 1e-6 * 12) / pupilRadiusM) / radPerPixel;
+  const estExtentPx = blurDiamPx + hoaExtraPx;
 
-  // Start with s = 2 for sub-pixel accuracy unless blur is very large
-  let oversample = blurDiamPx < 14 ? 2 : 1;
-  let gridSize = nextPowerOfTwo(Math.max(128, Math.ceil((outSize + 8) * oversample), Math.ceil(blurDiamPx * oversample * 2.2)));
+  let oversample = estExtentPx < 14 ? 2 : 1;
+  let gridSize = nextPowerOfTwo(
+    Math.max(128, Math.ceil((outSize + 8) * oversample), Math.ceil(estExtentPx * oversample * 2.2))
+  );
 
-  // Cap grid size at 512 for interactive responsiveness while adjusting oversampling to keep Nyquist safe
   if (gridSize > 512) {
     oversample = 1;
-    gridSize = nextPowerOfTwo(Math.max(128, outSize + 8, Math.ceil(blurDiamPx * 2.1)));
+    gridSize = nextPowerOfTwo(Math.max(128, outSize + 8, Math.ceil(estExtentPx * 2.1)));
     if (gridSize > 512) gridSize = 512;
   }
 
-  const dTheta = radPerPixel / oversample; // radians per internal PSF sample
-  const du = lambdaM / (gridSize * dTheta); // meters per pupil sample
+  const dTheta = radPerPixel / oversample;
+  const du = lambdaM / (gridSize * dTheta);
   let pupilRadiusSamples = pupilRadiusM / du;
 
-  // If pupil fits outside grid (> 46% of grid), reduce gridSize? Actually pupilRadiusSamples scales linearly with gridSize!
-  // Check: pupilRadiusSamples = R * N * dTheta / lambdaM.
-  // If pupilRadiusSamples > gridSize * 0.45, then dTheta > 0.9 * lambdaM / D (undersampled Airy disk); increase oversample!
   while (pupilRadiusSamples > gridSize * 0.45 && oversample < 8) {
     oversample *= 2;
+    if (gridSize < 512 && outSize * oversample > gridSize - 4) {
+      gridSize = Math.min(512, gridSize * 2);
+    }
     const newDTheta = radPerPixel / oversample;
     pupilRadiusSamples = (pupilRadiusM * gridSize * newDTheta) / lambdaM;
   }
@@ -118,23 +186,18 @@ function computeMonochromaticWavePsf(
   const finalDu = lambdaM / (gridSize * finalDTheta);
   pupilRadiusSamples = pupilRadiusM / finalDu;
 
-  // Check Nyquist phase gradient at pupil edge: max |dphi/du| * du < pi
-  const maxPhaseStepRad = ((2 * Math.PI) / lambdaM) * pupilRadiusM * maxAbsMeridianD * finalDu;
-  const nyquistSafe = maxPhaseStepRad < Math.PI && pupilRadiusSamples <= gridSize * 0.49;
-
   const total = gridSize * gridSize;
   const re = new Float64Array(total);
   const im = new Float64Array(total);
   const diffRe = new Float64Array(total);
-  const diffIm = new Float64Array(total);
+  const phaseGrid = new Float64Array(total);
+  const insideMask = new Uint8Array(total);
 
   const half = gridSize / 2;
   const kPhase = (2 * Math.PI) / lambdaUm;
   const scBeta = 0.05; // Stiles-Crawford directional exponent (mm^-2, Applegate & Lakshminarayanan 1993)
 
-  // Sample generalized pupil function on centered grid
   for (let row = 0; row < gridSize; row++) {
-    // Screen downward y -> math upward y = -(row - half)
     const ySample = row - half;
     const yMath = -ySample;
     const rowOff = row * gridSize;
@@ -143,7 +206,7 @@ function computeMonochromaticWavePsf(
       const rSample = Math.hypot(xSample, ySample);
       const rho = rSample / pupilRadiusSamples;
       if (rho <= 1.0) {
-        // Soft anti-aliased edge over 1 pupil sample to reduce jagged aperture discretization
+        const idx = rowOff + col;
         const edgeWeight =
           rSample > pupilRadiusSamples - 0.5
             ? Math.max(0, Math.min(1, pupilRadiusSamples + 0.5 - rSample))
@@ -159,12 +222,40 @@ function computeMonochromaticWavePsf(
         const wUm = evalWavefrontUm(rho, theta, secondOrder, config.hoa);
         const phase = kPhase * wUm;
 
-        re[rowOff + col] = amp * Math.cos(phase);
-        im[rowOff + col] = amp * Math.sin(phase);
-        diffRe[rowOff + col] = amp;
+        re[idx] = amp * Math.cos(phase);
+        im[idx] = amp * Math.sin(phase);
+        diffRe[idx] = amp;
+        phaseGrid[idx] = phase;
+        insideMask[idx] = 1;
       }
     }
   }
+
+  // Measure actual maximum adjacent-sample unwrapped wavefront phase gradient across interior pupil
+  // Captures ALL aberration orders (defocus, astigmatism, coma, trefoil, spherical aberration)
+  let maxPhaseStepRad = 0;
+  for (let row = 1; row < gridSize; row++) {
+    const rowOff = row * gridSize;
+    const prevOff = (row - 1) * gridSize;
+    for (let col = 1; col < gridSize; col++) {
+      const idx = rowOff + col;
+      if (!insideMask[idx]) continue;
+      if (insideMask[idx - 1]) {
+        const dp = Math.abs(phaseGrid[idx] - phaseGrid[idx - 1]);
+        if (dp > maxPhaseStepRad) maxPhaseStepRad = dp;
+      }
+      if (insideMask[prevOff + col]) {
+        const dp = Math.abs(phaseGrid[idx] - phaseGrid[prevOff + col]);
+        if (dp > maxPhaseStepRad) maxPhaseStepRad = dp;
+      }
+    }
+  }
+
+  const pupilDiameterSamples = pupilRadiusSamples * 2;
+  const nyquistSafe =
+    maxPhaseStepRad < Math.PI &&
+    pupilRadiusSamples <= gridSize * 0.49 &&
+    pupilDiameterSamples >= 8;
 
   // Shift pupil center to (0,0), FFT, take squared magnitude, shift DC to center
   const pReShifted = ifftShift2d(re, gridSize, gridSize);
@@ -181,45 +272,47 @@ function computeMonochromaticWavePsf(
     if (val > peakAberrated) peakAberrated = val;
   }
 
-  // Diffraction-limited peak for exact Strehl ratio (at DC = index 0 of unshifted FFT!)
-  // Because diffRe >= 0 and diffIm == 0, peak of |FFT(diffRe)|^2 is literally (sum(diffRe))^2!
   let sumAmp = 0;
   for (let i = 0; i < total; i++) sumAmp += diffRe[i];
   const peakDiffraction = sumAmp * sumAmp;
   const strehlRatio = peakDiffraction > 0 ? Math.min(1, peakAberrated / peakDiffraction) : 1;
 
-  // Center intensity map
   const centered = fftShift2d(rawIntensity, gridSize, gridSize);
 
-  // Downsample/integrate over oversample x oversample pixel pitch around center to outSize x outSize
+  // Exact symmetric pixel-bin integration around exact center (half, half)
   const psf = new Float32Array(outSize * outSize);
   const outHalf = (outSize - 1) / 2;
+  const xBins: Array<Array<{ index: number; weight: number }>> = [];
+  const yBins: Array<Array<{ index: number; weight: number }>> = [];
+  for (let o = 0; o < outSize; o++) {
+    const offset = o - outHalf;
+    xBins.push(buildSymmetricBinWeights(half + offset * oversample, oversample, gridSize));
+    yBins.push(buildSymmetricBinWeights(half + offset * oversample, oversample, gridSize));
+  }
+
   let cropSum = 0;
-
   for (let oy = 0; oy < outSize; oy++) {
-    const dyPx = oy - outHalf;
-    const centerY = half + dyPx * oversample;
+    const yTaps = yBins[oy];
+    const outRow = oy * outSize;
     for (let ox = 0; ox < outSize; ox++) {
-      const dxPx = ox - outHalf;
-      const centerX = half + dxPx * oversample;
-
+      const xTaps = xBins[ox];
       let accum = 0;
-      const halfSpan = (oversample - 1) * 0.5;
-      for (let sy = 0; sy < oversample; sy++) {
-        const iy = Math.round(centerY + (sy - halfSpan));
-        if (iy < 0 || iy >= gridSize) continue;
-        for (let sx = 0; sx < oversample; sx++) {
-          const ix = Math.round(centerX + (sx - halfSpan));
-          if (ix < 0 || ix >= gridSize) continue;
-          accum += centered[iy * gridSize + ix];
+      for (let yt = 0; yt < yTaps.length; yt++) {
+        const rowBase = yTaps[yt].index * gridSize;
+        const wy = yTaps[yt].weight;
+        for (let xt = 0; xt < xTaps.length; xt++) {
+          accum += centered[rowBase + xTaps[xt].index] * wy * xTaps[xt].weight;
         }
       }
-      psf[oy * outSize + ox] = accum;
+      psf[outRow + ox] = accum;
       cropSum += accum;
     }
   }
 
-  // Normalize strictly to unit energy
+  // Exact fraction of total wave-optics energy captured inside the cropped support
+  const capturedEnergyFraction =
+    sumAll > 1e-18 ? Math.max(0, Math.min(1, cropSum / sumAll)) : 1.0;
+
   const norm = cropSum > 1e-18 ? 1 / cropSum : 1;
   if (cropSum > 1e-18) {
     for (let i = 0; i < psf.length; i++) psf[i] *= norm;
@@ -227,10 +320,16 @@ function computeMonochromaticWavePsf(
     psf[Math.floor(outSize / 2) * outSize + Math.floor(outSize / 2)] = 1;
   }
 
-  void sumAll;
-  void diffIm;
-
-  return { psf, strehlRatio, gridSize, oversample, nyquistSafe };
+  return {
+    psf,
+    strehlRatio,
+    gridSize,
+    pupilDiameterSamples,
+    oversample,
+    maxPhaseStepRad,
+    nyquistSafe,
+    capturedEnergyFraction,
+  };
 }
 
 /**
@@ -241,22 +340,19 @@ function computeGeometricEllipsePsf(
   residual: ResidualRefractiveState,
   pupilDiameterMm: number,
   outSize: number
-): Float32Array {
+): { psf: Float32Array; capturedEnergyFraction: number } {
   const radPerPixel = Math.PI / (180 * residual.pixelsPerDegree);
   const radiusM = pupilDiameterMm * 0.5e-3;
 
-  // Semi-axes in pixels along axis (meridian 1) and axis + 90 deg (meridian 2)
-  // Wait: meridian 1 (along axis) blurs rays ALONG meridian 1, i.e., along axis!
   const aPx = (radiusM * Math.abs(residual.residualMeridian1D)) / radPerPixel;
   const bPx = (radiusM * Math.abs(residual.residualMeridian2D)) / radPerPixel;
 
   const psf = new Float32Array(outSize * outSize);
   const half = (outSize - 1) / 2;
 
-  // Handle near-zero blur gracefully (delta kernel)
   if (aPx < 0.35 && bPx < 0.35) {
     psf[half * outSize + half] = 1;
-    return psf;
+    return { psf, capturedEnergyFraction: 1.0 };
   }
 
   const effA = Math.max(0.45, aPx);
@@ -265,18 +361,15 @@ function computeGeometricEllipsePsf(
   const cosA = Math.cos(axisRad);
   const sinA = Math.sin(axisRad);
 
-  // 4x4 subpixel supersampling for smooth anti-aliased ellipse
   const sub = 4;
   let sum = 0;
   for (let y = 0; y < outSize; y++) {
     for (let x = 0; x < outSize; x++) {
       let hits = 0;
       for (let sy = 0; sy < sub; sy++) {
-        // Screen downward y -> math upward y
         const py = -((y - half) + (sy + 0.5) / sub - 0.5);
         for (let sx = 0; sx < sub; sx++) {
           const px = (x - half) + (sx + 0.5) / sub - 0.5;
-          // Rotate into principal meridian frame
           const u = px * cosA + py * sinA;
           const v = -px * sinA + py * cosA;
           const d2 = (u * u) / (effA * effA) + (v * v) / (effB * effB);
@@ -289,12 +382,15 @@ function computeGeometricEllipsePsf(
     }
   }
 
+  const analyticArea = Math.PI * effA * effB;
+  const capturedEnergyFraction = analyticArea > 0 ? Math.max(0, Math.min(1, sum / analyticArea)) : 1.0;
+
   if (sum > 0) {
     for (let i = 0; i < psf.length; i++) psf[i] /= sum;
   } else {
     psf[half * outSize + half] = 1;
   }
-  return psf;
+  return { psf, capturedEnergyFraction };
 }
 
 /**
@@ -307,12 +403,11 @@ function computeGaussianApproxPsf(
   residual: ResidualRefractiveState,
   pupilDiameterMm: number,
   outSize: number
-): Float32Array {
+): { psf: Float32Array; capturedEnergyFraction: number } {
   const radPerPixel = Math.PI / (180 * residual.pixelsPerDegree);
   const radiusM = pupilDiameterMm * 0.5e-3;
-  // Standard deviation matched to second moment of uniform blur ellipse (sigma = semiAxis / 2)
-  const sigmaA = Math.max(0.35, (radiusM * Math.abs(residual.residualMeridian1D)) / radPerPixel * 0.5);
-  const sigmaB = Math.max(0.35, (radiusM * Math.abs(residual.residualMeridian2D)) / radPerPixel * 0.5);
+  const sigmaA = Math.max(0.35, ((radiusM * Math.abs(residual.residualMeridian1D)) / radPerPixel) * 0.5);
+  const sigmaB = Math.max(0.35, ((radiusM * Math.abs(residual.residualMeridian2D)) / radPerPixel) * 0.5);
 
   const psf = new Float32Array(outSize * outSize);
   const half = (outSize - 1) / 2;
@@ -333,7 +428,19 @@ function computeGaussianApproxPsf(
     }
   }
   for (let i = 0; i < psf.length; i++) psf[i] /= sum;
-  return psf;
+
+  // Approximate captured fraction of continuous 2D Gaussian within [-half-0.5, +half+0.5]^2
+  const halfBox = half + 0.5;
+  const maxSigma = Math.max(sigmaA, sigmaB);
+  const minSigma = Math.min(sigmaA, sigmaB);
+  const capturedEnergyFraction = Math.max(
+    0,
+    Math.min(
+      1,
+      erfApprox(halfBox / (Math.SQRT2 * maxSigma)) * erfApprox(halfBox / (Math.SQRT2 * minSigma))
+    )
+  );
+  return { psf, capturedEnergyFraction };
 }
 
 /**
@@ -398,7 +505,8 @@ function computeMtfProfile(
   }
 
   let hasPhaseReversal = false;
-  let firstZeroCrossingCpd: number | null = null;
+  let firstNearNullCpd: number | null = null;
+  let firstPhaseReversalCpd: number | null = null;
   let cutoff50Cpd = pixelsPerDegree * 0.5;
   let cutoff10Cpd = pixelsPerDegree * 0.5;
   let found50 = false;
@@ -426,13 +534,42 @@ function computeMtfProfile(
       found10 = true;
     }
 
-    // Detect OTF zero crossing / phase reversal (real(OTF) crosses from + to - along radial or principal axis)
+    // 1. Distinguish phase reversal (Re(OTF) < -0.015: spurious contrast flip or >90 deg phase rotation)
     const hReal = re[i] / dc;
     const vReal = re[i * n] / dc;
     if (i > 0 && (meanReal < -0.015 || hReal < -0.015 || vReal < -0.015)) {
       hasPhaseReversal = true;
-      if (firstZeroCrossingCpd === null) {
-        firstZeroCrossingCpd = freq;
+      if (firstPhaseReversalCpd === null) {
+        firstPhaseReversalCpd = freq;
+      }
+    }
+
+    // 2. True complex OTF near-null: |OTF| drops below 0.045 AND either real(OTF) crosses zero
+    // with small imaginary part OR |OTF| forms a genuine sidelobe trough (rebounds on next bin).
+    // Never falsely triggers on strictly positive monotonic Gaussian decay.
+    if (i > 1 && i < numBins - 1 && firstNearNullCpd === null) {
+      const hMag = horizontalMtf[i];
+      const vMag = verticalMtf[i];
+      const hPrev = Math.hypot(re[i - 1], im[i - 1]) / dc;
+      const hNext = Math.hypot(re[i + 1], im[i + 1]) / dc;
+      const vPrev = Math.hypot(re[(i - 1) * n], im[(i - 1) * n]) / dc;
+      const vNext = Math.hypot(re[(i + 1) * n], im[(i + 1) * n]) / dc;
+
+      const isHNull =
+        hMag < 0.045 &&
+        ((hMag < hPrev && hNext - hMag > 0.005) ||
+          (re[i - 1] > 0.005 && re[i + 1] < -0.005 && Math.abs(im[i]) / dc < 0.04));
+      const isVNull =
+        vMag < 0.045 &&
+        ((vMag < vPrev && vNext - vMag > 0.005) ||
+          (re[(i - 1) * n] > 0.005 && re[(i + 1) * n] < -0.005 && Math.abs(im[i * n]) / dc < 0.04));
+      const nextMeanReal = radialCounts[i + 1] > 0 ? radialRealOtf[i + 1] / radialCounts[i + 1] : 0;
+      const prevMeanReal = radialCounts[i - 1] > 0 ? radialRealOtf[i - 1] / radialCounts[i - 1] : 0;
+      const isRadialNull =
+        radialMtf[i] < 0.045 && prevMeanReal > 0.005 && nextMeanReal < -0.005;
+
+      if (isHNull || isVNull || isRadialNull) {
+        firstNearNullCpd = freq;
       }
     }
   }
@@ -444,7 +581,9 @@ function computeMtfProfile(
     verticalMtf,
     diffractionMtf,
     bartenThresholdModulation,
-    firstZeroCrossingCpd,
+    firstNearNullCpd,
+    firstPhaseReversalCpd,
+    firstZeroCrossingCpd: firstNearNullCpd,
     cutoff50Cpd,
     cutoff10Cpd,
     hasPhaseReversal,
@@ -452,17 +591,28 @@ function computeMtfProfile(
 }
 
 /**
- * Honest, physics-grounded assessment of how well 2D optical pre-compensation can help
+ * Honest, physics-grounded heuristic assessment of 2D pre-compensation feasibility
  * on an ordinary display (bounded [0, 1] radiance, no angular/phase control).
+ * Explicitly reports model reliability & population uncertainty rather than clinical efficacy.
  */
 function assessPrecompensationFeasibility(
   residual: ResidualRefractiveState,
   mtf: MtfProfile,
-  effectivePupilMm: number
+  effectivePupilMm: number,
+  modelReliability: OpticalModelReliability,
+  truncatedEnergyFraction: number
 ): FeasibilityAssessment {
   const blurStrength = residual.residualVectors.blurStrengthD;
   const blurArcmin = residual.geometricBlurDiameterArcmin;
   const keyLimiters: string[] = [];
+  const uncertaintyNote =
+    'Heuristic model index only (not a clinical predictor). Real accommodation amplitude varies by roughly ±1.5–2.0 D around Hofstetter age averages and pupil diameter by ±0.8 mm across individuals.';
+
+  if (modelReliability !== 'reliable') {
+    keyLimiters.push(
+      `Optical model reliability is ${modelReliability} (${(truncatedEnergyFraction * 100).toFixed(1)}% PSF energy outside kernel support or phase-sampling limit exceeded).`
+    );
+  }
 
   if (blurStrength < 0.18 && blurArcmin < 2.2) {
     return {
@@ -471,12 +621,18 @@ function assessPrecompensationFeasibility(
       summary:
         'Residual refractive error at this viewing distance is minimal (<0.20 D). Pre-compensation acts as a near-identity filter; no aggressive processing is required.',
       keyLimiters: ['Near diffraction-limited focus at current distance'],
+      uncertaintyNote,
     };
   }
 
-  if (mtf.firstZeroCrossingCpd !== null && mtf.firstZeroCrossingCpd < 12) {
+  const nullFreq = mtf.firstNearNullCpd;
+  if (nullFreq !== null && nullFreq < 12) {
     keyLimiters.push(
-      `First OTF null at ${mtf.firstZeroCrossingCpd.toFixed(1)} cpd (spatial information near this frequency cannot be inverted on a 2D screen)`
+      `First complex OTF near-null at ${nullFreq.toFixed(1)} cpd (spatial information near this frequency cannot be inverted on a 2D screen)`
+    );
+  } else if (mtf.firstPhaseReversalCpd !== null && mtf.firstPhaseReversalCpd < 12) {
+    keyLimiters.push(
+      `OTF phase rotation >90° starting near ${mtf.firstPhaseReversalCpd.toFixed(1)} cpd (asymmetric wavefront phase shift)`
     );
   }
   if (effectivePupilMm >= 5.0) {
@@ -495,33 +651,31 @@ function assessPrecompensationFeasibility(
     );
   }
 
-  // Score based on blur strength and OTF null frequency relative to typical reading band (3-12 cpd)
-  const nullPenalty =
-    mtf.firstZeroCrossingCpd !== null
-      ? Math.max(0, (12 - mtf.firstZeroCrossingCpd) * 5.5)
-      : 0;
+  const nullPenalty = nullFreq !== null ? Math.max(0, (12 - nullFreq) * 5.5) : 0;
   const blurPenalty = blurStrength * 24;
   const score = Math.max(8, Math.min(95, Math.round(100 - blurPenalty - nullPenalty)));
 
-  if (blurStrength <= 1.35 && (mtf.firstZeroCrossingCpd === null || mtf.firstZeroCrossingCpd >= 5.5)) {
+  if (blurStrength <= 1.35 && (nullFreq === null || nullFreq >= 5.5)) {
     return {
       regime: 'favorable',
       score,
       summary:
-        'Favorable 2D optical pre-compensation regime. Moderate bounded contrast boost can noticeably recover mid-frequency text edges while keeping ringing manageable.',
+        'Favorable 2D optical pre-compensation regime (model estimate). Moderate bounded contrast boost can recover mid-frequency text edges while keeping ringing manageable.',
       keyLimiters: keyLimiters.length
         ? keyLimiters
         : ['Bounded [0, 1] display radiance limits full high-frequency recovery'],
+      uncertaintyNote,
     };
   }
 
-  if (blurStrength <= 2.35 && (mtf.firstZeroCrossingCpd === null || mtf.firstZeroCrossingCpd >= 3.0)) {
+  if (blurStrength <= 2.35 && (nullFreq === null || nullFreq >= 3.0)) {
     return {
       regime: 'challenging',
       score,
       summary:
-        'Challenging 2D regime. OTF nulls enter primary reading frequencies; expect noticeable contrast loss or halo ringing. Combining gentle pre-compensation with magnification or bold text often improves real reading comfort.',
+        'Challenging 2D regime. OTF near-nulls enter primary reading frequencies; expect noticeable contrast loss or halo ringing. Combining gentle pre-compensation with magnification or bold text often improves real reading comfort.',
       keyLimiters,
+      uncertaintyNote,
     };
   }
 
@@ -529,16 +683,17 @@ function assessPrecompensationFeasibility(
     regime: 'beyond-2d-limit',
     score,
     summary:
-      'Severe residual defocus beyond practical single-layer 2D display inversion limits. Multiple OTF zero crossings destroy fine letter strokes; magnification, closer viewing distance, or corrective eyewear will strongly outperform optical pre-filtering.',
+      'Severe residual defocus beyond practical single-layer 2D display inversion limits. Multiple OTF nulls destroy fine letter strokes; magnification, closer viewing distance, or corrective eyewear will strongly outperform optical pre-filtering.',
     keyLimiters: [
       ...keyLimiters,
       'Fundamental 2D display physics limit (non-negative radiance & OTF null collapse)',
     ],
+    uncertaintyNote,
   };
 }
 
 /**
- * Generate the full optical PSF bundle (R, G, B + luminance PSFs, OTF/MTF, Strehl, feasibility)
+ * Generate the full optical PSF bundle (R, G, B + luminance PSFs, OTF/MTF, Strehl, truncation & reliability)
  * for a given OpticalConfig (and optional eye override, e.g., to simulate fellow eye OS).
  */
 export function generatePsf(
@@ -559,7 +714,6 @@ export function generatePsf(
         ]
       : [0, 0, 0];
 
-  // Worst-case effective meridian defocus including LCA (for kernel support sizing)
   const maxLcaAbs = Math.max(
     Math.abs(lcaOffsetsD[0]),
     Math.abs(lcaOffsetsD[1]),
@@ -573,20 +727,25 @@ export function generatePsf(
   const worstBlurDiamPx = (effectivePupilMm * 1e-3 * maxAbsMeridianD) / radPerPixel;
   const maxKernelCap = options?.maxKernelSize ?? 65;
 
-  // Choose odd kernel size large enough to hold full blur disk + diffraction fringes
-  let size = Math.ceil(worstBlurDiamPx * 1.55) + 11;
-  if (size % 2 === 0) size += 1;
-  size = Math.max(15, Math.min(maxKernelCap, size));
+  let requiredKernelSize = Math.ceil(worstBlurDiamPx * 1.55) + 11;
+  if (requiredKernelSize % 2 === 0) requiredKernelSize += 1;
+  requiredKernelSize = Math.max(15, requiredKernelSize);
+
+  let size = Math.min(maxKernelCap, requiredKernelSize);
   if (size % 2 === 0) size -= 1;
 
   let channels: [Float32Array, Float32Array, Float32Array];
+  let channelCapturedEnergy: [number, number, number] = [1, 1, 1];
   let strehlRatio = 1.0;
   let pupilGridSize = 128;
+  let pupilDiameterSamples = 32;
   let oversampleFactor = 1;
+  let maxPhaseStepRad = 0;
   let nyquistSafe = true;
 
   if (config.psfModel === 'wave-polychromatic') {
     const channelPsfs: Float32Array[] = [];
+    const capEnergies: number[] = [];
     for (let c = 0; c < 3; c++) {
       const shiftedVectors = {
         ...residual.residualVectors,
@@ -612,14 +771,18 @@ export function generatePsf(
         chMaxD
       );
       channelPsfs.push(res.psf);
+      capEnergies.push(res.capturedEnergyFraction);
+      if (res.maxPhaseStepRad > maxPhaseStepRad) maxPhaseStepRad = res.maxPhaseStepRad;
       if (c === 1) {
         strehlRatio = res.strehlRatio;
         pupilGridSize = res.gridSize;
+        pupilDiameterSamples = res.pupilDiameterSamples;
         oversampleFactor = res.oversample;
       }
       if (!res.nyquistSafe) nyquistSafe = false;
     }
     channels = [channelPsfs[0], channelPsfs[1], channelPsfs[2]];
+    channelCapturedEnergy = [capEnergies[0], capEnergies[1], capEnergies[2]];
   } else if (config.psfModel === 'wave-monochromatic') {
     const res = computeMonochromaticWavePsf(
       PHOTOPIC_REFERENCE_WAVELENGTH_NM,
@@ -631,21 +794,70 @@ export function generatePsf(
       maxAbsMeridianD
     );
     channels = [res.psf, res.psf, res.psf];
+    channelCapturedEnergy = [
+      res.capturedEnergyFraction,
+      res.capturedEnergyFraction,
+      res.capturedEnergyFraction,
+    ];
     strehlRatio = res.strehlRatio;
     pupilGridSize = res.gridSize;
+    pupilDiameterSamples = res.pupilDiameterSamples;
     oversampleFactor = res.oversample;
+    maxPhaseStepRad = res.maxPhaseStepRad;
     nyquistSafe = res.nyquistSafe;
   } else if (config.psfModel === 'geometric-pillbox') {
-    const psf = computeGeometricEllipsePsf(residual, effectivePupilMm, size);
-    channels = [psf, psf, psf];
-    // Approximate Strehl ratio from peak relative to unity delta
-    const center = psf[((size - 1) >> 1) * size + ((size - 1) >> 1)];
+    const res = computeGeometricEllipsePsf(residual, effectivePupilMm, size);
+    channels = [res.psf, res.psf, res.psf];
+    channelCapturedEnergy = [
+      res.capturedEnergyFraction,
+      res.capturedEnergyFraction,
+      res.capturedEnergyFraction,
+    ];
+    const center = res.psf[((size - 1) >> 1) * size + ((size - 1) >> 1)];
     strehlRatio = Math.min(1, center);
   } else {
-    const psf = computeGaussianApproxPsf(residual, effectivePupilMm, size);
-    channels = [psf, psf, psf];
-    const center = psf[((size - 1) >> 1) * size + ((size - 1) >> 1)];
+    const res = computeGaussianApproxPsf(residual, effectivePupilMm, size);
+    channels = [res.psf, res.psf, res.psf];
+    channelCapturedEnergy = [
+      res.capturedEnergyFraction,
+      res.capturedEnergyFraction,
+      res.capturedEnergyFraction,
+    ];
+    const center = res.psf[((size - 1) >> 1) * size + ((size - 1) >> 1)];
     strehlRatio = Math.min(1, center);
+  }
+
+  const capturedEnergyFraction = Math.min(
+    channelCapturedEnergy[0],
+    channelCapturedEnergy[1],
+    channelCapturedEnergy[2]
+  );
+  const truncatedEnergyFraction = Math.max(0, 1 - capturedEnergyFraction);
+  const isTruncated = truncatedEnergyFraction > 0.05;
+
+  const reliabilityNotes: string[] = [];
+  let modelReliability: OpticalModelReliability = 'reliable';
+  if (!nyquistSafe) {
+    modelReliability = 'unreliable';
+    reliabilityNotes.push(
+      `Wavefront phase gradient (${maxPhaseStepRad.toFixed(2)} rad/sample) exceeds Nyquist limit (π rad) or pupil aperture is undersampled.`
+    );
+  }
+  if (truncatedEnergyFraction > 0.15) {
+    modelReliability = 'unreliable';
+    reliabilityNotes.push(
+      `Severe PSF kernel truncation: ${(truncatedEnergyFraction * 100).toFixed(1)}% of optical energy fell outside ${size}×${size} px support (recommended ≥${requiredKernelSize}×${requiredKernelSize} px). Simulated blur is understated.`
+    );
+  } else if (truncatedEnergyFraction > 0.05) {
+    if (modelReliability === 'reliable') modelReliability = 'degraded';
+    reliabilityNotes.push(
+      `Moderate PSF truncation: ${(truncatedEnergyFraction * 100).toFixed(1)}% of outer PSF energy cropped at ${size}×${size} px (recommended ≥${requiredKernelSize}×${requiredKernelSize} px).`
+    );
+  }
+  if (config.psfModel === 'gaussian-approx') {
+    reliabilityNotes.push(
+      'Gaussian approximation omits ocular OTF nulls and phase reversals (educational baseline only).'
+    );
   }
 
   // Photopic luminance PSF (weighted sum of RGB PSFs)
@@ -667,18 +879,33 @@ export function generatePsf(
     effectivePupilMm,
     config.displayLuminanceCdM2
   );
-  const feasibility = assessPrecompensationFeasibility(residual, mtf, effectivePupilMm);
+  const feasibility = assessPrecompensationFeasibility(
+    residual,
+    mtf,
+    effectivePupilMm,
+    modelReliability,
+    truncatedEnergyFraction
+  );
 
   return {
     size,
+    requiredKernelSize,
     channels,
     luminancePsf,
     wavelengthsNm,
     lcaOffsetsD,
     strehlRatio,
     pupilGridSize,
+    pupilDiameterSamples,
     oversampleFactor,
+    maxPhaseStepRad,
     nyquistSafe,
+    capturedEnergyFraction,
+    channelCapturedEnergy,
+    truncatedEnergyFraction,
+    isTruncated,
+    modelReliability,
+    reliabilityNotes,
     effectivePupilMm,
     residual,
     zernikeSecondOrder,

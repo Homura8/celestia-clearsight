@@ -7,6 +7,7 @@ import {
   cropPaddedPlane,
   kernelToOtf,
   reflectPadPlane,
+  syncReflectHaloInPlace,
 } from './linearConvolve';
 import { AlgorithmParams, AlgorithmResult } from './types';
 
@@ -14,6 +15,53 @@ interface AdmmOptions {
   useCsfWeighting: boolean;
   luminanceCdM2: number;
   pixelsPerDegree: number;
+}
+
+/**
+ * Evaluate exact convex objective on padded grid:
+ *   F(Z) = 0.5 * || F^{-1}(W * (K_hat * Z_hat - T_hat)) ||_2^2 + lambdaTv * sum_i sqrt((Dx Z)_i^2 + (Dy Z)_i^2)
+ * Uses Parseval's theorem for the spectral data term (1/(N) * sum |W*(K_hat*Z_hat - T_hat)|^2).
+ */
+function evaluateAdmmObjective(
+  zBuf: Float64Array,
+  fftW: number,
+  fftH: number,
+  kRe: Float64Array,
+  kIm: Float64Array,
+  tRe: Float64Array,
+  tIm: Float64Array,
+  w2Buf: Float64Array,
+  lambdaTv: number
+): number {
+  const total = fftW * fftH;
+  const zRe = new Float64Array(zBuf);
+  const zIm = new Float64Array(total);
+  fft2d(zRe, zIm, fftW, fftH, false);
+
+  let dataTermFreq = 0;
+  for (let i = 0; i < total; i++) {
+    const kzRe = kRe[i] * zRe[i] - kIm[i] * zIm[i];
+    const kzIm = kRe[i] * zIm[i] + kIm[i] * zRe[i];
+    const er = kzRe - tRe[i];
+    const ei = kzIm - tIm[i];
+    dataTermFreq += w2Buf[i] * (er * er + ei * ei);
+  }
+  const dataTerm = 0.5 * (dataTermFreq / total);
+
+  let tvSum = 0;
+  for (let y = 0; y < fftH; y++) {
+    const yNext = y === fftH - 1 ? 0 : y + 1;
+    const rowOff = y * fftW;
+    const nextRowOff = yNext * fftW;
+    for (let x = 0; x < fftW; x++) {
+      const xNext = x === fftW - 1 ? 0 : x + 1;
+      const idx = rowOff + x;
+      const gx = zBuf[rowOff + xNext] - zBuf[idx];
+      const gy = zBuf[nextRowOff + x] - zBuf[idx];
+      tvSum += Math.hypot(gx, gy);
+    }
+  }
+  return dataTerm + lambdaTv * tvSum;
 }
 
 /**
@@ -42,15 +90,23 @@ function solveBoundedAdmmPlane(
   params: AlgorithmParams,
   opts: AdmmOptions,
   extraTvScale: number = 1.0
-): { plane: Float32Array; rawMin: number; rawMax: number; clippedCount: number } {
+): {
+  plane: Float32Array;
+  rawMin: number;
+  rawMax: number;
+  clippedCount: number;
+  objectiveInitial: number;
+  objectiveFinal: number;
+  primalResidual: number;
+  dualResidual: number;
+} {
   const ws = createPaddedWorkspace(width, height, kernelSize);
   const { fftW, fftH } = ws;
   const total = fftW * fftH;
 
-  // Apply controlled contrast headroom in linear light:
-  // T = c_low + (c_high - c_low) * Y, giving room at dark/bright edges for physical counter-edges
-  const head = Math.max(0, Math.min(0.28, params.contrastHeadroom * params.strength));
-  const cLow = head * 0.65; // Slightly less lift on blacks preserves dark text ink legibility!
+  const strength = Math.max(0, Math.min(1.0, params.strength));
+  const head = Math.max(0, Math.min(0.28, params.contrastHeadroom * strength));
+  const cLow = head * 0.65;
   const cHigh = 1 - head;
   const cSpan = cHigh - cLow;
 
@@ -61,7 +117,6 @@ function solveBoundedAdmmPlane(
 
   const targetPad = reflectPadPlane(targetSmall, ws);
 
-  // Precompute FFT(T) and OTF(K)
   const tRe = new Float64Array(targetPad);
   const tIm = new Float64Array(total);
   fft2d(tRe, tIm, fftW, fftH, false);
@@ -70,23 +125,20 @@ function solveBoundedAdmmPlane(
   const kRe = otf.re;
   const kIm = otf.im;
 
-  // Precompute spectral weights W^2, numerator W^2 * K* * T, and ADMM denominator
-  // Penalty weights scale gracefully with `strength`
-  const strength = Math.max(0.05, Math.min(1.0, params.strength));
-  const lambdaTv = Math.max(1e-4, params.tvWeight * extraTvScale * (1.5 - 0.8 * strength));
-  const rhoZ = 0.08 + 0.35 * (1 - strength); // Box-constraint coupling
-  const rhoW = Math.max(0.04, lambdaTv * 14); // Gradient TV splitting weight
+  const effStrength = Math.max(0.05, strength);
+  const lambdaTv = Math.max(1e-4, params.tvWeight * extraTvScale * (1.5 - 0.8 * effStrength));
+  const rhoZ = 0.08 + 0.35 * (1 - effStrength);
+  const rhoW = Math.max(0.04, lambdaTv * 14);
 
   const rhsDataRe = new Float64Array(total);
   const rhsDataIm = new Float64Array(total);
   const invDenom = new Float64Array(total);
+  const w2Buf = new Float64Array(total);
   const dxReTable = new Float64Array(fftW);
   const dxImTable = new Float64Array(fftW);
   const dyReTable = new Float64Array(fftH);
   const dyImTable = new Float64Array(fftH);
 
-  // Forward difference filter FFTs: D_x = [1, -1] => 1 - exp(+i*wx) or 1 - exp(-i*wx)
-  // Using spatial diff: (Dx x)[n] = x[(n+1)%N] - x[n] => FFT multiplier: exp(+i*w) - 1
   for (let x = 0; x < fftW; x++) {
     const wx = (2 * Math.PI * x) / fftW;
     dxReTable[x] = Math.cos(wx) - 1;
@@ -122,17 +174,15 @@ function solveBoundedAdmmPlane(
       let w2 = 1.0;
       if (opts.useCsfWeighting) {
         const freqCpd = Math.hypot(fx, fy);
-        // Normalized Barten CSF weight (keeps DC = 1.0, prioritizes 1-14 cpd reading band,
-        // tapers weights above visual acuity limit to avoid wasting dynamic range on invisible frequencies)
         const w = normalizedCsfWeight(freqCpd, opts.luminanceCdM2, 0.12);
         w2 = w * w;
       }
+      w2Buf[idx] = w2;
 
       const hr = kRe[idx];
       const hi = kIm[idx];
       const h2 = hr * hr + hi * hi;
 
-      // W^2 * K* * T
       const tr = tRe[idx];
       const ti = tIm[idx];
       rhsDataRe[idx] = w2 * (hr * tr + hi * ti);
@@ -142,28 +192,39 @@ function solveBoundedAdmmPlane(
     }
   }
 
-  // Initialize primal/dual ADMM variables at target image
   const xCur = new Float64Array(targetPad);
   const zCur = new Float64Array(targetPad);
+  const zPrev = new Float64Array(targetPad);
   const uZ = new Float64Array(total);
   const wX = new Float64Array(total);
   const wY = new Float64Array(total);
   const uX = new Float64Array(total);
   const uY = new Float64Array(total);
 
-  // Reusable scratch buffers
+  const objectiveInitial = evaluateAdmmObjective(
+    zCur,
+    fftW,
+    fftH,
+    kRe,
+    kIm,
+    tRe,
+    tIm,
+    w2Buf,
+    lambdaTv
+  );
+
   const bufRe = new Float64Array(total);
   const bufIm = new Float64Array(total);
   const tvThresh = lambdaTv / rhoW;
-  const iterations = Math.max(3, Math.min(30, Math.round(params.admmIterations)));
+  const iterations = Math.max(3, Math.min(40, Math.round(params.admmIterations)));
 
   let rawMin = Infinity;
   let rawMax = -Infinity;
+  let primalResidual = 0;
+  let dualResidual = 0;
 
   for (let iter = 0; iter < iterations; iter++) {
     // --- Step 1: X-update (exact closed-form Fourier solve) ---
-    // Spatial RHS = rhoZ * (Z - uZ) + rhoW * (D_x^T (wX - uX) + D_y^T (wY - uY))
-    // Note: adjoint of forward difference (x[n+1] - x[n]) is backward divergence (v[n-1] - v[n])
     for (let y = 0; y < fftH; y++) {
       const yPrev = y === 0 ? fftH - 1 : y - 1;
       const rowOff = y * fftW;
@@ -192,7 +253,6 @@ function solveBoundedAdmmPlane(
     fft2d(bufRe, bufIm, fftW, fftH, true);
     xCur.set(bufRe);
 
-    // Track unconstrained X range on the first iteration for transparency diagnostics
     if (iter === 0) {
       for (let y = 0; y < height; y++) {
         const rowOff = (y + ws.pad) * fftW + ws.pad;
@@ -204,15 +264,30 @@ function solveBoundedAdmmPlane(
       }
     }
 
-    // --- Step 2: Z-update (exact [0, 1] physical display projection) + uZ dual update ---
+    // --- Step 2: Z-update (exact [0, 1] physical display projection) + reflect halo sync ---
+    zPrev.set(zCur);
     for (let i = 0; i < total; i++) {
       const v = xCur[i] + uZ[i];
       const zNew = v < 0 ? 0 : v > 1 ? 1 : v;
       zCur[i] = zNew;
-      uZ[i] = v - zNew;
     }
+    // Keep padded boundary halo mirror-consistent with cropped interior so K*Z matches
+    // the production reflect-padded forward simulation operator at borders.
+    syncReflectHaloInPlace(zCur, ws);
 
-    // --- Step 3: W-update (isotropic TV shrinkage for directional ringing suppression) + uW dual update ---
+    let pNorm2 = 0;
+    let dNorm2 = 0;
+    for (let i = 0; i < total; i++) {
+      const diffXZ = xCur[i] - zCur[i];
+      uZ[i] += diffXZ;
+      pNorm2 += diffXZ * diffXZ;
+      const diffZ = zCur[i] - zPrev[i];
+      dNorm2 += diffZ * diffZ;
+    }
+    primalResidual = Math.sqrt(pNorm2 / total);
+    dualResidual = rhoZ * Math.sqrt(dNorm2 / total);
+
+    // --- Step 3: W-update (isotropic TV shrinkage for directional ringing suppression) ---
     for (let y = 0; y < fftH; y++) {
       const yNext = y === fftH - 1 ? 0 : y + 1;
       const rowOff = y * fftW;
@@ -242,14 +317,43 @@ function solveBoundedAdmmPlane(
     }
   }
 
-  // Return Z (strictly feasible in [0, 1]) cropped to original image region
+  const objectiveFinal = evaluateAdmmObjective(
+    zCur,
+    fftW,
+    fftH,
+    kRe,
+    kIm,
+    tRe,
+    tIm,
+    w2Buf,
+    lambdaTv
+  );
+
   const plane = cropPaddedPlane(zCur, ws, true);
+
+  // Smooth continuous ramp to exact identity as strength -> 0
+  if (strength < 0.2) {
+    const blend = strength / 0.2;
+    for (let i = 0; i < plane.length; i++) {
+      plane[i] = src[i] * (1 - blend) + plane[i] * blend;
+    }
+  }
+
   let clippedCount = 0;
   for (let i = 0; i < plane.length; i++) {
     if (plane[i] <= 0.001 || plane[i] >= 0.999) clippedCount++;
   }
 
-  return { plane, rawMin, rawMax, clippedCount };
+  return {
+    plane,
+    rawMin,
+    rawMax,
+    clippedCount,
+    objectiveInitial,
+    objectiveFinal,
+    primalResidual,
+    dualResidual,
+  };
 }
 
 /**
@@ -266,6 +370,30 @@ export function runBoundedAdmmPrecompensation(
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
+  const algId = options.useCsfWeighting ? 'csf-perceptual-admm' : 'bounded-tv-admm';
+
+  if (params.strength <= 1e-4) {
+    return {
+      algorithmId: algId,
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+      objectiveInitial: 0,
+      objectiveFinal: 0,
+      primalResidual: 0,
+      dualResidual: 0,
+      converged: true,
+    };
+  }
 
   const admmOpts: AdmmOptions = {
     useCsfWeighting: options.useCsfWeighting,
@@ -273,8 +401,6 @@ export function runBoundedAdmmPrecompensation(
     pixelsPerDegree: psf.residual.pixelsPerDegree,
   };
 
-  // In CSF-perceptual mode, slightly boost TV regularization on blue channel (lower cone density
-  // and stronger chromatic defocus in myopia) to suppress unpleasant blue/yellow chromatic halos
   const rTvScale = options.useCsfWeighting ? 1.05 : 1.0;
   const gTvScale = 1.0;
   const bTvScale = options.useCsfWeighting ? 1.35 : 1.0;
@@ -310,17 +436,11 @@ export function runBoundedAdmmPrecompensation(
     bTvScale
   );
 
-  // For CSF-perceptual mode, gently damp excessive chromatic overshoot relative to luminance
-  // so grayscale/black-on-white text doesn't pick up distracting cyan/orange LCA fringes
-  // while still allowing moderate chromatic correction.
   if (options.useCsfWeighting) {
     for (let i = 0; i < n; i++) {
       const origChroma =
         Math.abs(src.r[i] - src.g[i]) + Math.abs(src.b[i] - src.g[i]);
       if (origChroma < 0.03) {
-        // Near-achromatic source pixel (e.g. text/UI): damp excessive RGB divergence toward
-        // luminance to prevent jarring cyan/magenta chromatic fringes on black-and-white text
-        // while retaining mild longitudinal chromatic compensation.
         const lum = 0.2126 * resR.plane[i] + 0.7152 * resG.plane[i] + 0.0722 * resB.plane[i];
         const damp = 0.65;
         resR.plane[i] = resR.plane[i] * (1 - damp) + lum * damp;
@@ -330,8 +450,13 @@ export function runBoundedAdmmPrecompensation(
     }
   }
 
+  const objectiveInitial = (resR.objectiveInitial + resG.objectiveInitial + resB.objectiveInitial) / 3;
+  const objectiveFinal = (resR.objectiveFinal + resG.objectiveFinal + resB.objectiveFinal) / 3;
+  const primalResidual = Math.max(resR.primalResidual, resG.primalResidual, resB.primalResidual);
+  const dualResidual = Math.max(resR.dualResidual, resG.dualResidual, resB.dualResidual);
+
   return {
-    algorithmId: options.useCsfWeighting ? 'csf-perceptual-admm' : 'bounded-tv-admm',
+    algorithmId: algId,
     displayed: {
       width,
       height,
@@ -343,6 +468,11 @@ export function runBoundedAdmmPrecompensation(
     preClipMin: Math.min(resR.rawMin, resG.rawMin, resB.rawMin),
     preClipMax: Math.max(resR.rawMax, resG.rawMax, resB.rawMax),
     clippedFraction: (resR.clippedCount + resG.clippedCount + resB.clippedCount) / (3 * n),
-    iterationsUsed: Math.max(3, Math.min(30, Math.round(params.admmIterations))),
+    iterationsUsed: Math.max(3, Math.min(40, Math.round(params.admmIterations))),
+    objectiveInitial,
+    objectiveFinal,
+    primalResidual,
+    dualResidual,
+    converged: objectiveFinal <= objectiveInitial * 1.001 && primalResidual < 0.08,
   };
 }

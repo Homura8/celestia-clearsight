@@ -12,7 +12,11 @@ import {
   PsfResult,
 } from './optics';
 import { renderStimulusToCanvas, StimulusId } from './stimuli/generators';
-import { ComputeWorkerClient } from './worker/client';
+import {
+  computeOpticalFingerprint,
+  sanitizeStoredProfile,
+} from './optics/profileValidation';
+import { ComputeWorkerClient, SupersededRequestError } from './worker/client';
 import type { BenchmarkRow, SingleProcessResponse } from './worker/computeWorker';
 import { OpticalSidebar } from './ui/components/OpticalSidebar';
 import { LabWorkspace } from './ui/components/LabWorkspace';
@@ -22,6 +26,7 @@ import { ReadabilityWorkspace } from './ui/components/ReadabilityWorkspace';
 import { ScienceWorkspace } from './ui/components/ScienceWorkspace';
 import {
   Activity,
+  AlertTriangle,
   BookOpen,
   Compass,
   Eye,
@@ -33,38 +38,18 @@ import {
 type TabId = 'lab' | 'diagnostics' | 'calibration' | 'readability' | 'science';
 
 const STORAGE_KEY = 'celestia-clearsight-profile-v1';
+const BASE_CANVAS_W = 448;
+const BASE_CANVAS_H = 336;
+const BENCH_CANVAS_W = 224; // Exact 0.5x scale of 448x336 for exact angular PPI scaling
+const BENCH_CANVAS_H = 168;
 
-function loadLocalProfile(): {
-  config: OpticalConfig;
-  algorithmId: AlgorithmId;
-  algoParams: AlgorithmParams;
-} {
+function loadLocalProfile() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return {
-        config: DEFAULT_OPTICAL_CONFIG,
-        algorithmId: 'csf-perceptual-admm',
-        algoParams: DEFAULT_ALGORITHM_PARAMS,
-      };
-    }
-    const parsed = JSON.parse(raw);
-    return {
-      config: {
-        ...DEFAULT_OPTICAL_CONFIG,
-        ...(parsed.config ?? {}),
-        eye: { ...DEFAULT_OPTICAL_CONFIG.eye, ...(parsed.config?.eye ?? {}) },
-        hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, ...(parsed.config?.hoa ?? {}) },
-      },
-      algorithmId: parsed.algorithmId ?? 'csf-perceptual-admm',
-      algoParams: { ...DEFAULT_ALGORITHM_PARAMS, ...(parsed.algoParams ?? {}) },
-    };
+    if (!raw) return sanitizeStoredProfile(null);
+    return sanitizeStoredProfile(JSON.parse(raw));
   } catch {
-    return {
-      config: DEFAULT_OPTICAL_CONFIG,
-      algorithmId: 'csf-perceptual-admm',
-      algoParams: DEFAULT_ALGORITHM_PARAMS,
-    };
+    return sanitizeStoredProfile(null);
   }
 }
 
@@ -86,19 +71,26 @@ export const App: React.FC = () => {
   const [result, setResult] = useState<SingleProcessResponse | null>(null);
   const [psf, setPsf] = useState<PsfResult | null>(null);
   const [isComputing, setIsComputing] = useState(false);
+  const [workerError, setWorkerError] = useState<string | null>(null);
 
   const [benchmarkRows, setBenchmarkRows] = useState<BenchmarkRow[] | null>(null);
+  const [benchmarkFingerprint, setBenchmarkFingerprint] = useState<string | null>(null);
   const [isBenchmarking, setIsBenchmarking] = useState(false);
 
   const [sensitivityAxis, setSensitivityAxis] = useState<'defocusD' | 'distanceCm' | 'pupilMm'>(
     'defocusD'
   );
   const [sensitivityPoints, setSensitivityPoints] = useState<SensitivityPoint[] | null>(null);
+  const [sensitivityFingerprint, setSensitivityFingerprint] = useState<string | null>(null);
   const [isSweeping, setIsSweeping] = useState(false);
 
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const workerRef = useRef<ComputeWorkerClient | null>(null);
   const latestRunSeqRef = useRef(0);
+  const benchSeqRef = useRef(0);
+  const sweepSeqRef = useRef(0);
+
+  const activeFingerprint = computeOpticalFingerprint(config);
 
   // Persist user profile strictly locally
   useEffect(() => {
@@ -125,8 +117,8 @@ export const App: React.FC = () => {
   const getActiveStimulusRgba = useCallback(() => {
     const canvas = sourceCanvasRef.current;
     if (!canvas) return null;
-    const width = 448;
-    const height = 336;
+    const width = BASE_CANVAS_W;
+    const height = BASE_CANVAS_H;
     const ppd = computePixelsPerDegree(config.displayPpi, config.viewingDistanceCm);
     renderStimulusToCanvas(canvas, {
       stimulusId,
@@ -143,12 +135,19 @@ export const App: React.FC = () => {
     return { rgba: imgData.data, width, height };
   }, [stimulusId, config.polarity, config.displayPpi, config.viewingDistanceCm, customText, uploadedImage]);
 
-  // Recompute active stimulus & PSF off-thread whenever inputs change (debounced gently)
+  // Recompute active stimulus & PSF off-thread with latest-wins coalescing
   useEffect(() => {
     const runSeq = ++latestRunSeqRef.current;
+    // Invalidate any in-flight benchmark/sweep responses for older optical configs
+    benchSeqRef.current++;
+    sweepSeqRef.current++;
     setIsComputing(true);
+    setIsBenchmarking(false);
+    setIsSweeping(false);
     setBenchmarkRows(null);
+    setBenchmarkFingerprint(null);
     setSensitivityPoints(null);
+    setSensitivityFingerprint(null);
 
     const timer = window.setTimeout(async () => {
       const worker = workerRef.current;
@@ -167,11 +166,18 @@ export const App: React.FC = () => {
         if (runSeq === latestRunSeqRef.current) {
           setResult(res);
           setPsf(res.psf);
+          setWorkerError(null);
           setIsComputing(false);
         }
       } catch (err) {
+        if (err instanceof SupersededRequestError) return;
         console.error('ClearSight worker error:', err);
         if (runSeq === latestRunSeqRef.current) {
+          setWorkerError(
+            err instanceof Error
+              ? err.message
+              : 'Optical compute worker encountered an error; it has been restarted.'
+          );
           setIsComputing(false);
         }
       }
@@ -184,60 +190,82 @@ export const App: React.FC = () => {
     const worker = workerRef.current;
     const frame = getActiveStimulusRgba();
     if (!worker || !frame) return;
+    const seq = ++benchSeqRef.current;
+    const fp = activeFingerprint;
     setIsBenchmarking(true);
     try {
-      // Downscale slightly to 240x180 for snappy 9-algorithm comparison (~1-2s total)
       const off = document.createElement('canvas');
-      off.width = 240;
-      off.height = 180;
+      off.width = BENCH_CANVAS_W;
+      off.height = BENCH_CANVAS_H;
       const octx = off.getContext('2d', { willReadFrequently: true });
       if (octx && sourceCanvasRef.current) {
-        octx.drawImage(sourceCanvasRef.current, 0, 0, 240, 180);
-        const small = octx.getImageData(0, 0, 240, 180);
+        octx.drawImage(sourceCanvasRef.current, 0, 0, BENCH_CANVAS_W, BENCH_CANVAS_H);
+        const small = octx.getImageData(0, 0, BENCH_CANVAS_W, BENCH_CANVAS_H);
+        const exactScale = BENCH_CANVAS_W / BASE_CANVAS_W; // exact 0.5000
         const res = await worker.benchmarkAll({
           rgba: small.data,
-          width: 240,
-          height: 180,
-          config: { ...config, displayPpi: config.displayPpi * 0.5 },
+          width: BENCH_CANVAS_W,
+          height: BENCH_CANVAS_H,
+          config: { ...config, displayPpi: config.displayPpi * exactScale },
           params: algoParams,
         });
-        setBenchmarkRows(res.rows);
+        if (seq === benchSeqRef.current) {
+          setBenchmarkRows(res.rows);
+          setBenchmarkFingerprint(fp);
+          setWorkerError(null);
+        }
       }
     } catch (err) {
-      console.error('Benchmark error:', err);
+      if (!(err instanceof SupersededRequestError) && seq === benchSeqRef.current) {
+        setWorkerError(err instanceof Error ? err.message : 'Benchmark failed.');
+      }
     } finally {
-      setIsBenchmarking(false);
+      if (seq === benchSeqRef.current) {
+        setIsBenchmarking(false);
+      }
     }
   };
 
   const handleRunSensitivitySweep = async (axis: 'defocusD' | 'distanceCm' | 'pupilMm') => {
     const worker = workerRef.current;
-    if (!worker || !sourceCanvasRef.current) return;
+    const frame = getActiveStimulusRgba();
+    if (!worker || !frame || !sourceCanvasRef.current) return;
+    const seq = ++sweepSeqRef.current;
+    const fp = activeFingerprint;
     setSensitivityAxis(axis);
     setIsSweeping(true);
     try {
       const off = document.createElement('canvas');
-      off.width = 240;
-      off.height = 180;
+      off.width = BENCH_CANVAS_W;
+      off.height = BENCH_CANVAS_H;
       const octx = off.getContext('2d', { willReadFrequently: true });
       if (octx) {
-        octx.drawImage(sourceCanvasRef.current, 0, 0, 240, 180);
-        const small = octx.getImageData(0, 0, 240, 180);
+        octx.drawImage(sourceCanvasRef.current, 0, 0, BENCH_CANVAS_W, BENCH_CANVAS_H);
+        const small = octx.getImageData(0, 0, BENCH_CANVAS_W, BENCH_CANVAS_H);
+        const exactScale = BENCH_CANVAS_W / BASE_CANVAS_W;
         const res = await worker.sensitivitySweep({
           rgba: small.data,
-          width: 240,
-          height: 180,
-          config: { ...config, displayPpi: config.displayPpi * 0.5 },
+          width: BENCH_CANVAS_W,
+          height: BENCH_CANVAS_H,
+          config: { ...config, displayPpi: config.displayPpi * exactScale },
           algorithmId,
           params: algoParams,
           axis,
         });
-        setSensitivityPoints(res.points);
+        if (seq === sweepSeqRef.current) {
+          setSensitivityPoints(res.points);
+          setSensitivityFingerprint(fp);
+          setWorkerError(null);
+        }
       }
     } catch (err) {
-      console.error('Sensitivity sweep error:', err);
+      if (!(err instanceof SupersededRequestError) && seq === sweepSeqRef.current) {
+        setWorkerError(err instanceof Error ? err.message : 'Sensitivity sweep failed.');
+      }
     } finally {
-      setIsSweeping(false);
+      if (seq === sweepSeqRef.current) {
+        setIsSweeping(false);
+      }
     }
   };
 
@@ -345,6 +373,22 @@ export const App: React.FC = () => {
         />
 
         <main className="main-content">
+          {workerError && (
+            <div className="callout-warn" style={{ marginBottom: 12 }}>
+              <AlertTriangle size={15} />
+              <span>
+                <strong>Compute notice:</strong> {workerError}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => setWorkerError(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {activeTab === 'lab' && (
             <LabWorkspace
               config={config}
@@ -372,10 +416,16 @@ export const App: React.FC = () => {
               algorithmId={algorithmId}
               algoParams={algoParams}
               benchmarkRows={benchmarkRows}
+              benchmarkStale={
+                benchmarkFingerprint !== null && benchmarkFingerprint !== activeFingerprint
+              }
               isBenchmarking={isBenchmarking}
               onRunBenchmarkAll={handleRunBenchmarkAll}
               sensitivityAxis={sensitivityAxis}
               sensitivityPoints={sensitivityPoints}
+              sensitivityStale={
+                sensitivityFingerprint !== null && sensitivityFingerprint !== activeFingerprint
+              }
               isSweeping={isSweeping}
               onRunSensitivitySweep={handleRunSensitivitySweep}
             />

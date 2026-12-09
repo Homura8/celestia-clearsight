@@ -118,8 +118,11 @@ export const OpticalSidebar: React.FC<OpticalSidebarProps> = ({
             <span className="panel-title">
               <Eye size={15} /> Effective Optical State
             </span>
-            <span className={feasibilityBadgeClass(psf.feasibility.regime)}>
-              {psf.feasibility.regime.replace(/-/g, ' ')} ({psf.feasibility.score}/100)
+            <span
+              className={feasibilityBadgeClass(psf.feasibility.regime)}
+              title={psf.feasibility.uncertaintyNote}
+            >
+              {psf.feasibility.regime.replace(/-/g, ' ')} (Index {psf.feasibility.score}/100*)
             </span>
           </div>
           <div className="stat-grid-2">
@@ -141,15 +144,29 @@ export const OpticalSidebar: React.FC<OpticalSidebarProps> = ({
               </strong>
             </div>
             <div className="mini-stat">
-              <span className="mini-label">1st OTF Null</span>
+              <span className="mini-label">1st OTF Near-Null</span>
               <strong className="mono">
-                {psf.mtf.firstZeroCrossingCpd
-                  ? `${psf.mtf.firstZeroCrossingCpd.toFixed(1)} cpd`
-                  : 'None in band'}
+                {psf.mtf.firstNearNullCpd
+                  ? `${psf.mtf.firstNearNullCpd.toFixed(1)} cpd`
+                  : psf.mtf.firstPhaseReversalCpd
+                    ? `Phase>${psf.mtf.firstPhaseReversalCpd.toFixed(1)} cpd`
+                    : 'None in band'}
               </strong>
             </div>
           </div>
+          {psf.modelReliability !== 'reliable' && (
+            <div className="inline-alert" style={{ marginBottom: 6 }}>
+              <AlertTriangle size={14} />
+              <span>
+                <strong>Model reliability: {psf.modelReliability}.</strong>{' '}
+                {psf.reliabilityNotes[0]}
+              </span>
+            </div>
+          )}
           <p className="hint-text">{psf.feasibility.summary}</p>
+          <p className="sub-caption" style={{ marginTop: 4 }}>
+            *Heuristic model index only; Hofstetter accommodation (±1.5–2 D) and pupil size (±0.8 mm) vary widely across individuals.
+          </p>
         </section>
       )}
 
@@ -607,7 +624,7 @@ export const OpticalSidebar: React.FC<OpticalSidebarProps> = ({
           </div>
           <input
             type="range"
-            min={0.1}
+            min={0}
             max={1.0}
             step={0.05}
             value={algoParams.strength}
@@ -615,6 +632,7 @@ export const OpticalSidebar: React.FC<OpticalSidebarProps> = ({
               onChangeAlgoParams({ ...algoParams, strength: parseFloat(e.target.value) })
             }
           />
+          <span className="sub-caption">0% = exact unmodified identity pass-through.</span>
         </label>
 
         <label className="control-row">

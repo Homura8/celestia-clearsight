@@ -17,13 +17,13 @@ npm install
 # 2. Launch the interactive ClearSight Optical Lab (desktop & mobile responsive)
 npm run dev
 
-# 3. Run the analytical physics & algorithm unit test suite (21 tests)
+# 3. Run the analytical physics & scientific regression test suite (33 tests)
 npm test
 
-# 4. Run the independent Python vs. TypeScript optical cross-validation (15 checks)
+# 4. Run the independent Python end-to-end cross-validation (21 checks: equations, 2D PSF, convolution/adjoint, PGD vs ADMM)
 python3 scripts/cross_validate_reference.py
 
-# 5. Run the reproducible 6-condition × 9-algorithm optical benchmark
+# 5. Run the reproducible 3-stimulus × 6-condition × 9-algorithm optical benchmark
 npm run benchmark
 
 # 6. Typecheck and build production bundle
@@ -51,10 +51,10 @@ npm run build
 ### 2. Pre-Compensation Algorithms & Fair Accessibility Baselines (`src/algorithms/`, `src/gpu/`)
 All methods output physically valid display signals strictly in linear `[0, 1]` and are evaluated through the **exact same optical forward PSF**:
 - **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`)**: Convex box-constrained `[0, 1]` ADMM solver weighting retinal fidelity by Barten CSF with polychromatic LCA support, linear headroom budgeting, TV ringing control, and achromatic text chroma damping.
-- **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast Fourier ADMM realization of Montalto et al. (2015) / PyOLimp HQS-PC box-constrained total-variation pre-compensation.
-- **Real-Time Compact FIR Shader (`realtime-fir` + `src/gpu/webglFilter.ts`)**: 15×15 personalized CSF-regularized spatial inverse filter executing in a single linear-light **WebGL2 fragment shader pass** (`< 0.10 ms/frame` on Apple Silicon Metal; 60+ fps mobile GPU prototype).
-- **Wiener + Linear Rescaling (`wiener-affine`) & Hard Clipping (`wiener-clipped`)**: Alonso (2005) / Huang (2012) baselines exposing dynamic-range burst, contrast collapse, and clipping halos.
-- **Contrast–Ringing Tone-Mapped Deconvolution (`ji-tonemap`)**: Ji et al. (CVPR 2014) mode-anchored tone-mapping trade-off.
+- **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast reflect-consistent Fourier ADMM adaptation inspired by Montalto et al. (2015) and PyOLimp HQS-PC (with objective & primal/dual residual tracking).
+- **Real-Time Compact FIR Shader (`realtime-fir` + `src/gpu/webglFilter.ts`)**: 15×15 personalized CSF-regularized spatial **convolution** filter executing in a single linear-light **WebGL2 fragment shader pass** (reports isolated draw and upload+draw microbenchmarks plus optional 1080p stress check; effective only when blur diameter ≤ 15 px).
+- **Wiener + Linear Rescaling (`wiener-affine`) & Hard Clipping (`wiener-clipped`)**: Alonso (2005) / Huang (2012)-inspired baselines exposing dynamic-range burst, contrast collapse, and clipping halos.
+- **Mode-Anchored Tone-Mapped Deconvolution (`ji-tonemap`)**: Ji et al. (CVPR 2014)-inspired smooth tanh shoulder adaptation illustrating the contrast–ringing trade-off.
 - **Conventional Accessibility Baselines**: Non-personalized **Unsharp Mask**, **High-Contrast Boost**, plus live **Bold + Wider Tracking**, **1.32× Magnified Typography**, and **Positive vs. Negative Polarity** comparisons.
 
 ### 3. Five Interactive Lab Workspaces (`src/ui/`)

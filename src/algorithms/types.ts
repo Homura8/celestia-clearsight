@@ -46,6 +46,11 @@ export interface AlgorithmResult {
   preClipMax: number; // Maximum raw unconstrained intensity before range enforcement
   clippedFraction: number; // Fraction of pixels hitting 0 or 1 display limits
   iterationsUsed: number;
+  objectiveInitial?: number; // Initial convex objective (iterative solvers)
+  objectiveFinal?: number; // Final convex objective (iterative solvers)
+  primalResidual?: number; // ADMM ||X - Z||_2 / sqrt(N)
+  dualResidual?: number; // ADMM rho * ||Z_k - Z_{k-1}||_2 / sqrt(N)
+  converged?: boolean;
   notes?: string;
 }
 
@@ -75,39 +80,39 @@ export const ALGORITHM_CATALOG: AlgorithmMetadata[] = [
     shortName: 'CSF-ADMM',
     category: 'bounded-optimization',
     personalized: true,
-    reference: 'Barten CSF + Bounded TV-ADMM + Polychromatic LCA',
+    reference: 'Original adaptation (Barten CSF + Bounded TV-ADMM + Polychromatic LCA)',
     description:
-      'Convex box-constrained [0,1] pre-compensation weighting retinal fidelity by the human Barten CSF and ocular chromatic aberration, avoiding wasted dynamic range at OTF nulls and invisible frequencies.',
+      'Convex box-constrained [0,1] ADMM weighting retinal fidelity by the human Barten CSF with polychromatic LCA and achromatic chroma damping.',
   },
   {
     id: 'bounded-tv-admm',
-    name: 'Bounded TV-ADMM (Montalto / HQS-PC)',
+    name: 'Bounded TV-ADMM (Montalto / HQS-PC-Inspired)',
     shortName: 'TV-ADMM',
     category: 'bounded-optimization',
     personalized: true,
-    reference: 'Montalto et al. (2015) / PyOLimp HQS-PC',
+    reference: 'Inspired by Montalto et al. (2015) & PyOLimp HQS-PC (Fourier ADMM adaptation)',
     description:
-      'Constrained total-variation optimization enforcing exact [0, 1] physical display limits inside the solver via fast Fourier ADMM.',
+      'Convex box-constrained [0,1] total-variation optimization solved via closed-form Fourier ADMM with reflect-consistent boundaries (adaptation rather than exact RTV/Adam reproduction).',
   },
   {
     id: 'realtime-fir',
-    name: 'Real-Time Compact FIR Shader (Mobile-Ready)',
+    name: 'Real-Time Compact FIR Shader (Mobile-Ready Prototype)',
     shortName: 'RT-FIR',
     category: 'realtime-gpu',
     personalized: true,
-    reference: 'Compact spatial inverse kernel (WebGL2 / Android GPU prototype)',
+    reference: 'Compact 15×15 spatial inverse convolution kernel (WebGL2 / Android GPU prototype)',
     description:
-      '15×15 personalized CSF-regularized spatial inverse filter with soft-knee range preservation, designed for <2 ms 60 fps mobile GPU execution.',
+      '15×15 personalized CSF-regularized spatial inverse convolution filter with soft-knee range preservation; effective only while optical blur fits within kernel support (≤15 px).',
   },
   {
     id: 'wiener-affine',
-    name: 'Wiener + Linear Rescaling (Alonso / Huang)',
+    name: 'Wiener + Linear Rescaling (Alonso / Huang-Inspired)',
     shortName: 'Wiener-Lin',
     category: 'classical-optical',
     personalized: true,
-    reference: 'Alonso et al. (2005) / Huang et al. (2012)',
+    reference: 'Inspired by Alonso et al. (2005) & Huang et al. (2012)',
     description:
-      'Frequency-domain Wiener/Tikhonov deconvolution linearly compressed into [0,1]. Demonstrates ringing-free filtering and the classic contrast-loss trade-off.',
+      'Frequency-domain Wiener/Tikhonov deconvolution linearly rescaled into [0,1]. Demonstrates ringing-free filtering and the classic contrast-loss trade-off.',
   },
   {
     id: 'wiener-clipped',
@@ -121,13 +126,13 @@ export const ALGORITHM_CATALOG: AlgorithmMetadata[] = [
   },
   {
     id: 'ji-tonemap',
-    name: 'Contrast–Ringing Tone-Mapped Deconvolution (Ji)',
+    name: 'Mode-Anchored Tone-Mapped Deconvolution (Ji-Inspired)',
     shortName: 'Ji-ToneMap',
     category: 'classical-optical',
     personalized: true,
-    reference: 'Ji et al. (CVPR 2014)',
+    reference: 'Inspired by Ji et al. (CVPR 2014) — smooth tanh shoulder adaptation',
     description:
-      'Regularized inverse filtering followed by histogram-mode-anchored non-linear tone mapping to explicitly tune the contrast vs ringing trade-off.',
+      'Regularized inverse filtering followed by histogram-mode-anchored hyperbolic-tangent tone mapping approximating the contrast vs. ringing trade-off (adaptation, not exact Bezier reproduction).',
   },
   {
     id: 'unsharp-mask',
@@ -147,7 +152,7 @@ export const ALGORITHM_CATALOG: AlgorithmMetadata[] = [
     personalized: false,
     reference: 'Conventional display accessibility baseline',
     description:
-      'Increases luminance contrast without spatial deconvolution. Useful comparison for legibility vs optical sharpening.',
+      'Increases luminance contrast around mid-gray without spatial deconvolution. Useful comparison for legibility vs. optical sharpening.',
   },
 ];
 

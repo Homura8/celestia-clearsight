@@ -578,62 +578,64 @@ export function drawLandoltC(
 }
 
 /**
- * Render a single Landolt C optotype trial onto a canvas for optotype acuity testing
- * (can then be displayed unmodified, pre-compensated, unsharp-masked, or bold/enlarged).
+ * Render a single ISO 8596 Landolt C optotype trial onto a canvas at exact 1:1 CSS pixels.
+ * Does NOT silently distort optotype size; returns exact rendered geometry for verification.
  */
 export function renderLandoltTrialCanvas(
   canvas: HTMLCanvasElement,
   sizePx: number,
   direction: LandoltDirection,
-  polarity: DisplayPolarity,
-  boldBoost: boolean = false
-): void {
-  const dim = Math.max(160, Math.min(280, Math.ceil(sizePx * 3.2)));
+  polarity: DisplayPolarity
+): { width: number; height: number; outerPx: number; gapPx: number } {
+  const outerPx = Math.max(5, sizePx);
+  const dim = Math.max(140, Math.min(280, Math.ceil(outerPx * 3.0)));
   canvas.width = dim;
   canvas.height = dim;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return;
-  const pal = getPalette(polarity);
-  ctx.fillStyle = pal.bg;
-  ctx.fillRect(0, 0, dim, dim);
-  const effSize = boldBoost ? sizePx * 1.18 : sizePx;
-  drawLandoltC(ctx, dim / 2, dim / 2, effSize, direction, pal.fg, pal.bg);
+  if (ctx) {
+    const pal = getPalette(polarity);
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, dim, dim);
+    drawLandoltC(ctx, dim / 2, dim / 2, outerPx, direction, pal.fg, pal.bg);
+  }
+  return { width: dim, height: dim, outerPx, gapPx: outerPx / 5 };
 }
 
 /**
- * Original 60-character (10 standard-word) MNREAD-style reading sentences
- * (3 lines of ~20 chars each, everyday vocabulary, non-memorizable across modes).
+ * Standardized 60-character (10.0 standard 6-char words) 3-line reading sentences.
+ * Every sentence has strictly 60 characters when line breaks are joined by a single space
+ * (matching the MNREAD 60-character / 10-standard-word length specification, Mansfield et al. 1993).
  */
 export const MNREAD_SENTENCES: string[] = [
-  'The morning train\narrived early at the\nquiet station door.',
+  'The morning train\narrived early near\nthe clean station hall.',
   'My neighbor planted\nthree yellow roses\nnear the wooden gate.',
-  'We carried fresh\nbread and warm soup\nup the narrow stairs.',
-  'Cold autumn wind\nblew dry orange\nleaves across the road.',
-  'Her younger brother\nlearned to play two\nsimple piano songs.',
+  'We carried fresh\nbread and warm soup\nstraight up the stairs.',
+  'Cold autumn winds\nblew dry orange\nleaves down the wide road.',
+  'Her younger brother\nlearned to play two\nshort piano sonatas.',
   'Bright silver clouds\ndrifted slowly past\nthe mountain ridge.',
-  'Every Tuesday night\nthe small library\ncloses after eight.',
-  'They found a brass\nkey hidden beneath\nthe heavy stone pot.',
-  'Clean mountain water\nfilled the shallow\nblue glass pitcher.',
-  'Our wooden sailboat\nglided gently over\nthe calm green bay.',
-  'Seven white swans\nswam together under\nthe old brick bridge.',
-  'Please check the\ntime before leaving\nfor the afternoon bus.',
-  'Fresh roasted beans\nfilled the kitchen\nwith a pleasant smell.',
-  'The little grey cat\nslept peacefully on\nthe sunny windowsill.',
-  'Two cyclists stopped\nbeside the fountain\nto refill bottles.',
-  'Soft winter rain\ntapped steadily on\nthe tall attic window.',
-  'Children built a\nsand castle before\nthe evening tide rose.',
-  'The careful baker\nmeasured flour and\nsugar on a scale.',
-  'Dark purple grapes\nhung heavy along\nthe garden trellis.',
-  'She wrote a brief\nletter and sealed\nthe cream envelope.',
-  'A red wooden kite\nclimbed high above\nthe open grassy hill.',
-  'Warm summer light\nshone through the\ntall pine branches.',
-  'He repaired the\nbroken bicycle chain\nbefore sunset came.',
-  'Several bright stars\nappeared quickly in\nthe clear dark sky.',
+  'Every Tuesday night\nthe small library\ncloses right at eight.',
+  'They found a brass\nkey hidden beneath\nthe heavy stone bench.',
+  'Clean spring water\nfilled the shallow\nblue ceramic pitchers.',
+  'Our wooden sailboat\nglided softly over\nthe deep blue harbor.',
+  'Seven white swans\nswam together under\nthe old wooden bridge.',
+  'Please check your\ntime before leaving\nfor the evening train.',
+  'Fresh roasted beans\nfilled the kitchen\nwith a roasted aroma.',
+  'The little grey cat\nslept quietly on\nthe warm bright carpet.',
+  'Two cyclists stopped\nnear the fountain\nto fill both bottles.',
+  'Soft winter showers\ntapped gently onto\nthe old attic window.',
+  'Children built two\nsand castles before\nthe high autumn tide.',
+  'The careful baker\nmeasured flour and\nsugar on a metal scale.',
+  'Dark purple grapes\nhung heavy across\nthe old garden trellis.',
+  'She wrote a brief\nletter and sealed\nthe pale cream envelope.',
+  'A red wooden kite\nclimbed high above\nthe open grassy valley.',
+  'Warm summer light\nshone through the\ntall green pine needles.',
+  'He repaired that\nbroken bicycle chain\nbefore sunset arrived.',
+  'Several bright stars\nappeared quickly in\nthe dark night sky.',
 ];
 
 /**
- * Render an MNREAD 3-line sentence at calibrated angular logMAR x-height onto a canvas
- * so optical pre-compensation & baselines can be applied identically to real reading trials.
+ * Render a 3-line standardized reading sentence at calibrated angular logMAR x-height
+ * using measured font metrics (actualBoundingBoxAscent of 'x') at 1:1 CSS pixels.
  */
 export function renderMnreadSentenceCanvas(
   canvas: HTMLCanvasElement,
@@ -641,44 +643,93 @@ export function renderMnreadSentenceCanvas(
   logMar: number,
   pixelsPerDegree: number,
   polarity: DisplayPolarity,
-  boldTracked: boolean = false
-): void {
-  // In typography, x-height is ~0.52 of CSS font-size; ISO logMAR 0.0 x-height = 5 arcmin
-  const xHeightPx = logMarToPixels(logMar, pixelsPerDegree);
-  const fontSizePx = Math.max(9, Math.min(72, xHeightPx / 0.52));
-  const lineHeight = Math.round(fontSizePx * 1.38);
-  const padX = 24;
-  const padY = 20;
+  boldTracked: boolean = false,
+  maxCanvasWidthPx: number = 640
+): {
+  width: number;
+  height: number;
+  targetXHeightPx: number;
+  measuredXHeightPx: number;
+  fontSizePx: number;
+  clampedToViewport: boolean;
+} {
+  const targetXHeightPx = logMarToPixels(logMar, pixelsPerDegree);
+  const weight = boldTracked ? '700' : '400';
+  const fontFamily = 'Georgia, "Times New Roman", serif';
+
+  // Measure actual 'x' ascent to solve exact fontSizePx matching targetXHeightPx
+  const probeCanvas = document.createElement('canvas');
+  const pctx = probeCanvas.getContext('2d');
+  let fontSizePx = targetXHeightPx / 0.48;
+  let measuredXHeightPx = targetXHeightPx;
+
+  if (pctx) {
+    pctx.font = `${weight} 100px ${fontFamily}`;
+    const m = pctx.measureText('x');
+    const ratio =
+      typeof m.actualBoundingBoxAscent === 'number' && m.actualBoundingBoxAscent > 10
+        ? m.actualBoundingBoxAscent / 100
+        : 0.48;
+    fontSizePx = Math.max(8, targetXHeightPx / ratio);
+    pctx.font = `${weight} ${fontSizePx.toFixed(2)}px ${fontFamily}`;
+    const m2 = pctx.measureText('x');
+    measuredXHeightPx =
+      typeof m2.actualBoundingBoxAscent === 'number' && m2.actualBoundingBoxAscent > 1
+        ? m2.actualBoundingBoxAscent
+        : fontSizePx * ratio;
+  }
 
   const lines = sentence.split('\n');
-  const estWidth = Math.max(320, Math.min(640, Math.ceil(fontSizePx * 16.5) + padX * 2));
-  const estHeight = Math.max(110, Math.min(340, lines.length * lineHeight + padY * 2));
+  const spacing = boldTracked ? Math.max(0.8, fontSizePx * 0.05) : 0;
+  let maxLineW = 240;
+  if (pctx) {
+    pctx.font = `${weight} ${fontSizePx.toFixed(2)}px ${fontFamily}`;
+    for (const line of lines) {
+      const w = pctx.measureText(line).width + spacing * Math.max(0, line.length - 1);
+      if (w > maxLineW) maxLineW = w;
+    }
+  }
+
+  const padX = 24;
+  const padY = 20;
+  const lineHeight = Math.round(fontSizePx * 1.42);
+  const neededWidth = Math.ceil(maxLineW + padX * 2);
+  const clampedToViewport = neededWidth > maxCanvasWidthPx;
+  const estWidth = Math.max(300, Math.min(maxCanvasWidthPx, neededWidth));
+  const estHeight = Math.max(104, Math.ceil(lines.length * lineHeight + padY * 2));
 
   canvas.width = estWidth;
   canvas.height = estHeight;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return;
+  if (ctx) {
+    const pal = getPalette(polarity);
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, estWidth, estHeight);
+    ctx.fillStyle = pal.fg;
+    ctx.textBaseline = 'top';
+    ctx.font = `${weight} ${fontSizePx.toFixed(2)}px ${fontFamily}`;
 
-  const pal = getPalette(polarity);
-  ctx.fillStyle = pal.bg;
-  ctx.fillRect(0, 0, estWidth, estHeight);
-  ctx.fillStyle = pal.fg;
-  ctx.textBaseline = 'top';
-  ctx.font = `${boldTracked ? '700' : '400'} ${fontSizePx.toFixed(1)}px Georgia, "Times New Roman", serif`;
-
-  const spacing = boldTracked ? Math.max(0.8, fontSizePx * 0.05) : 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const y = padY + i * lineHeight;
-    if (spacing <= 0) {
-      ctx.fillText(line, padX, y);
-    } else {
-      let cx = padX;
-      for (const ch of line) {
-        ctx.fillText(ch, cx, y);
-        cx += ctx.measureText(ch).width + spacing;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const y = padY + i * lineHeight;
+      if (spacing <= 0) {
+        ctx.fillText(line, padX, y);
+      } else {
+        let cx = padX;
+        for (const ch of line) {
+          ctx.fillText(ch, cx, y);
+          cx += ctx.measureText(ch).width + spacing;
+        }
       }
     }
   }
+
+  return {
+    width: estWidth,
+    height: estHeight,
+    targetXHeightPx,
+    measuredXHeightPx,
+    fontSizePx,
+    clampedToViewport,
+  };
 }

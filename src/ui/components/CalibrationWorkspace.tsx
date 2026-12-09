@@ -4,11 +4,13 @@ import {
   runRealtimeFirPrecompensation,
 } from '../../algorithms';
 import {
+  buildCalibrationConfigForResidual,
   computePixelsPerDegree,
   generatePsf,
   linearRgbToRgba,
   OpticalConfig,
   rgbaToLinearRgb,
+  verifyCalibrationResidualMD,
 } from '../../optics';
 import { CheckCircle2, Crosshair, Ruler, SlidersHorizontal } from 'lucide-react';
 
@@ -18,16 +20,19 @@ interface CalibrationWorkspaceProps {
 }
 
 const CARD_WIDTH_MM = 85.6; // ISO/IEC 7810 ID-1 standard credit/ID card width
+const SWEEP_W = 220;
+const SWEEP_H = 92;
 
 export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   config,
   onChangeConfig,
 }) => {
-  // Credit card width in CSS pixels -> exact CSS PPI = cardPx / (85.6 / 25.4)
   const [cardWidthPx, setCardWidthPx] = useState<number>(() =>
     Math.round((config.displayPpi * CARD_WIDTH_MM) / 25.4)
   );
   const [selectedClockDeg, setSelectedClockDeg] = useState<number | null>(null);
+  // Explicit user-selected experimental test cylinder (never invented silently on spoke click!)
+  const [testCylinderD, setTestCylinderD] = useState<number>(0);
   const [duochromeChoice, setDuochromeChoice] = useState<'red' | 'green' | 'equal' | null>(null);
   const [selectedSweepD, setSelectedSweepD] = useState<number | null>(null);
   const [appliedBanner, setAppliedBanner] = useState<string | null>(null);
@@ -35,27 +40,34 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   const sweepCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
   const candidateDiopters = [0.0, 0.5, 1.0, 1.5, 2.0];
 
-  const derivedPpi = Math.max(72, Math.min(280, Math.round((cardWidthPx * 25.4) / CARD_WIDTH_MM)));
+  const derivedPpi = Math.max(72, Math.min(320, Math.round((cardWidthPx * 25.4) / CARD_WIDTH_MM)));
   const derivedPpd = computePixelsPerDegree(derivedPpi, config.viewingDistanceCm);
 
   const applyPpi = () => {
     onChangeConfig({ ...config, displayPpi: derivedPpi });
-    setAppliedBanner(`Saved calibrated screen density: ${derivedPpi} PPI (${derivedPpd.toFixed(1)} px/deg at ${config.viewingDistanceCm} cm).`);
+    setAppliedBanner(
+      `Saved calibrated display density: ${derivedPpi} CSS PPI (${derivedPpd.toFixed(1)} px/deg at ${config.viewingDistanceCm} cm).`
+    );
   };
 
-  // Render live 5-patch perceptual pre-compensation sweep for direct uncorrected viewing
+  // Sign convention for ResidualRefractiveState:
+  // +M_res = myopic excess converging power (red sharper on duochrome)
+  // -M_res = hyperopic / presbyopic insufficient converging power (green sharper on duochrome)
+  const residualSign = duochromeChoice === 'green' ? -1 : 1;
+  const activeTestCyl = selectedClockDeg !== null ? testCylinderD : 0;
+  const activeAxis = selectedClockDeg ?? 0;
+
+  // Render live 5-patch perceptual pre-compensation sweep at exact 1:1 CSS pixels
   useEffect(() => {
-    const w = 220;
-    const h = 92;
     const baseCanvas = document.createElement('canvas');
-    baseCanvas.width = w;
-    baseCanvas.height = h;
+    baseCanvas.width = SWEEP_W;
+    baseCanvas.height = SWEEP_H;
     const ctx = baseCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
     const isDark = config.polarity === 'negative';
     ctx.fillStyle = isDark ? '#10141b' : '#f8fafc';
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, SWEEP_W, SWEEP_H);
     ctx.fillStyle = isDark ? '#f3f6fb' : '#0f172a';
     ctx.textBaseline = 'top';
     ctx.font = '600 13px system-ui, sans-serif';
@@ -65,43 +77,31 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
     ctx.font = '700 11px ui-monospace, monospace';
     ctx.fillText('N C K Z O   6/9 ≠ 8/9', 12, 56);
 
-    const srcRgba = ctx.getImageData(0, 0, w, h).data;
-    const linearSrc = rgbaToLinearRgb(srcRgba, w, h);
-
-    // Direction: red sharper => myopic (excess power, negative spectacle S);
-    // green sharper => hyperopic/presbyopic (insufficient power, positive defocus demand)
-    const sign = duochromeChoice === 'green' ? 1 : -1;
-    const estCyl = selectedClockDeg !== null ? -1.0 : 0;
-    const estAxis = selectedClockDeg ?? 0;
+    const srcRgba = ctx.getImageData(0, 0, SWEEP_W, SWEEP_H).data;
+    const linearSrc = rgbaToLinearRgb(srcRgba, SWEEP_W, SWEEP_H);
 
     candidateDiopters.forEach((magD, idx) => {
       const targetCanvas = sweepCanvasRefs.current[idx];
       if (!targetCanvas) return;
-      targetCanvas.width = w;
-      targetCanvas.height = h;
+      targetCanvas.width = SWEEP_W;
+      targetCanvas.height = SWEEP_H;
       const tctx = targetCanvas.getContext('2d');
       if (!tctx) return;
 
-      if (magD === 0 && estCyl === 0) {
+      if (magD === 0 && activeTestCyl === 0) {
         tctx.drawImage(baseCanvas, 0, 0);
         return;
       }
 
-      // Build a synthetic OpticalConfig whose residual defocus equals magD (with sign)
-      const demandD = 100 / Math.max(15, config.viewingDistanceCm);
-      const syntheticSphere = sign < 0 ? -(demandD + magD) : Math.max(0, magD);
-      const testCfg: OpticalConfig = {
-        ...config,
-        eye: {
-          sphereD: syntheticSphere,
-          cylinderD: estCyl,
-          axisDeg: estAxis,
-          vertexDistanceMm: 0,
-        },
-        accommodationMode: 'relaxed',
-        psfModel: 'wave-polychromatic',
-      };
-      const psf = generatePsf(testCfg, { maxKernelSize: 27 });
+      // Build exact corneal/relaxed OpticalConfig whose verified residual M_res == residualSign * magD
+      const targetResidualMD = residualSign * magD;
+      const testCfg = buildCalibrationConfigForResidual(
+        { ...config, psfModel: 'wave-polychromatic' },
+        targetResidualMD,
+        activeTestCyl,
+        activeAxis
+      );
+      const psf = generatePsf(testCfg, { maxKernelSize: 35 });
       const res = runRealtimeFirPrecompensation(
         linearSrc,
         psf,
@@ -109,56 +109,39 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         config.displayLuminanceCdM2
       );
       const outRgba = linearRgbToRgba(res.displayed);
-      tctx.putImageData(new ImageData(new Uint8ClampedArray(outRgba), w, h), 0, 0);
+      tctx.putImageData(new ImageData(new Uint8ClampedArray(outRgba), SWEEP_W, SWEEP_H), 0, 0);
     });
-  }, [config, duochromeChoice, selectedClockDeg]);
+  }, [config, residualSign, activeTestCyl, activeAxis]);
 
   const applySelfCalibration = (magD: number) => {
     setSelectedSweepD(magD);
-    const demandD = 100 / Math.max(15, config.viewingDistanceCm);
-    const isHyperOrPresby = duochromeChoice === 'green';
-    const estCyl = selectedClockDeg !== null ? -1.0 : 0;
-    const estAxis = selectedClockDeg ?? 0;
-
-    if (isHyperOrPresby) {
-      // Configure presbyopic/hyperopic profile matching selected residual defocus
-      onChangeConfig({
-        ...config,
-        eye: {
-          sphereD: Number(magD.toFixed(2)),
-          cylinderD: estCyl,
-          axisDeg: estAxis,
-          vertexDistanceMm: 12,
-        },
-        accommodationMode: 'comfortable',
-      });
-      setAppliedBanner(
-        `Applied perceptual calibration: ~${magD.toFixed(2)} D hyperopic/near defocus` +
-          (estCyl !== 0 ? ` + ${estCyl.toFixed(2)} D × ${estAxis}°` : '') +
-          '. Fine-tune in the Optical Lab.'
-      );
-    } else {
-      const approxSpectacleSphere = Number((-(demandD + magD)).toFixed(2));
-      onChangeConfig({
-        ...config,
-        eye: {
-          sphereD: approxSpectacleSphere,
-          cylinderD: estCyl,
-          axisDeg: estAxis,
-          vertexDistanceMm: 12,
-        },
-        accommodationMode: 'optimal',
-      });
-      setAppliedBanner(
-        `Applied perceptual calibration: ~${magD.toFixed(2)} D residual myopic defocus (approx. ${approxSpectacleSphere.toFixed(2)} D at ${config.viewingDistanceCm} cm)` +
-          (estCyl !== 0 ? ` + ${estCyl.toFixed(2)} D × ${estAxis}°` : '') +
-          '.'
-      );
-    }
+    const targetResidualMD = residualSign * magD;
+    // Apply the EXACT same corneal/relaxed optical state that rendered the chosen sweep patch
+    // so vertex-distance and age-accommodation assumptions do not silently alter the chosen blur!
+    const nextConfig = buildCalibrationConfigForResidual(
+      config,
+      targetResidualMD,
+      activeTestCyl,
+      activeAxis
+    );
+    const verifiedM = verifyCalibrationResidualMD(nextConfig);
+    onChangeConfig(nextConfig);
+    setAppliedBanner(
+      `Applied experimental perceptual filter state: M_res = ${verifiedM >= 0 ? '+' : ''}${verifiedM.toFixed(2)} D` +
+        (activeTestCyl !== 0 ? `, C = ${activeTestCyl.toFixed(2)} D × ${activeAxis}°` : '') +
+        ` at ${config.viewingDistanceCm} cm (corneal plane, relaxed model — experimental filter tuning only, NOT a clinical glasses prescription).`
+    );
   };
 
   return (
     <div className="workspace">
+      <div className="callout-warn">
+        <strong>Experimental Perceptual Calibration Only:</strong> These tools calibrate display
+        angular scale and let you tune an experimental residual-defocus filter for your current
+        viewing distance. They do <strong>not</strong> measure a clinical refraction or replace an
+        optometrist&apos;s eye examination.
+      </div>
+
       {appliedBanner && (
         <div className="callout-ok">
           <CheckCircle2 size={16} />
@@ -171,12 +154,12 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         <div className="card-header">
           <div>
             <h3>
-              <Ruler size={16} /> 1. Physical Screen Density Calibration (PPI & PPD)
+              <Ruler size={16} /> 1. Physical Screen Density Calibration (CSS PPI &amp; PPD)
             </h3>
             <p className="sub-caption">
               Hold a standard credit/ID card (85.60 mm wide, ISO/IEC 7810 ID-1) directly against
               the outline below and adjust the slider until the edges match physically. Accurate
-              calibration is required for true angular PSF blur and logMAR acuity sizing.
+              CSS-pixel density is required for 1:1 calibrated PSF blur and angular logMAR sizing.
             </p>
           </div>
           <button type="button" className="btn-primary" onClick={applyPpi}>
@@ -206,7 +189,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
           <label className="control-row cal-slider">
             <div className="control-label">
               <span>Adjust Card Width to Match Physical Card</span>
-              <span className="mono">{cardWidthPx} px</span>
+              <span className="mono">{cardWidthPx} CSS px</span>
             </div>
             <input
               type="range"
@@ -220,19 +203,19 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         </div>
       </section>
 
-      {/* Section 2: Perceptual Self-Calibration Wizard */}
+      {/* Section 2: Perceptual Orientation & Focus Direction Cues */}
       <div className="diag-grid">
         {/* Step A: Astigmatism Clock Dial */}
         <section className="card">
           <div className="card-header">
             <div>
               <h3>
-                <Crosshair size={16} /> 2A. Astigmatism Clock-Dial Screening
+                <Crosshair size={16} /> 2A. Orientation Preference Cue (Clock-Dial)
               </h3>
               <p className="sub-caption">
                 Viewing without glasses (one eye at a time), click any line pair that looks
-                noticeably darker or sharper than the others. This is an experimental screening aid,
-                not a clinical refraction.
+                noticeably darker or sharper. Selecting a spoke sets only the candidate orientation
+                axis—choose a test cylinder strength explicitly below if desired.
               </p>
             </div>
           </div>
@@ -243,7 +226,6 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               {Array.from({ length: 12 }, (_, idx) => {
                 const deg = idx * 15;
                 const rad = (deg * Math.PI) / 180;
-                // Screen math: 0 deg = horizontal right, 90 deg = vertical up
                 const x1 = Math.cos(rad) * 26;
                 const y1 = -Math.sin(rad) * 26;
                 const x2 = Math.cos(rad) * 94;
@@ -275,15 +257,33 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               <button
                 type="button"
                 className={selectedClockDeg === null ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
-                onClick={() => setSelectedClockDeg(null)}
+                onClick={() => {
+                  setSelectedClockDeg(null);
+                  setTestCylinderD(0);
+                }}
               >
-                All Lines Equal (No Axis Bias)
+                All Lines Equal (Spherical / 0.00 D Cyl)
               </button>
-              <span className="sub-caption">
-                {selectedClockDeg !== null
-                  ? `Selected sharpest spoke: ${selectedClockDeg}° (suggests orthogonal blur near ${(selectedClockDeg + 90) % 180}°)`
-                  : 'Spherical / uniform defocus selected.'}
-              </span>
+              {selectedClockDeg !== null && (
+                <label className="control-row" style={{ width: '100%', maxWidth: 280 }}>
+                  <div className="control-label">
+                    <span>Experimental Test Cylinder (Axis {selectedClockDeg}°)</span>
+                    <span className="mono">{testCylinderD.toFixed(2)} D</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-2.0}
+                    max={0}
+                    step={0.25}
+                    value={testCylinderD}
+                    onChange={(e) => setTestCylinderD(parseFloat(e.target.value))}
+                  />
+                  <span className="sub-caption">
+                    Keep at 0.00 D unless you want to test directional compensation along{' '}
+                    {(selectedClockDeg + 90) % 180}°.
+                  </span>
+                </label>
+              )}
             </div>
           </div>
         </section>
@@ -293,11 +293,11 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
           <div className="card-header">
             <div>
               <h3>
-                <SlidersHorizontal size={16} /> 2B. Duochrome (Red–Green) Focus Direction
+                <SlidersHorizontal size={16} /> 2B. Duochrome (Red–Green) Focus Direction Cue
               </h3>
               <p className="sub-caption">
-                Because of the human eye&apos;s longitudinal chromatic aberration (Thibos 1992), red
-                light focuses slightly behind green/blue. Which side looks crisper at{' '}
+                Due to ocular longitudinal chromatic aberration (Thibos 1992), red light focuses
+                behind green/blue. Which background makes the letters look crisper at{' '}
                 <strong>{config.viewingDistanceCm} cm</strong> without glasses?
               </p>
             </div>
@@ -310,7 +310,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               onClick={() => setDuochromeChoice('red')}
             >
               <span className="duochrome-letters">E 8 H 3</span>
-              <span className="duochrome-sub">Red side sharper → Myopic / over-focused</span>
+              <span className="duochrome-sub">Red sharper → Myopic (+M_res)</span>
             </button>
             <button
               type="button"
@@ -318,7 +318,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               onClick={() => setDuochromeChoice('green')}
             >
               <span className="duochrome-letters">O 5 N 9</span>
-              <span className="duochrome-sub">Green side sharper → Hyperopic / Presbyopic</span>
+              <span className="duochrome-sub">Green sharper → Hyperopic/Presbyopic (−M_res)</span>
             </button>
           </div>
           <div className="duochrome-footer">
@@ -330,43 +330,54 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               Both Sides Equally Sharp / Blurry
             </button>
             <span className="sub-caption">
-              Note: Consumer displays vary in spectral bandwidth; use this only as an approximate directional cue.
+              Display subpixel spectra vary across monitors and phones; treat this only as an
+              approximate directional sign cue.
             </span>
           </div>
         </section>
       </div>
 
-      {/* Section 3: Live Perceptual Diopter Sweep */}
+      {/* Section 3: Live Perceptual Residual-Defocus Sweep (Strict 1:1 CSS Pixels) */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h3>3. Direct Uncorrected Visual Sweep (Choose What Reads Sharpest)</h3>
+            <h3>3. Direct Uncorrected Residual-Defocus Sweep (1:1 Calibrated Scale)</h3>
             <p className="sub-caption">
-              Remove your glasses, sit at <strong>{config.viewingDistanceCm} cm</strong>, and click
-              the card below that genuinely looks clearest and most comfortable to read.
+              Each tile is pre-compensated for the exact stated residual defocus at{' '}
+              <strong>{config.viewingDistanceCm} cm</strong> and rendered at strict 1:1 CSS pixels (
+              {SWEEP_W}×{SWEEP_H} px, zero CSS stretching). Clicking a tile applies that exact
+              residual filter state.
             </p>
           </div>
         </div>
 
-        <div className="sweep-grid">
-          {candidateDiopters.map((d, idx) => (
-            <button
-              key={d}
-              type="button"
-              className={`sweep-card ${selectedSweepD === d ? 'selected' : ''}`}
-              onClick={() => applySelfCalibration(d)}
-            >
-              <div className="sweep-card-head">
-                <strong>{d === 0 ? 'Unmodified (0.00 D)' : `~${d.toFixed(2)} D Pre-Comp`}</strong>
-                {selectedSweepD === d && <span className="badge badge-ok">Selected</span>}
-              </div>
-              <canvas
-                ref={(el) => {
-                  sweepCanvasRefs.current[idx] = el;
-                }}
-              />
-            </button>
-          ))}
+        <div className="sweep-grid-physical">
+          {candidateDiopters.map((d, idx) => {
+            const signed = residualSign * d;
+            return (
+              <button
+                key={d}
+                type="button"
+                className={`sweep-card-physical ${selectedSweepD === d ? 'selected' : ''}`}
+                onClick={() => applySelfCalibration(d)}
+              >
+                <div className="sweep-card-head">
+                  <strong>
+                    {d === 0
+                      ? 'Unmodified (0.00 D)'
+                      : `M_res = ${signed >= 0 ? '+' : ''}${signed.toFixed(2)} D`}
+                  </strong>
+                  {selectedSweepD === d && <span className="badge badge-ok">Applied</span>}
+                </div>
+                <canvas
+                  ref={(el) => {
+                    sweepCanvasRefs.current[idx] = el;
+                  }}
+                  style={{ width: `${SWEEP_W}px`, height: `${SWEEP_H}px` }}
+                />
+              </button>
+            );
+          })}
         </div>
       </section>
     </div>

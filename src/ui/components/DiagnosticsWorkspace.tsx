@@ -11,10 +11,12 @@ interface DiagnosticsWorkspaceProps {
   algorithmId: AlgorithmId;
   algoParams: AlgorithmParams;
   benchmarkRows: BenchmarkRow[] | null;
+  benchmarkStale?: boolean;
   isBenchmarking: boolean;
   onRunBenchmarkAll: () => void;
   sensitivityAxis: 'defocusD' | 'distanceCm' | 'pupilMm';
   sensitivityPoints: SensitivityPoint[] | null;
+  sensitivityStale?: boolean;
   isSweeping: boolean;
   onRunSensitivitySweep: (axis: 'defocusD' | 'distanceCm' | 'pupilMm') => void;
 }
@@ -26,10 +28,12 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
   psf,
   algorithmId,
   benchmarkRows,
+  benchmarkStale,
   isBenchmarking,
   onRunBenchmarkAll,
   sensitivityAxis,
   sensitivityPoints,
+  sensitivityStale,
   isSweeping,
   onRunSensitivitySweep,
 }) => {
@@ -249,15 +253,37 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
                   <strong className="mono">{config.psfModel}</strong>
                 </div>
                 <div className="kv-row">
-                  <span>Kernel / Pupil FFT</span>
+                  <span>Kernel / Recommended</span>
                   <strong className="mono">
-                    {psf.size}×{psf.size} px / {psf.pupilGridSize}² ({psf.oversampleFactor}×)
+                    {psf.size}×{psf.size} px (rec ≥{psf.requiredKernelSize} px)
                   </strong>
                 </div>
                 <div className="kv-row">
-                  <span>Nyquist Phase Safe</span>
-                  <strong className={psf.nyquistSafe ? 'delta-pos' : 'delta-neg'}>
-                    {psf.nyquistSafe ? 'Yes (< π/sample)' : 'Aliasing risk'}
+                  <span>PSF Energy Captured</span>
+                  <strong className={psf.isTruncated ? 'delta-neg mono' : 'delta-pos mono'}>
+                    {(psf.capturedEnergyFraction * 100).toFixed(1)}%
+                    {psf.isTruncated ? ' (Truncated!)' : ' (Full)'}
+                  </strong>
+                </div>
+                <div className="kv-row">
+                  <span>Pupil FFT / Phase Step</span>
+                  <strong className={psf.nyquistSafe ? 'delta-pos mono' : 'delta-neg mono'}>
+                    {psf.pupilGridSize}² ({psf.oversampleFactor}×) • {psf.maxPhaseStepRad.toFixed(2)} rad
+                    {psf.nyquistSafe ? ' < π' : ' ≥ π!'}
+                  </strong>
+                </div>
+                <div className="kv-row">
+                  <span>Model Reliability</span>
+                  <strong
+                    className={
+                      psf.modelReliability === 'reliable'
+                        ? 'delta-pos'
+                        : psf.modelReliability === 'degraded'
+                          ? 'badge badge-warn'
+                          : 'delta-neg'
+                    }
+                  >
+                    {psf.modelReliability}
                   </strong>
                 </div>
                 <div className="kv-row">
@@ -272,17 +298,15 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
                   </strong>
                 </div>
                 <div className="kv-row">
-                  <span>LCA Shifts (R / G / B)</span>
-                  <strong className="mono">
-                    {psf.lcaOffsetsD[0].toFixed(2)} / {psf.lcaOffsetsD[1].toFixed(2)} /{' '}
-                    {psf.lcaOffsetsD[2] >= 0 ? '+' : ''}
-                    {psf.lcaOffsetsD[2].toFixed(2)} D
-                  </strong>
-                </div>
-                <div className="kv-row">
-                  <span>OTF Phase Reversal</span>
-                  <strong className={psf.mtf.hasPhaseReversal ? 'delta-neg' : 'delta-pos'}>
-                    {psf.mtf.hasPhaseReversal ? 'Detected (Spurious Res.)' : 'None'}
+                  <span>Complex Null / Phase Reversal</span>
+                  <strong className={psf.mtf.firstNearNullCpd !== null ? 'delta-neg mono' : 'mono'}>
+                    {psf.mtf.firstNearNullCpd !== null
+                      ? `${psf.mtf.firstNearNullCpd.toFixed(1)} cpd`
+                      : 'None'}
+                    {' / '}
+                    {psf.mtf.firstPhaseReversalCpd !== null
+                      ? `${psf.mtf.firstPhaseReversalCpd.toFixed(1)} cpd`
+                      : 'None'}
                   </strong>
                 </div>
               </div>
@@ -317,7 +341,10 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
       <section className="card">
         <div className="card-header">
           <div>
-            <h3>Comparative Algorithm & Baseline Benchmark (Active Stimulus & PSF)</h3>
+            <h3>
+              Comparative Algorithm &amp; Baseline Benchmark (Active Stimulus &amp; PSF){' '}
+              {benchmarkStale && <span className="badge badge-warn">Stale — re-run</span>}
+            </h3>
             <p className="sub-caption">
               Evaluates all 9 methods through the exact same linear-light optical PSF. Compare
               simulated retinal fidelity, contrast retention, ringing overshoot, clipping, and runtime.
@@ -394,7 +421,8 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
         <div className="card-header">
           <div>
             <h3>
-              <ShieldAlert size={16} /> Robustness to Parameter Mismatch & Viewing Shifts
+              <ShieldAlert size={16} /> Robustness to Parameter Mismatch &amp; Viewing Shifts{' '}
+              {sensitivityStale && <span className="badge badge-warn">Stale — re-run</span>}
             </h3>
             <p className="sub-caption">
               Fixes the displayed filter tuned to your configured eye, then perturbs the true eye

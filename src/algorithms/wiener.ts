@@ -77,9 +77,27 @@ export function runWienerPrecompensation(
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
+  const strength = Math.max(0, Math.min(1, params.strength));
 
-  // Map strength (0..1) to regularization K (higher strength -> smaller K -> stronger inversion)
-  const effectiveK = Math.max(0.002, params.wienerReg * Math.pow(1.4 - params.strength, 2.2));
+  if (strength <= 1e-4) {
+    return {
+      algorithmId: mode === 'affine' ? 'wiener-affine' : 'wiener-clipped',
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+    };
+  }
+
+  const effectiveK = Math.max(0.002, params.wienerReg * Math.pow(1.4 - strength, 2.2));
   const smoothGamma = params.tvWeight * 2.5;
 
   const rawR = computeUnconstrainedWienerPlane(
@@ -153,8 +171,7 @@ export function runWienerPrecompensation(
       outB.set(rawB);
     }
   } else {
-    // Hard clipping + controlled headroom scaling
-    const head = params.contrastHeadroom;
+    const head = params.contrastHeadroom * strength;
     const scale = 1 - 2 * head;
     for (let i = 0; i < n; i++) {
       const r = head + scale * rawR[i];
@@ -166,6 +183,16 @@ export function runWienerPrecompensation(
       outR[i] = r < 0 ? 0 : r > 1 ? 1 : r;
       outG[i] = g < 0 ? 0 : g > 1 ? 1 : g;
       outB[i] = b < 0 ? 0 : b > 1 ? 1 : b;
+    }
+  }
+
+  // Smooth continuous ramp to exact identity as strength -> 0
+  if (strength < 0.25) {
+    const blend = strength / 0.25;
+    for (let i = 0; i < n; i++) {
+      outR[i] = src.r[i] * (1 - blend) + outR[i] * blend;
+      outG[i] = src.g[i] * (1 - blend) + outG[i] * blend;
+      outB[i] = src.b[i] * (1 - blend) + outB[i] * blend;
     }
   }
 

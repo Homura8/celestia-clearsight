@@ -103,29 +103,43 @@ export interface MtfProfile {
   verticalMtf: Float64Array; // MTF along vertical frequency axis (horizontal bars)
   diffractionMtf: Float64Array; // Analytical diffraction-limited ceiling at 555 nm
   bartenThresholdModulation: Float64Array; // 1 / Barten CSF(u) detection threshold
-  firstZeroCrossingCpd: number | null; // First MTF zero/null (OTF sign flip) in cpd
+  firstNearNullCpd: number | null; // First true complex OTF near-null (|OTF| < 0.035) in cpd
+  firstPhaseReversalCpd: number | null; // First frequency where Re(OTF) < -0.015 (contrast reversal / phase > 90 deg)
+  firstZeroCrossingCpd: number | null; // Primary null indicator (firstNearNullCpd when present)
   cutoff50Cpd: number; // Frequency where radial MTF drops below 0.5
   cutoff10Cpd: number; // Frequency where radial MTF drops below 0.1
-  hasPhaseReversal: boolean; // True if real(OTF) goes negative (spurious resolution)
+  hasPhaseReversal: boolean; // True if real(OTF) goes negative (spurious resolution or >90 deg phase shift)
 }
 
 export interface FeasibilityAssessment {
   regime: 'near-clear' | 'favorable' | 'challenging' | 'beyond-2d-limit';
-  score: number; // 0..100 qualitative physical recoverability index
+  score: number; // 0..100 heuristic model recoverability index (not a clinical prediction)
   summary: string;
   keyLimiters: string[];
+  uncertaintyNote: string;
 }
+
+export type OpticalModelReliability = 'reliable' | 'degraded' | 'unreliable';
 
 export interface PsfResult {
   size: number; // Kernel width/height (odd integer)
+  requiredKernelSize: number; // Uncapped odd kernel size recommended to capture >=95% blur support
   channels: [Float32Array, Float32Array, Float32Array]; // R, G, B normalized PSFs (sum = 1 each)
   luminancePsf: Float32Array; // Photopic luminance PSF (0.2126 R + 0.7152 G + 0.0722 B)
   wavelengthsNm: [number, number, number];
   lcaOffsetsD: [number, number, number]; // Longitudinal chromatic defocus offsets applied (D)
   strehlRatio: number; // Green (555 nm) Strehl ratio relative to diffraction-limited aperture
   pupilGridSize: number; // Internal FFT size used for wave-optics calculation
+  pupilDiameterSamples: number; // Aperture diameter across internal pupil FFT grid
   oversampleFactor: number;
+  maxPhaseStepRad: number; // Measured max adjacent-sample wavefront phase step across pupil (incl. HOAs)
   nyquistSafe: boolean;
+  capturedEnergyFraction: number; // Min across RGB channels of optical energy captured inside kernel before normalization
+  channelCapturedEnergy: [number, number, number];
+  truncatedEnergyFraction: number; // 1 - capturedEnergyFraction
+  isTruncated: boolean; // True when >5% optical energy is discarded by kernel truncation
+  modelReliability: OpticalModelReliability;
+  reliabilityNotes: string[];
   effectivePupilMm: number;
   residual: ResidualRefractiveState;
   zernikeSecondOrder: ZernikeSecondOrder;

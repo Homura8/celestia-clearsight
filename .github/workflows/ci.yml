@@ -1,0 +1,40 @@
+name: ClearSight Scientific & Build CI
+
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and build production bundle
+        run: npm run build
+
+      - name: Run analytical optics and algorithm unit tests
+        run: npm test
+
+      - name: Run independent Python end-to-end cross-validation
+        run: python3 scripts/cross_validate_reference.py
+
+      - name: Run multi-stimulus optical benchmark smoke check
+        run: npm run benchmark

@@ -80,13 +80,14 @@ void main() {
   }
 
   vec3 acc = vec3(0.0);
+  // Exact 2D spatial CONVOLUTION: (I * g)(u, v) = sum_{dx, dy} I(u - dx, v - dy) * g(dx, dy)
   for (int ky = 0; ky < 15; ky++) {
     if (ky >= uKernelSize) break;
     float dy = float(ky - halfK);
     for (int kx = 0; kx < 15; kx++) {
       if (kx >= uKernelSize) break;
       float dx = float(kx - halfK);
-      vec2 sampleUv = clamp(vUv + vec2(dx, dy) * uTexelSize, vec2(0.0), vec2(1.0));
+      vec2 sampleUv = clamp(vUv - vec2(dx, dy) * uTexelSize, vec2(0.0), vec2(1.0));
       vec3 sampleLin = cLow + cSpan * srgbToLinear(texture(uSource, sampleUv).rgb);
       vec3 w = texelFetch(uKernel, ivec2(kx, ky), 0).rgb;
       acc += sampleLin * w;
@@ -101,9 +102,13 @@ void main() {
 
 export interface WebGlRenderStats {
   supported: boolean;
-  gpuFrameTimeMs: number;
+  gpuFrameTimeMs: number; // Isolated fragment shader draw microbenchmark (ms)
+  uploadAndDrawMs: number; // Texture upload + fragment draw + gl.finish() (ms)
   estimatedFps: number;
+  width: number;
+  height: number;
   rendererInfo: string;
+  benchmarkCaveat: string;
 }
 
 export class WebGl2PrecompRenderer {
@@ -188,15 +193,21 @@ export class WebGl2PrecompRenderer {
     sourceCanvas: HTMLCanvasElement,
     kernel: CompactInverseKernel,
     blend: number = 1.0,
-    benchmarkPasses: number = 5
+    benchmarkPasses: number = 16
   ): WebGlRenderStats {
     const gl = this.gl;
+    const caveat =
+      'Isolated WebGL2 draw microbenchmark on host GPU; excludes screen capture, compositor synchronization, and mobile thermal/memory overhead.';
     if (!gl || !this.program || !this.srcTex || !this.kernelTex) {
       return {
         supported: false,
         gpuFrameTimeMs: 0,
+        uploadAndDrawMs: 0,
         estimatedFps: 0,
+        width: sourceCanvas.width,
+        height: sourceCanvas.height,
         rendererInfo: this.rendererInfo,
+        benchmarkCaveat: caveat,
       };
     }
 
@@ -210,12 +221,6 @@ export class WebGl2PrecompRenderer {
     gl.viewport(0, 0, w, h);
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-
-    // Upload source image texture
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
-    gl.uniform1i(gl.getUniformLocation(this.program, 'uSource'), 0);
 
     // Pack R/G/B FIR kernels into RGBA32F texture
     const kSize = kernel.size;
@@ -236,11 +241,18 @@ export class WebGl2PrecompRenderer {
     gl.uniform1f(gl.getUniformLocation(this.program, 'uHeadroom'), kernel.headroom);
     gl.uniform1f(gl.getUniformLocation(this.program, 'uBlend'), blend);
 
-    // Warmup draw
+    // Measure texture upload + draw + sync (closer to dynamic frame update cost)
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+    gl.uniform1i(gl.getUniformLocation(this.program, 'uSource'), 0);
+
+    const tUpload0 = performance.now();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.finish();
+    const uploadAndDrawMs = performance.now() - tUpload0;
 
-    // Measure GPU draw cost across benchmarkPasses
+    // Measure isolated shader draw cost across benchmarkPasses
     const passes = Math.max(1, benchmarkPasses);
     const t0 = performance.now();
     for (let p = 0; p < passes; p++) {
@@ -252,8 +264,12 @@ export class WebGl2PrecompRenderer {
     return {
       supported: true,
       gpuFrameTimeMs: dt,
-      estimatedFps: dt > 0.01 ? Math.min(240, 1000 / dt) : 240,
+      uploadAndDrawMs,
+      estimatedFps: uploadAndDrawMs > 0.05 ? Math.min(240, 1000 / uploadAndDrawMs) : 240,
+      width: w,
+      height: h,
       rendererInfo: this.rendererInfo,
+      benchmarkCaveat: caveat,
     };
   }
 

@@ -63,59 +63,65 @@ Inspecting the MIT-licensed public repositories of **ChromaCorrect** (`complight
 
 ## 3. Verification & Validation Results
 
-### 3.1 Analytical & Software Verification (`npm test` + `scripts/cross_validate_reference.py`)
-- **21 / 21 Vitest unit & physics tests pass** (`tests/optics.test.ts`, `tests/algorithms.test.ts`):
+### 3.1 Analytical, Regression & Cross-Language Verification (`npm test` + `scripts/cross_validate_reference.py`)
+- **33 / 33 Vitest analytical & scientific regression tests pass** (`tests/optics.test.ts`, `tests/algorithms.test.ts`):
   - 1D/2D FFT matches naive $O(N^2)$ DFT and satisfies Parseval's theorem to `< 1e-10`.
   - IEC 61966-2-1 sRGB EOTF/OETF and HPE LMS cone transforms round-trip accurately.
   - Vertex distance conversion matches clinical standard values ($-6.00\text{ D} \to -5.597\text{ D}$; $+6.00\text{ D} \to +6.466\text{ D}$ at 12 mm).
   - Minus $\leftrightarrow$ plus cylinder transposition preserves meridian power and Thibos power vectors identically.
   - OSA/ANSI Z80.28 Zernike basis verified orthonormal across 2nd, 3rd, and 4th orders; wavefront curvature matches $\frac{1}{2}\Delta P(\theta)r^2$ to `< 1e-10`.
-  - Diffraction-limited wave-optics MTF matches analytical circular-aperture MTF $\frac{2}{\pi}(\arccos u/u_c - \dots)$ with Strehl ratio `> 0.98`.
-  - Defocused wave-optics first OTF zero crossing agrees with the analytical Hopkins/Bessel prediction ($u_0 \approx \frac{1.22}{D|\Delta P|}$) while confirming that Gaussian blur falsely reports zero phase reversal.
-  - Astigmatic Sturm focal lines orient accurately at $180^\circ$, $90^\circ$, and $45^\circ$.
-  - Duochrome LCA ordering verified: myopia blurs blue more than red; hyperopia/presbyopia blurs red more than blue.
-  - Exact convolution adjoint identity $\langle K*x, y\rangle = \langle x, K^\top * y\rangle$ verified.
-  - Every algorithm output verified strictly finite and physically bounded in `[0, 1]` across emmetropia (`0 D`), moderate error, extreme `-8 D / -2 D`, flat black, and flat white edge cases.
-  - MNREAD Reading Acuity (RA), Maximum Reading Speed (MRS), Critical Print Size (CPS), and viewing-distance correction verified against University of Minnesota formulas.
-- **15 / 15 independent Python cross-validation checks** (`scripts/cross_validate_reference.py`) matched TypeScript outputs to **`0.00e+00`** absolute error.
-- **End-to-end live browser QA** verified all 5 workspaces, Web Worker computation, live WebGL2 GPU shader (`< 0.10 ms/frame`, 60+ fps capable on Apple Silicon Metal), desktop & `390×844` mobile responsive layouts, with **0 console or runtime errors**.
+  - **Symmetric subpixel oversampling & centring**: Verified zero centroid drift (`< 1e-6 px`) and zero chromatic misalignment across R, G, and B channels under even-factor oversampling (`oversample = 2`).
+  - **PSF truncation & HOA Nyquist safety**: Verified exact captured-energy fraction reporting (`capturedEnergyFraction`), `modelReliability` degradation under severe truncation, and HOA-inclusive wavefront phase-step aliasing detection even at 0 D sphere/cylinder.
+  - **Complex OTF near-nulls vs. asymmetric phase rotation**: Verified Hopkins/Bessel zero-crossing agreement for defocus, zero false nulls on Gaussian approximation, and independent detection of asymmetric coma phase rotation (`Re(OTF) < 0`) vs. true complex nulls (`|OTF| < 0.045`).
+  - **Production reflect-padded-and-cropped convolution & adjoint**: Verified `<convolvePlaneFft(x, K), y> == <x, convolvePlaneReflectAdjoint(y, K)>` and pixel-exact agreement (`< 1e-5`) with direct spatial reflect-padded convolution on asymmetric kernels.
+  - **Asymmetric FIR convolution correctness**: Verified that true spatial convolution cancels vertical coma centroid shift and outperforms buggy cross-correlation under asymmetric coma (`Z(3, -1)`).
+  - **ADMM convergence & independent PGD optimality**: Verified monotonic objective reduction, low primal residual, and `< 1%` (measured `0.002%`) agreement with an independent 200-iteration spatial Projected Gradient Descent solver on the exact same convex `[0, 1]` + TV objective.
+  - **Exact identity at `strength = 0`**: Verified `max|alg(src, strength=0) - src| === 0` across all 9 algorithms.
+  - **Calibration, psychophysics & schema hygiene**: Verified exact residual defocus across both myopic (`+M_res`) and hyperopic/presbyopic (`-M_res`) calibration sweeps, 24/24 strictly 60-character standardized reading sentences, 4AFC Landolt C binomial chance rate (`1.5625%` at ≥4/5) + contiguous stopping + Spearman–Kärber threshold estimation, step-aware MNREAD-style scoring (explicitly guarding partial-range vs. full clinical RAI), and `localStorage` sanitization against malformed/NaN payloads.
+- **21 / 21 independent pure-Python end-to-end cross-validation checks** (`scripts/cross_validate_reference.py`) pass:
+  - 15/15 scalar optical & psychophysical equations match to `0.00e+00`.
+  - Full 2D Fraunhofer wave-optics PSF (defocus + astigmatism + coma) matches to `7.21e-10` max pixel error (`Strehl err = 1.39e-17`, `capturedEnergy err = 6.11e-15`).
+  - Full 2D reflect-padded convolution (`2.97e-08`) and exact adjoint (`6.73e-08`) match pixel-for-pixel.
+  - Independent pure-Python PGD convex optimization matches TypeScript `bounded-tv-admm` to `0.046%` relative objective gap (`Init = 3.9859`, `Py-PGD = 3.2383`, `TS-ADMM = 3.2401`).
+- **Automated CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm run build`, `npm test`, `python3 scripts/cross_validate_reference.py`, and `npm run benchmark` on every PR and push.
 
-### 3.2 Reproducible Simulated Benchmark Results (`npm run benchmark`)
+### 3.2 Reproducible Multi-Stimulus Benchmark Results (`npm run benchmark`)
 
-Evaluated on a standardized `128×128` linear-light composite stimulus (letter strokes, multi-frequency vertical/horizontal resolution bars, colored UI badge, and smooth gradient) under identical **Wave-Optics Polychromatic LCA** degradation (`110 PPI`, default algorithm parameters):
+Averaged across **3 diverse stimulus archetypes** (High-Contrast Text & Digits, Multi-Axis Resolution Bars, and Continuous-Tone Natural Gradient/Texture) at `128×128` linear light under identical **Wave-Optics Polychromatic LCA** degradation (`110 PPI`, PSF captured energy `99.7%–100.0%`, `reliable`):
 
-#### Mild Myopia (−2.25 D at 70 cm | Residual M = +0.76 D | Blur = 10.5′ / 9.2 px | 1st OTF null = 9.1 cpd | Favorable)
+#### Mild Myopia (−2.25 D at 70 cm | Residual M = +0.76 D | Blur = 10.5′ / 9.2 px | 1st OTF null = 8.3 cpd)
 | Algorithm | PSNR (dB) | Retinal SSIM | CSF Fidelity | Edge Recovery | Contrast | Ringing | Clip % | CPU Time (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Original (Unmodified)** | 13.66 | 0.5162 | 0.1814 | 21.9% | 37.1% | 0.81% | 0.0% | 0.0 |
-| **TV-ADMM (Montalto/HQS)** | **14.26** | **0.5838** | **0.2023** | **29.2%** | 40.0% | 2.06% | 29.2% | 267.1 |
-| **CSF-ADMM (ClearSight)** | 14.06 | 0.5637 | 0.2012 | 28.8% | 39.7% | 2.16% | 23.5% | 323.9 |
-| **RT-FIR (15×15 GPU Shader)** | 13.95 | 0.5567 | 0.1965 | 27.2% | 40.6% | 1.89% | 16.0% | 53.4 *(CPU ref)* |
-| **Wiener-Clip** | 14.05 | 0.5789 | 0.1951 | 26.0% | 35.4% | 3.52% | 22.9% | 26.8 |
-| **Unsharp Mask (Baseline)** | 13.58 | 0.5460 | 0.1819 | 24.7% | 42.0% | 0.51% | 43.3% | 6.9 |
-| **High-Contrast (Baseline)** | 13.53 | 0.5259 | 0.1768 | 24.3% | 41.4% | 1.09% | 83.5% | 1.6 |
-| **Ji Tone-Map** | 12.80 | 0.5258 | 0.1532 | 21.3% | 30.6% | 8.30% | 0.0% | 29.6 |
-| **Wiener-Lin (Alonso/Huang)** | 11.76 | 0.4517 | 0.1353 | 6.8% | 8.3% | 10.23% | 0.0% | 28.3 |
+| **Original (Unmodified)** | 16.69 | 0.4538 | 0.2650 | 21.4% | 44.3% | 0.38% | 0.0% | 0.0 |
+| **TV-ADMM (Montalto/HQS-inspired)** | **17.13** | 0.5310 | 0.2916 | 28.4% | 43.8% | 1.34% | 28.3% | 294.0 |
+| **CSF-ADMM (ClearSight)** | 16.84 | 0.4942 | 0.2856 | 26.5% | 45.2% | 1.17% | 17.8% | 383.4 |
+| **RT-FIR (15×15 Conv. Shader)** | 16.78 | 0.5291 | **0.2939** | 28.9% | 46.8% | 1.16% | 15.6% | 47.0 *(CPU ref)* |
+| **Wiener-Clip** | 16.83 | **0.5451** | 0.2907 | 28.9% | 42.1% | 2.13% | 26.3% | 27.4 |
+| **Unsharp Mask (Baseline)** | 16.73 | 0.4710 | 0.2763 | 24.5% | 45.1% | 0.21% | 37.6% | 4.3 |
+| **High-Contrast (Baseline)** | 15.61 | 0.4579 | 0.2651 | 26.0% | 53.7% | 0.73% | 67.4% | 0.9 |
+| **Ji-Inspired Tone-Map** | 16.12 | 0.5352 | 0.2585 | 30.4% | 41.0% | 4.83% | 0.0% | 28.4 |
+| **Wiener-Lin (Alonso-inspired)** | 14.04 | 0.4984 | 0.2227 | 14.2% | 19.5% | 6.86% | 0.0% | 26.4 |
 
-#### Regular Astigmatism (0.00 / −1.75 × 180° at 55 cm | Residual J₀ = −0.86 D | Blur = 11.8′ / 8.2 px | 1st OTF null = 6.8 cpd)
+#### Regular Astigmatism (0.00 / −1.75 × 180° at 55 cm | Residual J₀ = −0.86 D | Blur = 11.8′ / 8.2 px | 1st OTF null = 6.5 cpd)
 | Algorithm | PSNR (dB) | Retinal SSIM | CSF Fidelity | Edge Recovery | Contrast | Ringing | Clip % |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Original (Unmodified)** | 14.22 | 0.5450 | 0.2036 | 24.2% | 39.1% | 0.59% | 0.0% |
-| **TV-ADMM (Montalto/HQS)** | **14.87** | **0.6058** | 0.2239 | 32.2% | 41.6% | 1.97% | 25.2% |
-| **CSF-ADMM (ClearSight)** | 14.47 | 0.5897 | 0.2229 | 32.0% | 42.0% | 2.11% | 20.8% |
-| **RT-FIR (15×15 GPU Shader)** | 14.47 | 0.5746 | **0.2246** | **38.8%** | **51.1%** | 1.85% | 21.2% |
-| **Unsharp Mask (Baseline)** | 14.14 | 0.5702 | 0.2044 | 27.8% | 44.5% | 0.49% | 43.3% |
+| **Original (Unmodified)** | 17.27 | 0.4659 | 0.2886 | 24.0% | 45.9% | 0.28% | 0.0% |
+| **TV-ADMM** | **17.71** | 0.5353 | 0.3119 | 30.0% | 44.8% | 1.27% | 22.5% |
+| **CSF-ADMM** | 17.42 | 0.5150 | 0.3085 | 29.2% | 46.0% | 1.16% | 17.0% |
+| **RT-FIR (15×15 Conv. Shader)** | 17.11 | 0.5065 | 0.3106 | **37.8%** | **54.4%** | 0.97% | 17.2% |
+| **Wiener-Clip** | 17.30 | **0.5443** | **0.3134** | 29.7% | 42.6% | 2.11% | 22.6% |
+| **Unsharp Mask (Baseline)** | 17.38 | 0.4835 | 0.2971 | 28.0% | 46.9% | 0.20% | 37.6% |
 
-#### Moderate Myopia (−3.50 D at 60 cm | Residual M = +1.69 D | Blur = 24.4′ / 18.5 px | 1st OTF null = 3.5 cpd | Challenging)
+#### Moderate Myopia (−3.50 D at 60 cm | Residual M = +1.69 D | Blur = 24.4′ / 18.5 px | 1st OTF null = 3.2 cpd | Challenging)
 | Algorithm | PSNR (dB) | Retinal SSIM | CSF Fidelity | Edge Recovery | Contrast | Ringing | Clip % |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Original (Unmodified)** | 12.77 | 0.3505 | 0.1668 | 10.9% | 26.9% | 2.53% | 0.0% |
-| **TV-ADMM (Montalto/HQS)** | **13.29** | 0.3892 | **0.1804** | **15.3%** | **30.5%** | 3.34% | 35.6% |
-| **CSF-ADMM (ClearSight)** | 13.16 | 0.3872 | 0.1793 | 14.4% | 27.9% | 3.68% | 29.1% |
-| **RT-FIR (15×15 GPU Shader)** | 12.64 | 0.3781 | 0.1696 | 7.1% | 20.8% | 4.18% | 10.7% |
-| **Unsharp Mask (Baseline)** | 12.69 | 0.3511 | 0.1658 | 11.4% | 30.0% | 2.10% | 43.3% |
+| **Original (Unmodified)** | 15.55 | 0.3955 | 0.2378 | 12.4% | 36.2% | 1.20% | 0.0% |
+| **TV-ADMM** | **16.10** | 0.4254 | 0.2588 | **17.0%** | 38.2% | 1.81% | 23.9% |
+| **CSF-ADMM** | 15.94 | 0.4194 | 0.2568 | 16.3% | 38.2% | 1.80% | 16.6% |
+| **RT-FIR (15×15 Conv. Shader)** | 15.05 | 0.3923 | 0.2340 | 8.5% | 30.9% | 2.39% | 12.6% |
+| **Unsharp Mask (Baseline)** | 15.51 | 0.3991 | 0.2366 | 13.1% | 35.9% | 0.92% | 37.6% |
 
-*(Full 6-condition results including Presbyopia, Hyperopia, and Combined Myopic Astigmatism + Presbyopia + HOA are reproducible at any time via `npm run benchmark`.)*
+*(Full 6-condition × 3-stimulus results including Presbyopia, Hyperopia, and Combined Myopic Astigmatism + Presbyopia + Coma/Spherical HOA are reproducible via `npm run benchmark`. Note that `Wiener-Clip` can score slightly higher in raw SSIM while roughly doubling ringing overshoot compared to bounded ADMM, underscoring why no single simulated metric captures visual comfort.)*
 
 ### Key Evidence-Driven Takeaways
 1. **Bounded optimization consistently outperforms post-hoc tone mapping**: Both `TV-ADMM` and `CSF-ADMM` outperform `Original`, `Unsharp Mask`, `High-Contrast`, `Wiener-Lin`, and `Ji-ToneMap` across all 6 tested refractive regimes.

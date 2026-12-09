@@ -30,7 +30,15 @@ export function designCompactInverseKernel(
   const halfN = n >> 1;
   const dfCpd = psf.residual.pixelsPerDegree / n;
 
-  const strength = Math.max(0.05, Math.min(1.0, params.strength));
+  const strength = Math.max(0, Math.min(1.0, params.strength));
+
+  // Exact identity kernel at strength == 0
+  if (strength <= 1e-4) {
+    const delta = new Float32Array(oddSize * oddSize);
+    delta[halfFir * oddSize + halfFir] = 1.0;
+    return { size: oddSize, channels: [delta, delta, delta], headroom: 0 };
+  }
+
   const baseReg = Math.max(0.008, params.wienerReg * Math.pow(1.45 - 0.9 * strength, 2.0));
   const smoothGamma = Math.max(0.001, params.tvWeight * 1.2);
   const maxGain = 1.5 + 3.0 * strength; // Cap spectral boost to keep compact spatial FIR stable
@@ -164,6 +172,25 @@ export function runRealtimeFirPrecompensation(
   const { width, height } = src;
   const n = width * height;
 
+  if (params.strength <= 1e-4) {
+    return {
+      algorithmId: 'realtime-fir',
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+      notes: 'Strength = 0% (exact identity pass-through)',
+    };
+  }
+
   const compact = designCompactInverseKernel(psf, params, luminanceCdM2, 15);
   const kSize = compact.size;
   const half = (kSize - 1) >> 1;
@@ -177,16 +204,20 @@ export function runRealtimeFirPrecompensation(
   let preClipMax = -Infinity;
   let clippedCount = 0;
 
+  // True 2D spatial CONVOLUTION: (I * g)[x, y] = sum_{dx, dy} I[x - dx, y - dy] * g[dx, dy]
+  // Critical for asymmetric PSFs (e.g., coma/trefoil) where cross-correlation doubles phase error!
   const filterPlane = (plane: Float32Array, kernel: Float32Array, dst: Float32Array) => {
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         let sum = 0;
         for (let ky = 0; ky < kSize; ky++) {
-          const sy = Math.max(0, Math.min(height - 1, y + ky - half));
+          const dy = ky - half;
+          const sy = Math.max(0, Math.min(height - 1, y - dy));
           const sRow = sy * width;
           const kRow = ky * kSize;
           for (let kx = 0; kx < kSize; kx++) {
-            const sx = Math.max(0, Math.min(width - 1, x + kx - half));
+            const dx = kx - half;
+            const sx = Math.max(0, Math.min(width - 1, x - dx));
             sum += (cLow + cSpan * plane[sRow + sx]) * kernel[kRow + kx];
           }
         }
@@ -210,6 +241,6 @@ export function runRealtimeFirPrecompensation(
     preClipMax,
     clippedFraction: clippedCount / (3 * n),
     iterationsUsed: 1,
-    notes: `${kSize}×${kSize} compact CSF-FIR spatial filter (Android/WebGL2 shader equivalent)`,
+    notes: `${kSize}×${kSize} compact CSF-FIR spatial convolution filter (matches WebGL2 shader)`,
   };
 }

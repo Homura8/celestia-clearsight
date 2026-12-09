@@ -146,6 +146,83 @@ export function convolvePlaneFft(
 }
 
 /**
+ * Synchronize the padded boundary halo of an in-place padded Float64 buffer so that
+ * border pixels outside the central [pad, pad+width) x [pad, pad+height) region match
+ * mirror/reflect extension of the interior — ensuring ADMM boundary consistency with
+ * the production reflect-padded forward optical operator.
+ */
+export function syncReflectHaloInPlace(buf: Float64Array, ws: PaddedWorkspace): void {
+  const { width, height, pad, fftW, fftH } = ws;
+  for (let y = 0; y < fftH; y++) {
+    const sy = reflectIndex(y - pad, height) + pad;
+    const isInteriorY = y >= pad && y < pad + height;
+    const dstRow = y * fftW;
+    const srcRow = sy * fftW;
+    for (let x = 0; x < fftW; x++) {
+      if (isInteriorY && x >= pad && x < pad + width) continue;
+      const sx = reflectIndex(x - pad, width) + pad;
+      buf[dstRow + x] = buf[srcRow + sx];
+    }
+  }
+}
+
+/**
+ * Exact mathematical adjoint A^T(y) of the production reflect-padded-and-cropped forward operator
+ *   A(x) = Crop ∘ CircularConv(K) ∘ ReflectPad(x)
+ * Computed as:
+ *   A^T(y) = ReflectPad^T ∘ CircularConv(K^T) ∘ ZeroPad(y)
+ * Satisfies <A(x), y> == <x, A^T(y)> to floating-point precision for arbitrary asymmetric kernels.
+ */
+export function convolvePlaneReflectAdjoint(
+  yPlane: Float32Array,
+  width: number,
+  height: number,
+  kernel: Float32Array,
+  kernelSize: number
+): Float32Array {
+  const ws = createPaddedWorkspace(width, height, kernelSize);
+  const { pad, fftW, fftH } = ws;
+  const total = fftW * fftH;
+
+  // 1. C^T(y): Zero-embed yPlane at (pad, pad)
+  const bufRe = new Float64Array(total);
+  const bufIm = new Float64Array(total);
+  for (let y = 0; y < height; y++) {
+    const dstOff = (y + pad) * fftW + pad;
+    const srcOff = y * width;
+    for (let x = 0; x < width; x++) {
+      bufRe[dstOff + x] = yPlane[srcOff + x];
+    }
+  }
+
+  // 2. F_{K^T}: Multiply by conj(OTF(K)) in Fourier domain
+  fft2d(bufRe, bufIm, fftW, fftH, false);
+  const otf = kernelToOtf(kernel, kernelSize, fftW, fftH);
+  for (let i = 0; i < total; i++) {
+    const a = bufRe[i];
+    const b = bufIm[i];
+    const c = otf.re[i];
+    const d = -otf.im[i]; // conjugate for adjoint
+    bufRe[i] = a * c - b * d;
+    bufIm[i] = a * d + b * c;
+  }
+  fft2d(bufRe, bufIm, fftW, fftH, true);
+
+  // 3. R^T: Scatter-accumulate every padded sample onto its reflected source pixel
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < fftH; y++) {
+    const sy = reflectIndex(y - pad, height);
+    const dstRow = sy * width;
+    const srcRow = y * fftW;
+    for (let x = 0; x < fftW; x++) {
+      const sx = reflectIndex(x - pad, width);
+      out[dstRow + sx] += bufRe[srcRow + x];
+    }
+  }
+  return out;
+}
+
+/**
  * Exact periodic (circular) convolution on an N x M plane — used for adjoint verification
  * and Fourier-domain optimization consistency checks.
  */

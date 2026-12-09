@@ -4,6 +4,7 @@ import {
   analyticalGeometricFirstZeroCpd,
   analyzeBinocularMismatch,
   bartenCsf,
+  buildCalibrationConfigForResidual,
   computePixelsPerDegree,
   computeResidualRefraction,
   DEFAULT_HOA,
@@ -25,9 +26,14 @@ import {
   spectacleToCornealPower,
   srgbToLinear,
   transposePrescription,
+  verifyCalibrationResidualMD,
   zernikeUmToPowerVectors,
   type OpticalConfig,
 } from '../src/optics';
+import {
+  computeOpticalFingerprint,
+  sanitizeStoredProfile,
+} from '../src/optics/profileValidation';
 
 describe('FFT & Parseval mathematical identities', () => {
   it('matches direct O(N^2) DFT and satisfies Parseval theorem in 1D', () => {
@@ -517,5 +523,162 @@ describe('Wave-optics PSF, analytical MTF, astigmatism orientation, LCA, and CSF
     // PPD sanity check: 110 PPI at 60 cm
     const ppd = computePixelsPerDegree(110, 60);
     expect(ppd).toBeCloseTo((110 / 25.4) * 2 * 600 * Math.tan((0.5 * Math.PI) / 180), 4);
+  });
+});
+
+describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
+  it('maintains exact PSF centring (zero centroid drift & zero chromatic shift) under even-factor oversampling', () => {
+    const cfg: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: -1.75, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 0 },
+      viewingDistanceCm: 100, // +0.75 D residual -> blurDiamPx < 14 -> oversample = 2!
+      displayPpi: 110,
+      pupilDiameterMm: 4.0,
+      autoPupilFromLuminance: false,
+      accommodationMode: 'relaxed',
+      psfModel: 'wave-polychromatic',
+      hoa: { ...DEFAULT_HOA },
+    };
+
+    const res = generatePsf(cfg);
+    expect(res.oversampleFactor).toBeGreaterThanOrEqual(2);
+    const exactCenter = (res.size - 1) / 2;
+
+    for (let c = 0; c < 3; c++) {
+      const p = res.channels[c];
+      let cx = 0;
+      let cy = 0;
+      for (let y = 0; y < res.size; y++) {
+        for (let x = 0; x < res.size; x++) {
+          const w = p[y * res.size + x];
+          cx += w * x;
+          cy += w * y;
+        }
+      }
+      // Previously shifted by +0.25 px due to asymmetric Math.round on half-integers!
+      expect(Math.abs(cx - exactCenter)).toBeLessThan(1e-6);
+      expect(Math.abs(cy - exactCenter)).toBeLessThan(1e-6);
+    }
+  });
+
+  it('quantifies severe PSF kernel truncation and marks model reliability as degraded/unreliable', () => {
+    const severe: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: -7.5, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 0 },
+      viewingDistanceCm: 100, // +6.5 D residual defocus -> huge blur circle (~60 px)
+      displayPpi: 120,
+      pupilDiameterMm: 5.0,
+      autoPupilFromLuminance: false,
+      accommodationMode: 'relaxed',
+      psfModel: 'wave-monochromatic',
+      hoa: { ...DEFAULT_HOA },
+    };
+
+    const truncated = generatePsf(severe, { maxKernelSize: 25 });
+    expect(truncated.requiredKernelSize).toBeGreaterThan(25);
+    expect(truncated.capturedEnergyFraction).toBeLessThan(0.8);
+    expect(truncated.isTruncated).toBe(true);
+    expect(truncated.modelReliability).toBe('unreliable');
+    expect(truncated.reliabilityNotes.length).toBeGreaterThan(0);
+
+    // Mild regime with adequate support should report reliable & >95% captured energy
+    const mild = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 65 });
+    expect(mild.capturedEnergyFraction).toBeGreaterThan(0.95);
+    expect(mild.isTruncated).toBe(false);
+    expect(mild.modelReliability).toBe('reliable');
+  });
+
+  it('detects HOA-induced wavefront Nyquist phase aliasing even when 2nd-order defocus is 0 D', () => {
+    const extremeHoa: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: 0, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 0 },
+      viewingDistanceCm: 10000, // ~0 D 2nd-order residual
+      displayPpi: 110,
+      pupilDiameterMm: 6.5,
+      autoPupilFromLuminance: false,
+      accommodationMode: 'relaxed',
+      psfModel: 'wave-monochromatic',
+      hoa: { ...DEFAULT_HOA, c40: 3.5, c3m1: 3.0 }, // Extreme HOAs create steep pupil phase slopes
+    };
+
+    const res = generatePsf(extremeHoa);
+    expect(res.maxPhaseStepRad).toBeGreaterThan(Math.PI);
+    expect(res.nyquistSafe).toBe(false);
+    expect(res.modelReliability).toBe('unreliable');
+  });
+
+  it('distinguishes complex OTF near-nulls from pure asymmetric phase rotation (coma)', () => {
+    const pureComa: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: 0, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 0 },
+      viewingDistanceCm: 10000,
+      displayPpi: 140,
+      pupilDiameterMm: 4.5,
+      autoPupilFromLuminance: false,
+      accommodationMode: 'relaxed',
+      psfModel: 'wave-monochromatic',
+      hoa: { ...DEFAULT_HOA, c3m1: 0.45 }, // Asymmetric vertical coma -> complex OTF phase rotation
+    };
+
+    const comaRes = generatePsf(pureComa);
+    // Coma causes Re(OTF) to go negative via phase rotation while |OTF| may stay above null threshold
+    expect(comaRes.mtf.hasPhaseReversal).toBe(true);
+    expect(comaRes.mtf.firstPhaseReversalCpd).not.toBeNull();
+    // Contrast with symmetric defocus where true complex near-null exists
+    const symDefocus = generatePsf({
+      ...pureComa,
+      eye: { sphereD: -1.5, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 0 },
+      hoa: { ...DEFAULT_HOA },
+    });
+    expect(symDefocus.mtf.firstNearNullCpd).not.toBeNull();
+  });
+
+  it('produces exact claimed residual defocus for both myopic (+M) and hyperopic/presbyopic (-M) calibration patches', () => {
+    for (const distCm of [40, 60, 80]) {
+      const base = { ...DEFAULT_OPTICAL_CONFIG, viewingDistanceCm: distCm };
+      for (const targetM of [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]) {
+        const calNoCyl = buildCalibrationConfigForResidual(base, targetM, 0, 0);
+        expect(verifyCalibrationResidualMD(calNoCyl)).toBeCloseTo(targetM, 3);
+        expect(calNoCyl.eye.vertexDistanceMm).toBe(0);
+        expect(calNoCyl.accommodationMode).toBe('relaxed');
+
+        const calWithCyl = buildCalibrationConfigForResidual(base, targetM, -1.25, 35);
+        expect(verifyCalibrationResidualMD(calWithCyl)).toBeCloseTo(targetM, 3);
+        const state = computeResidualRefraction(calWithCyl);
+        expect(Math.abs(state.residualMeridian1D - state.residualMeridian2D)).toBeCloseTo(1.25, 3);
+      }
+    }
+  });
+
+  it('sanitizes malformed or out-of-range stored profiles without NaN/Infinity leakage', () => {
+    const dirty = {
+      config: {
+        eye: { sphereD: Number.NaN, cylinderD: -999, axisDeg: 725, vertexDistanceMm: -5 },
+        ageYears: Infinity,
+        accommodationMode: 'invalid-mode',
+        viewingDistanceCm: -20,
+        displayPpi: 5,
+        pupilDiameterMm: 99,
+        psfModel: 'bogus',
+        polarity: 'purple',
+        hoa: { c40: Number.NaN, c3m1: 50 },
+      },
+      algorithmId: 'nonexistent-algo',
+      algoParams: { strength: -5, admmIterations: 9999, tvWeight: Number.NaN },
+    };
+
+    const clean = sanitizeStoredProfile(dirty);
+    expect(Number.isFinite(clean.config.eye.sphereD)).toBe(true);
+    expect(clean.config.eye.cylinderD).toBeGreaterThanOrEqual(-8);
+    expect(clean.config.eye.axisDeg).toBeGreaterThanOrEqual(0);
+    expect(clean.config.eye.axisDeg).toBeLessThan(180);
+    expect(clean.config.viewingDistanceCm).toBeGreaterThanOrEqual(15);
+    expect(clean.config.displayPpi).toBeGreaterThanOrEqual(50);
+    expect(clean.config.pupilDiameterMm).toBeLessThanOrEqual(8.5);
+    expect(clean.config.psfModel).toBe('wave-polychromatic');
+    expect(clean.algorithmId).toBe('csf-perceptual-admm');
+    expect(clean.algoParams.strength).toBe(0);
+    expect(clean.algoParams.admmIterations).toBeLessThanOrEqual(40);
+    expect(computeOpticalFingerprint(clean.config)).toBeTruthy();
   });
 });

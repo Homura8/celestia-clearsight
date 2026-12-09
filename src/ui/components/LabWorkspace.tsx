@@ -74,8 +74,12 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const [splitPos, setSplitPos] = useState(50);
   const [splitTarget, setSplitTarget] = useState<'retinal' | 'displayed'>('retinal');
   const [typoCompare, setTypoCompare] = useState<TypographicBaselineMode>('bold-tracked');
+  const [physicalScaleLock, setPhysicalScaleLock] = useState(true);
+  const [renderedCssScale, setRenderedCssScale] = useState(1.0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [webglBlend, setWebglBlend] = useState(1.0);
   const [webglStats, setWebglStats] = useState<WebGlRenderStats | null>(null);
+  const [webgl1080Stats, setWebgl1080Stats] = useState<WebGlRenderStats | null>(null);
 
   const origCopyRef = useRef<HTMLCanvasElement | null>(null);
   const displayedRef = useRef<HTMLCanvasElement | null>(null);
@@ -122,11 +126,28 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     });
   }, [viewLayout, stimulusId, config.polarity, psf, typoCompare, customText, uploadedImage]);
 
+  // Track actual rendered CSS scale vs backing pixel width on displayed canvas
+  useEffect(() => {
+    const el = displayedRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0) {
+        setRenderedCssScale(rect.width / canvasW);
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewLayout, physicalScaleLock, result]);
+
   // Real-Time WebGL2 GPU shader preview & frame latency telemetry
   useEffect(() => {
     if (viewLayout !== 'webgl-live') {
       webglRendererRef.current?.dispose();
       webglRendererRef.current = null;
+      setWebgl1080Stats(null);
       return;
     }
     const canvas = webglCanvasRef.current;
@@ -137,9 +158,28 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
       webglRendererRef.current = new WebGl2PrecompRenderer(canvas);
     }
     const kernel = designCompactInverseKernel(psf, algoParams, config.displayLuminanceCdM2, 15);
-    const stats = webglRendererRef.current.render(srcCanvas, kernel, webglBlend, 32);
+    const stats = webglRendererRef.current.render(srcCanvas, kernel, webglBlend, 24);
     setWebglStats(stats);
   }, [viewLayout, psf, algoParams, config.displayLuminanceCdM2, webglBlend, result, sourceCanvasRef]);
+
+  const run1080pStressMicrobenchmark = () => {
+    const srcCanvas = sourceCanvasRef.current;
+    if (!srcCanvas || !psf) return;
+    const offSrc = document.createElement('canvas');
+    offSrc.width = 1920;
+    offSrc.height = 1080;
+    const octx = offSrc.getContext('2d');
+    octx?.drawImage(srcCanvas, 0, 0, 1920, 1080);
+
+    const offGl = document.createElement('canvas');
+    offGl.width = 1920;
+    offGl.height = 1080;
+    const bench = new WebGl2PrecompRenderer(offGl);
+    const kernel = designCompactInverseKernel(psf, algoParams, config.displayLuminanceCdM2, 15);
+    const stats = bench.render(offSrc, kernel, webglBlend, 10);
+    bench.dispose();
+    setWebgl1080Stats(stats);
+  };
 
   useEffect(() => {
     return () => {
@@ -150,14 +190,28 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadError(null);
+    if (!file.type.startsWith('image/')) {
+      setUploadError('Unsupported file type. Please choose a local PNG, JPG, or WebP image.');
+      return;
+    }
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (img.naturalWidth === 0 || img.naturalHeight === 0) {
+        setUploadError('The selected image has zero dimensions and could not be decoded.');
+        return;
+      }
       onUploadImage(img);
       onChangeStimulus('uploaded-image');
+    };
+    img.onerror = () => {
       URL.revokeObjectURL(url);
+      setUploadError('Failed to decode the selected image file.');
     };
     img.src = url;
+    e.target.value = '';
   };
 
   const activeAlgName = ALGORITHM_CATALOG.find((a) => a.id === algorithmId)?.shortName ?? algorithmId;
@@ -210,6 +264,12 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
               onChange={(e) => onChangeCustomText(e.target.value)}
               placeholder="Type custom text, dosages, equations, or numbers (processed 100% locally)..."
             />
+          </div>
+        )}
+
+        {uploadError && (
+          <div className="callout-warn" style={{ marginTop: 8 }}>
+            <span>{uploadError}</span>
           </div>
         )}
 
@@ -329,38 +389,66 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
           <div className="callout-info">
             <strong>Direct Real-Eye Viewing Protocol:</strong> Remove your corrective eyewear and
             position your eyes at your configured viewing distance (
-            <span className="mono">{config.viewingDistanceCm} cm</span>). Compare what genuinely
-            reads easiest: unmodified content, optical pre-compensation (same layout size), or a
-            conventional typographic accessibility adaptation.
+            <span className="mono">{config.viewingDistanceCm} cm</span>). Keep{' '}
+            <strong>1:1 Physical Scale</strong> enabled so display pixel density matches the modeled
+            PSF angular pitch ({psf ? `${psf.residual.pixelsPerDegree.toFixed(1)} px/deg` : '—'}).
           </div>
 
           <div className="direct-toolbar">
-            <span>Compare against accessibility baseline:</span>
-            <div className="segmented-xs">
-              <button
-                type="button"
-                className={typoCompare === 'bold-tracked' ? 'active' : ''}
-                onClick={() => setTypoCompare('bold-tracked')}
+            <div className="btn-group">
+              <span>Accessibility baseline:</span>
+              <div className="segmented-xs">
+                <button
+                  type="button"
+                  className={typoCompare === 'bold-tracked' ? 'active' : ''}
+                  onClick={() => setTypoCompare('bold-tracked')}
+                >
+                  Bold + Wider Tracking
+                </button>
+                <button
+                  type="button"
+                  className={typoCompare === 'magnified-135' ? 'active' : ''}
+                  onClick={() => setTypoCompare('magnified-135')}
+                >
+                  1.32× Magnified Text
+                </button>
+              </div>
+            </div>
+
+            <div className="btn-group">
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={physicalScaleLock}
+                  onChange={(e) => setPhysicalScaleLock(e.target.checked)}
+                />
+                <span>Lock 1:1 CSS Pixels ({canvasW}×{canvasH})</span>
+              </label>
+              <span
+                className={
+                  Math.abs(renderedCssScale - 1) < 0.03 ? 'badge badge-ok mono' : 'badge badge-warn mono'
+                }
               >
-                Bold + Wider Tracking
-              </button>
-              <button
-                type="button"
-                className={typoCompare === 'magnified-135' ? 'active' : ''}
-                onClick={() => setTypoCompare('magnified-135')}
-              >
-                1.32× Magnified Text
-              </button>
+                CSS scale: {renderedCssScale.toFixed(2)}×
+                {Math.abs(renderedCssScale - 1) < 0.03 ? ' (calibrated)' : ' (scaled!)'}
+              </span>
             </div>
           </div>
 
-          <div className="trio-grid">
+          <div className={physicalScaleLock ? 'physical-trio-grid' : 'trio-grid'}>
             <figure className="canvas-card">
               <figcaption>
                 <strong>Unmodified Display</strong>
                 <span className="tag tag-muted">Baseline</span>
               </figcaption>
-              <canvas ref={origCopyRef} width={canvasW} height={canvasH} />
+              <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
+                <canvas
+                  ref={origCopyRef}
+                  width={canvasW}
+                  height={canvasH}
+                  style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
+                />
+              </div>
             </figure>
 
             <figure className="canvas-card canvas-card-accent">
@@ -368,7 +456,14 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <strong>ClearSight Displayed ({activeAlgName})</strong>
                 <span className="tag tag-info">Zero Layout Reflow</span>
               </figcaption>
-              <canvas ref={displayedRef} width={canvasW} height={canvasH} />
+              <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
+                <canvas
+                  ref={displayedRef}
+                  width={canvasW}
+                  height={canvasH}
+                  style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
+                />
+              </div>
             </figure>
 
             <figure className="canvas-card">
@@ -379,7 +474,14 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 </strong>
                 <span className="tag tag-ok">Non-Optical Baseline</span>
               </figcaption>
-              <canvas ref={typoBaselineRef} width={canvasW} height={canvasH} />
+              <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
+                <canvas
+                  ref={typoBaselineRef}
+                  width={canvasW}
+                  height={canvasH}
+                  style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
+                />
+              </div>
             </figure>
           </div>
         </div>
@@ -449,12 +551,11 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
       {viewLayout === 'webgl-live' && (
         <div className="webgl-section">
           <div className="callout-info">
-            <strong>Mobile GPU Portability Prototype (WebGL2 Single-Pass Linear-Light Shader):</strong>{' '}
-            Executes a personalized 15×15 CSF-regularized spatial inverse kernel directly on your GPU
-            — mirroring the shader pipeline intended for Android OpenGL ES / Vulkan / AGSL{' '}
-            <code>RenderEffect</code>. Note that compact 15×15 spatial kernels work best when the
-            blur diameter is ≤15 px (mild-to-moderate blur); larger blur diameters require multi-scale
-            or FFT solvers.
+            <strong>WebGL2 Shader Microbenchmark Prototype (Not End-to-End Mobile Timing):</strong>{' '}
+            Executes a single-pass linear-light 15×15 spatial <strong>convolution</strong> shader on
+            your host GPU. Reported timings isolate browser texture-upload + fragment draw only and
+            do <em>not</em> include Android MediaProjection capture, compositor sync, or mobile
+            thermal/memory overhead. Compact 15×15 kernels work best when blur diameter ≤ 15 px.
           </div>
 
           <div className="webgl-controls">
@@ -469,26 +570,45 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 onChange={(e) => setWebglBlend(parseFloat(e.target.value))}
               />
             </label>
-            {webglStats && (
-              <div className="gpu-badges">
-                <span className="badge badge-ok mono">
-                  {webglStats.supported
-                    ? webglStats.gpuFrameTimeMs < 0.1
-                      ? 'GPU: < 0.10 ms/frame (60+ fps capable)'
-                      : `GPU: ${webglStats.gpuFrameTimeMs.toFixed(2)} ms/frame (~${Math.round(webglStats.estimatedFps)} fps)`
-                    : 'WebGL2 Unavailable'}
-                </span>
-                <span className="badge badge-muted">{webglStats.rendererInfo}</span>
-              </div>
-            )}
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={run1080pStressMicrobenchmark}
+            >
+              Run 1920×1080 Draw Microbenchmark
+            </button>
           </div>
+
+          {webglStats && (
+            <div className="gpu-badges">
+              <span className="badge badge-ok mono">
+                {webglStats.supported
+                  ? `448×336 Draw: ${webglStats.gpuFrameTimeMs < 0.1 ? '<0.10' : webglStats.gpuFrameTimeMs.toFixed(2)} ms • Upload+Draw: ${webglStats.uploadAndDrawMs.toFixed(2)} ms`
+                  : 'WebGL2 Unavailable'}
+              </span>
+              {webgl1080Stats && webgl1080Stats.supported && (
+                <span className="badge badge-warn mono">
+                  1920×1080 Draw: {webgl1080Stats.gpuFrameTimeMs.toFixed(2)} ms • Upload+Draw:{' '}
+                  {webgl1080Stats.uploadAndDrawMs.toFixed(2)} ms
+                </span>
+              )}
+              <span className="badge badge-muted">{webglStats.rendererInfo}</span>
+            </div>
+          )}
 
           <figure className="canvas-card webgl-card">
             <figcaption>
-              <strong>Live WebGL2 Linear-Light Output ({canvasW}×{canvasH})</strong>
-              <span className="tag tag-ok">Single-Pass 15×15 RGB FIR Shader</span>
+              <strong>Live WebGL2 Linear-Light Output ({canvasW}×{canvasH}, 1:1 CSS px)</strong>
+              <span className="tag tag-ok">15×15 RGB FIR Convolution Shader</span>
             </figcaption>
-            <canvas ref={webglCanvasRef} width={canvasW} height={canvasH} />
+            <div className="physical-canvas-frame">
+              <canvas
+                ref={webglCanvasRef}
+                width={canvasW}
+                height={canvasH}
+                style={{ width: `${canvasW}px`, height: `${canvasH}px` }}
+              />
+            </div>
           </figure>
         </div>
       )}

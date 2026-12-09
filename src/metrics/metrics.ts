@@ -407,16 +407,19 @@ export function runMismatchSensitivitySweep(
  */
 export interface MnreadTrial {
   nominalLogMar: number; // Print size in logMAR at actual viewing distance
-  durationSec: number; // Reading time in seconds
+  durationSec: number; // Measured reading time in seconds (must be > 0 unless abandoned)
   errorsWords: number; // Number of words missed/misread (0..10)
   abandoned?: boolean; // True if user could not read the sentence
 }
 
 export interface MnreadSummary {
-  readingAcuityLogMar: number; // RA = smallest attempted/read + 0.01 * totalErrors (standard formula)
-  maxReadingSpeedWpm: number; // MRS = mean speed on plateau (largest fluent sentences)
+  readingAcuityLogMar: number; // Step-aware RA = smallest read + (step/10) * totalErrors
+  maxReadingSpeedWpm: number; // MRS = mean speed on fluent plateau
   criticalPrintSizeLogMar: number; // CPS = smallest print size sustaining >= 80% of MRS
-  readingAccessibilityIndex: number; // RAI = mean speed across 0.0..0.9 logMAR normalized by 200 wpm norm
+  readingAccessibilityIndex: number | null; // True Calabrèse (2016) RAI only if 0.0..0.9 logMAR covered; else null
+  partialSpeedIndex: number; // Mean speed across tested range / 200 wpm (clearly distinct from full RAI)
+  coversFullRaiRange: boolean;
+  stepSizeLogMar: number;
   snellenEquivalent: string;
   trialSpeedsWpm: Array<{ logMar: number; wpm: number; errors: number }>;
 }
@@ -432,8 +435,6 @@ export function logMarToSnellen(logMar: number): string {
 /**
  * Exact MNREAD distance correction (logMAR) when viewing distance differs from 40 cm
  * if print sizes were calibrated for 40 cm.
- * (Note: when our display renders angular print sizes directly from calibrated PPD & viewingDistanceCm,
- * nominalLogMar is already true angular logMAR; this helper also supports fixed-print calibration.)
  */
 export function mnreadDistanceCorrectionLogMar(viewingDistanceCm: number): number {
   return Math.log10(40 / Math.max(10, viewingDistanceCm));
@@ -445,7 +446,10 @@ export function computeMnreadMetrics(trials: MnreadTrial[]): MnreadSummary {
       readingAcuityLogMar: 1.0,
       maxReadingSpeedWpm: 0,
       criticalPrintSizeLogMar: 1.0,
-      readingAccessibilityIndex: 0,
+      readingAccessibilityIndex: null,
+      partialSpeedIndex: 0,
+      coversFullRaiRange: false,
+      stepSizeLogMar: 0.1,
       snellenEquivalent: '20/200',
       trialSpeedsWpm: [],
     };
@@ -453,34 +457,42 @@ export function computeMnreadMetrics(trials: MnreadTrial[]): MnreadSummary {
 
   // Sort from largest print (highest logMAR) to smallest print (lowest logMAR)
   const sorted = [...trials].sort((a, b) => b.nominalLogMar - a.nominalLogMar);
+  const stepSizeLogMar =
+    sorted.length >= 2
+      ? Math.max(0.05, Number(Math.abs(sorted[0].nominalLogMar - sorted[1].nominalLogMar).toFixed(3)))
+      : 0.1;
   const completed = sorted.filter((t) => !t.abandoned && t.errorsWords < 10 && t.durationSec > 0.1);
 
   if (completed.length === 0) {
     const largest = sorted[0].nominalLogMar;
     return {
-      readingAcuityLogMar: largest + 0.1,
+      readingAcuityLogMar: Number((largest + stepSizeLogMar).toFixed(3)),
       maxReadingSpeedWpm: 0,
-      criticalPrintSizeLogMar: largest + 0.1,
-      readingAccessibilityIndex: 0,
-      snellenEquivalent: logMarToSnellen(largest + 0.1),
+      criticalPrintSizeLogMar: Number((largest + stepSizeLogMar).toFixed(2)),
+      readingAccessibilityIndex: null,
+      partialSpeedIndex: 0,
+      coversFullRaiRange: false,
+      stepSizeLogMar,
+      snellenEquivalent: logMarToSnellen(largest + stepSizeLogMar),
       trialSpeedsWpm: sorted.map((t) => ({ logMar: t.nominalLogMar, wpm: 0, errors: t.errorsWords })),
     };
   }
 
-  // Reading speed per MNREAD formula: WPM = 60 * (10 - errors) / durationSec
+  // Reading speed per MNREAD formula (60-char = 10 standard words): WPM = 60 * (10 - errors) / durationSec
   const trialSpeedsWpm = sorted.map((t) => {
     const correctWords = t.abandoned ? 0 : Math.max(0, 10 - t.errorsWords);
-    const wpm = t.durationSec > 0.1 ? (60 * correctWords) / t.durationSec : 0;
+    const wpm = !t.abandoned && t.durationSec > 0.1 ? (60 * correctWords) / t.durationSec : 0;
     return { logMar: t.nominalLogMar, wpm, errors: t.errorsWords };
   });
 
-  // Reading Acuity (MNREAD standard):
-  // RA = smallest print size read + 0.01 * total errors across all attempted/completed sentences
+  // Step-aware Reading Acuity:
+  // Each standard word corresponds to (stepSizeLogMar / 10) logMAR (= 0.01 logMAR at standard 0.1 step)
+  const perWordPenalty = stepSizeLogMar / 10;
   const smallestRead = completed[completed.length - 1].nominalLogMar;
   const totalErrors = completed.reduce((acc, t) => acc + Math.max(0, Math.min(10, t.errorsWords)), 0);
-  const readingAcuityLogMar = Number((smallestRead + 0.01 * totalErrors).toFixed(3));
+  const readingAcuityLogMar = Number((smallestRead + perWordPenalty * totalErrors).toFixed(3));
 
-  // Maximum Reading Speed (MRS): mean of top 3 (or available) largest fluent print speeds
+  // Maximum Reading Speed (MRS): mean of top 3 (or available) fluent sentence speeds
   const speedsDesc = completed
     .map((t) => (60 * Math.max(0, 10 - t.errorsWords)) / t.durationSec)
     .sort((a, b) => b - a);
@@ -496,19 +508,28 @@ export function computeMnreadMetrics(trials: MnreadTrial[]): MnreadSummary {
     }
   }
 
-  // Reading Accessibility Index (Calabrèse et al. 2016): mean WPM across 0.0..0.9 logMAR / 200 wpm
-  const everydayTrials = trialSpeedsWpm.filter((t) => t.logMar >= 0.0 && t.logMar <= 0.9);
+  // True Calabrèse (2016) RAI requires all 10 standard print sizes 0.0..0.9 logMAR in 0.1 steps.
+  const maxTested = sorted[0].nominalLogMar;
+  const minTested = sorted[sorted.length - 1].nominalLogMar;
+  const coversFullRaiRange =
+    Math.abs(stepSizeLogMar - 0.1) < 0.01 && maxTested >= 0.89 && minTested <= 0.01 && sorted.length >= 10;
+
+  const everydayTrials = trialSpeedsWpm.filter((t) => t.logMar >= -0.01 && t.logMar <= 0.91);
   const meanEverydayWpm =
     everydayTrials.length > 0
       ? everydayTrials.reduce((a, b) => a + b.wpm, 0) / everydayTrials.length
       : maxReadingSpeedWpm;
-  const readingAccessibilityIndex = Number((meanEverydayWpm / 200).toFixed(3));
+  const partialSpeedIndex = Number((meanEverydayWpm / 200).toFixed(3));
+  const readingAccessibilityIndex = coversFullRaiRange ? partialSpeedIndex : null;
 
   return {
     readingAcuityLogMar,
     maxReadingSpeedWpm: Math.round(maxReadingSpeedWpm),
     criticalPrintSizeLogMar: Number(criticalPrintSizeLogMar.toFixed(2)),
     readingAccessibilityIndex,
+    partialSpeedIndex,
+    coversFullRaiRange,
+    stepSizeLogMar,
     snellenEquivalent: logMarToSnellen(readingAcuityLogMar),
     trialSpeedsWpm,
   };
