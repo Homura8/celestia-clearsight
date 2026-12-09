@@ -908,7 +908,16 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
               className="btn-secondary btn-sm"
               onClick={() => {
                 setParityReport(runBrowserParityVerification());
-                void runWebGpuParityVerification().then(setWebGpuParityReport);
+                void runWebGpuParityVerification()
+                  .then(setWebGpuParityReport)
+                  .catch((err: unknown) => {
+                    setWebGpuParityReport({
+                      supported: false,
+                      adapterLabel: `Error: ${err instanceof Error ? err.message : String(err)}`,
+                      rows: [],
+                      allPassed: false,
+                    });
+                  });
               }}
             >
               Run GPU &amp; Canvas Parity Self-Test

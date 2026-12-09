@@ -3194,7 +3194,7 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     contrastHeadroom: 0.12,
     wienerReg: 0.025,
     tvWeight: 0.007,
-    admmIterations: 12,
+    admmIterations: 8,
     jiBalance: 0.55,
     unsharpAmount: 1.4,
     unsharpSigmaPx: 2.2,

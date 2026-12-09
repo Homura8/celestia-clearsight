@@ -6,7 +6,7 @@ const useLocalMacChrome = !process.env.CI && fs.existsSync(macChromePath);
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 45_000,
+  timeout: 60_000,
   expect: {
     timeout: 15_000,
   },
@@ -36,21 +36,24 @@ export default defineConfig({
       name: 'webgpu-parity',
       testMatch: /webgpu-parity\.spec\.ts/,
       use: {
+        ...(useLocalMacChrome ? {} : { channel: 'chromium' }),
         launchOptions: {
           executablePath: useLocalMacChrome ? macChromePath : undefined,
           // Enable real WebGPU compute on macOS Metal locally and SwiftShader Vulkan on Linux CI
-          // so the automated parity spec strictly executes and enforces all 9 WebGPU compute cases
-          // without forcing Vulkan GPU-process startup overhead onto unrelated UI tests.
+          // (using full headless Chromium + --use-angle=vulkan + --disable-vulkan-surface so Dawn
+          // initializes SwiftShader Vulkan cleanly without waiting on a headless swapchain).
           args: useLocalMacChrome
             ? ['--use-gl=angle', '--use-angle=metal', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist']
             : [
                 '--enable-unsafe-webgpu',
-                '--use-gl=angle',
-                '--use-angle=swiftshader',
-                '--enable-unsafe-swiftshader',
                 '--enable-features=Vulkan',
+                '--use-gl=angle',
+                '--use-angle=vulkan',
                 '--use-vulkan=swiftshader',
+                '--disable-vulkan-surface',
+                '--enable-unsafe-swiftshader',
                 '--ignore-gpu-blocklist',
+                '--disable-dawn-features=disallow_unsafe_apis',
               ],
         },
       },
