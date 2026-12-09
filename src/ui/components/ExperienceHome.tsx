@@ -208,12 +208,12 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
             : `${activeAlgMeta?.shortName ?? 'ClearSight'} (eye view)`;
 
   const comparisonTagText =
-    isComputing && baselineMode === 'clearsight'
-      ? 'Updating…'
-      : baselineMode === 'bold-tracked'
-        ? 'Typographic baseline · 1:1 CSS px'
-        : baselineMode === 'magnified-135'
-          ? 'Magnified baseline · 1:1 CSS px'
+    baselineMode === 'bold-tracked'
+      ? 'Typographic baseline · 1:1 CSS px'
+      : baselineMode === 'magnified-135'
+        ? 'Magnified baseline · 1:1 CSS px'
+        : isComputing
+          ? `${activeProfileBadge} · Updating…`
           : activeProfileBadge;
 
   // Paint live worker outputs onto Direct View & Optical Curtain canvases

@@ -118,10 +118,16 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await expect(page.locator('.home-curtain-wrap .split-right')).toContainText(
       '1.32× Larger (eye view)'
     );
-    await page.waitForTimeout(300);
-    const leftCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 0);
-    const rightCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1);
-    expect(rightCurtain).not.toBe(leftCurtain);
+    await expect
+      .poll(
+        async () => {
+          const leftCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 0);
+          const rightCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1);
+          return leftCurtain !== rightCurtain && !rightCurtain.includes(':0:');
+        },
+        { timeout: 20_000 }
+      )
+      .toBe(true);
 
     // Selecting Unmodified in Optical Lab must be faithfully reflected on Homepage (never labelled ClearSight Pre-Compensated)
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
