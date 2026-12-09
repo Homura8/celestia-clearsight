@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlgorithmId, AlgorithmParams } from '../../algorithms';
+import { ALGORITHM_CATALOG, AlgorithmId, AlgorithmParams, simulateRetinalImage } from '../../algorithms';
 import {
-  CLINICAL_PRESETS,
+  applyClinicalPreset,
+  ClinicalPresetId,
+  linearRgbToRgba,
+  matchClinicalPreset,
   OpticalConfig,
   PhysicalCalibrationStatus,
   PsfResult,
+  rgbaToLinearRgb,
 } from '../../optics';
 import {
   renderStimulusToCanvas,
@@ -12,6 +16,7 @@ import {
   TypographicBaselineMode,
 } from '../../stimuli/generators';
 import type { SingleProcessResponse } from '../../worker/computeWorker';
+import type { ComputeWorkerClient } from '../../worker/client';
 import {
   AlertTriangle,
   ArrowDown,
@@ -44,11 +49,14 @@ interface ExperienceHomeProps {
   isComputing: boolean;
   previewStale: boolean;
   calibrationStatus: PhysicalCalibrationStatus;
+  workerClient: ComputeWorkerClient | null;
+  highContrast: boolean;
+  onToggleHighContrast: () => void;
   onNavigate: (route: PrimaryRoute, labTab?: LabSubTab) => void;
 }
 
-const PLAIN_PROFILES: Array<{
-  presetId: string;
+export const PLAIN_PROFILES: Array<{
+  presetId: ClinicalPresetId;
   title: string;
   feel: string;
   summary: string;
@@ -57,36 +65,39 @@ const PLAIN_PROFILES: Array<{
     presetId: 'mild-myopia',
     title: 'Soft at arm’s length',
     feel: 'Laptop or monitor text looks slightly hazy without glasses',
-    summary: 'Mild nearsightedness (−2.25 D at 70 cm)',
+    summary: 'Example · Mild nearsightedness (−2.25 D at 70 cm)',
   },
   {
-    presetId: 'presbyopia-phone',
+    presetId: 'presbyopia-56',
     title: 'Blurry phone up close',
     feel: 'Small print on a phone feels out of focus until held farther away',
-    summary: 'Presbyopia (age 56 at 40 cm)',
+    summary: 'Example · Presbyopia (age 56 at 40 cm)',
   },
   {
-    presetId: 'regular-astigmatism',
+    presetId: 'astigmatism-wtr',
     title: 'Directional letter smear',
     feel: 'Horizontal or vertical edges double slightly in one direction',
-    summary: 'Regular astigmatism (−1.75 D × 180° at 55 cm)',
+    summary: 'Example · Regular astigmatism (−1.75 D × 180° at 55 cm)',
   },
   {
-    presetId: 'hyperopia-near',
+    presetId: 'hyperopia-fatigue',
     title: 'Strained near reading',
     feel: 'Close reading requires effort and loses crispness quickly',
-    summary: 'Farsightedness (+2.00 D at 50 cm)',
+    summary: 'Example · Farsightedness (+2.00 D at 50 cm)',
   },
   {
     presetId: 'combined-complex',
     title: 'Combined focus & axis blur',
     feel: 'Both soft focus and tilted directional blur together',
-    summary: 'Astigmatism + presbyopia (45 cm)',
+    summary: 'Example · Astigmatism + presbyopia (50 cm)',
   },
 ];
 
 const CANVAS_W = 448;
 const CANVAS_H = 336;
+
+type SetupMode = 'feel' | 'prescription' | 'baselines';
+type DirectFocusView = 'both' | 'compensated' | 'unmodified';
 
 function paintRgba(
   canvas: HTMLCanvasElement | null,
@@ -119,45 +130,153 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   isComputing,
   previewStale,
   calibrationStatus,
+  workerClient,
+  highContrast,
+  onToggleHighContrast,
   onNavigate,
 }) => {
-  const [setupMode, setSetupMode] = useState<'feel' | 'prescription' | 'baselines'>('feel');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('mild-myopia');
+  const [setupMode, setSetupMode] = useState<SetupMode>('feel');
   const [stageMode, setStageMode] = useState<'direct' | 'curtain'>('direct');
   const [curtainPos, setCurtainPos] = useState<number>(50);
   const [baselineMode, setBaselineMode] = useState<'clearsight' | TypographicBaselineMode>('clearsight');
+  // On compact mobile screens, show the active filtered sample by default with 1-tap toggle to Original/Both
+  // so the 1:1 preview and adjustment controls fit together without repetitive scrolling.
+  const [directFocusView, setDirectFocusView] = useState<DirectFocusView>(() =>
+    typeof window !== 'undefined' && window.innerWidth <= 900 ? 'compensated' : 'both'
+  );
+  const [isSimulatingBaselineCurtain, setIsSimulatingBaselineCurtain] = useState(false);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const compCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baselineCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const curtainLeftRef = useRef<HTMLCanvasElement | null>(null);
   const curtainRightRef = useRef<HTMLCanvasElement | null>(null);
+  const baselineCurtainSeqRef = useRef(0);
 
-  // Paint live worker outputs onto Experience canvases
+  // Derive active preset & algorithm metadata strictly from shared props (never stale local state)
+  const matchedPreset = matchClinicalPreset(config);
+  const matchedPlainProfile = matchedPreset
+    ? PLAIN_PROFILES.find((p) => p.presetId === matchedPreset.id) ?? null
+    : null;
+  const activeAlgMeta = ALGORITHM_CATALOG.find((a) => a.id === algorithmId);
+  const isPersonalizedAlg = activeAlgMeta?.personalized === true;
+  const isEyeTunedProfile =
+    !matchedPreset &&
+    Math.abs(config.eye.vertexDistanceMm) < 1e-6 &&
+    config.accommodationMode === 'relaxed';
+
+  const res = psf?.residual;
+  const rxSummary =
+    `${config.eye.sphereD >= 0 ? '+' : ''}${config.eye.sphereD.toFixed(2)} D` +
+    (Math.abs(config.eye.cylinderD) > 1e-6
+      ? ` / ${config.eye.cylinderD.toFixed(2)} × ${Math.round(config.eye.axisDeg)}°`
+      : '');
+
+  const activeProfileBadge = matchedPlainProfile
+    ? `Example preset · ${matchedPlainProfile.title}`
+    : matchedPreset
+      ? `Lab preset · ${matchedPreset.name}`
+      : isEyeTunedProfile && res
+        ? `Tuned by eye · M_res ${res.residualVectors.mD >= 0 ? '+' : ''}${res.residualVectors.mD.toFixed(2)} D @ ${config.viewingDistanceCm} cm`
+        : `Personalised · ${rxSummary} @ ${config.viewingDistanceCm} cm`;
+
+  const strengthApplies = baselineMode === 'clearsight' && algorithmId !== 'unmodified';
+
+  // Single canonical heading + curtain label derived from actual active mode & algorithm
+  const comparisonHeading =
+    baselineMode === 'bold-tracked'
+      ? 'Bold + Wider Letter Spacing'
+      : baselineMode === 'magnified-135'
+        ? '1.32× Larger Text'
+        : algorithmId === 'unmodified'
+          ? 'Unmodified (No Filter Active)'
+          : algoParams.strength === 0
+            ? `${activeAlgMeta?.shortName ?? 'Optical Filter'} (0% — Identity Off)`
+            : algorithmId === 'unsharp-mask'
+              ? 'Generic Unsharp Mask'
+              : activeAlgMeta?.name ?? 'ClearSight Pre-Compensated';
+
+  const comparisonCurtainLabel =
+    baselineMode === 'bold-tracked'
+      ? 'Bold + Wider (eye view)'
+      : baselineMode === 'magnified-135'
+        ? '1.32× Larger (eye view)'
+        : algorithmId === 'unmodified'
+          ? 'Unmodified (no filter)'
+          : algoParams.strength === 0
+            ? 'Identity (0% strength)'
+            : `${activeAlgMeta?.shortName ?? 'ClearSight'} (eye view)`;
+
+  const comparisonTagText =
+    isComputing && baselineMode === 'clearsight'
+      ? 'Updating…'
+      : baselineMode === 'bold-tracked'
+        ? 'Typographic baseline · 1:1 CSS px'
+        : baselineMode === 'magnified-135'
+          ? 'Magnified baseline · 1:1 CSS px'
+          : activeProfileBadge;
+
+  // Paint live worker outputs onto Direct View & Optical Curtain canvases
   useEffect(() => {
     if (!result) return;
     const srcCanvas = sourceCanvasRef.current;
     if (stageMode === 'direct') {
-      if (srcCanvas && origCanvasRef.current) {
+      if (
+        (directFocusView === 'both' || directFocusView === 'unmodified') &&
+        srcCanvas &&
+        origCanvasRef.current
+      ) {
         origCanvasRef.current.width = CANVAS_W;
         origCanvasRef.current.height = CANVAS_H;
         origCanvasRef.current.getContext('2d')?.drawImage(srcCanvas, 0, 0);
       }
-      if (baselineMode === 'clearsight') {
+      if (
+        (directFocusView === 'both' || directFocusView === 'compensated') &&
+        baselineMode === 'clearsight'
+      ) {
         paintRgba(compCanvasRef.current, result.displayedRgba);
       }
     } else {
       paintRgba(curtainLeftRef.current, result.unmodifiedRetinalRgba);
-      paintRgba(curtainRightRef.current, result.compensatedRetinalRgba);
+      if (baselineMode === 'clearsight') {
+        paintRgba(curtainRightRef.current, result.compensatedRetinalRgba);
+      }
     }
-  }, [result, stageMode, baselineMode, sourceCanvasRef]);
+  }, [result, stageMode, baselineMode, directFocusView, sourceCanvasRef]);
 
-  // Render honest non-optical typographic baseline when selected in Direct View
+  // Render non-optical typographic baseline in Direct View AND simulate it through the identical
+  // ocular PSF when the user views Simulated Eye Curtain with Bold or 1.32× Larger Text active.
   useEffect(() => {
-    if (stageMode !== 'direct' || baselineMode === 'clearsight' || !baselineCanvasRef.current || !psf) {
+    if (baselineMode === 'clearsight' || !psf) {
+      setIsSimulatingBaselineCurtain(false);
       return;
     }
-    renderStimulusToCanvas(baselineCanvasRef.current, {
+
+    if (stageMode === 'direct') {
+      if (
+        (directFocusView === 'both' || directFocusView === 'compensated') &&
+        baselineCanvasRef.current
+      ) {
+        renderStimulusToCanvas(baselineCanvasRef.current, {
+          stimulusId,
+          width: CANVAS_W,
+          height: CANVAS_H,
+          polarity: config.polarity,
+          pixelsPerDegree: psf.residual.pixelsPerDegree,
+          typographyMode: baselineMode,
+          customText,
+        });
+      }
+      setIsSimulatingBaselineCurtain(false);
+      return;
+    }
+
+    // stageMode === 'curtain' with typographic baseline: pass exact baseline pixels through identical PSF!
+    const seq = ++baselineCurtainSeqRef.current;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = CANVAS_W;
+    offscreen.height = CANVAS_H;
+    renderStimulusToCanvas(offscreen, {
       stimulusId,
       width: CANVAS_W,
       height: CANVAS_H,
@@ -166,20 +285,51 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
       typographyMode: baselineMode,
       customText,
     });
-  }, [stageMode, baselineMode, stimulusId, config.polarity, psf, customText]);
+    const ctx = offscreen.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    const rawRgba = ctx.getImageData(0, 0, CANVAS_W, CANVAS_H).data;
 
-  const applyPlainPreset = (presetId: string) => {
-    const preset = CLINICAL_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setSelectedPresetId(presetId);
-    onChangeConfig({
-      ...config,
-      ...preset.configPatch,
-      eye: preset.configPatch.eye ? { ...preset.configPatch.eye } : config.eye,
-      otherEye: preset.configPatch.otherEye ? { ...preset.configPatch.otherEye } : undefined,
-      hoa: preset.configPatch.hoa ? { ...preset.configPatch.hoa } : config.hoa,
-    });
-    if (algorithmId === 'unmodified') {
+    if (workerClient) {
+      setIsSimulatingBaselineCurtain(true);
+      workerClient
+        .simulateRetinal({
+          rgba: rawRgba,
+          width: CANVAS_W,
+          height: CANVAS_H,
+          psf,
+        })
+        .then((resp) => {
+          if (seq !== baselineCurtainSeqRef.current) return;
+          paintRgba(curtainRightRef.current, resp.rgba);
+          setIsSimulatingBaselineCurtain(false);
+        })
+        .catch(() => {
+          if (seq !== baselineCurtainSeqRef.current) return;
+          const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, CANVAS_W, CANVAS_H), psf);
+          paintRgba(curtainRightRef.current, linearRgbToRgba(retinal));
+          setIsSimulatingBaselineCurtain(false);
+        });
+      return;
+    }
+
+    const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, CANVAS_W, CANVAS_H), psf);
+    paintRgba(curtainRightRef.current, linearRgbToRgba(retinal));
+  }, [
+    stageMode,
+    baselineMode,
+    directFocusView,
+    stimulusId,
+    config.polarity,
+    psf,
+    customText,
+    workerClient,
+  ]);
+
+  const applyPlainPreset = (presetId: ClinicalPresetId) => {
+    const nextConfig = applyClinicalPreset(config, presetId);
+    onChangeConfig(nextConfig);
+    setBaselineMode('clearsight');
+    if (!isPersonalizedAlg) {
       onChangeAlgorithm('csf-perceptual-admm');
     }
   };
@@ -189,20 +339,29 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const res = psf?.residual;
-  const activeProfileLabel =
-    setupMode === 'feel'
-      ? (PLAIN_PROFILES.find((p) => p.presetId === selectedPresetId)?.title ?? 'Custom profile')
-      : `${config.eye.sphereD >= 0 ? '+' : ''}${config.eye.sphereD.toFixed(2)} D` +
-        (config.eye.cylinderD !== 0
-          ? ` / ${config.eye.cylinderD.toFixed(2)} × ${Math.round(config.eye.axisDeg)}°`
-          : '');
+  const handleSetupTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const order: SetupMode[] = ['feel', 'prescription', 'baselines'];
+    const idx = order.indexOf(setupMode);
+    let nextIdx = idx;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = order.length - 1;
+    else return;
+    e.preventDefault();
+    setSetupMode(order[nextIdx]);
+    const target = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx];
+    target?.focus();
+  };
+
+  const showOrigFigure = directFocusView === 'both' || directFocusView === 'unmodified';
+  const showCompFigure = directFocusView === 'both' || directFocusView === 'compensated';
 
   return (
     <div className="home-flow">
       {/* BEAT 1 — LUMINOUS OPTICAL HERO */}
       <section className="hero-section" aria-labelledby="hero-heading">
-        {/* Bespoke ClearSight Optical Wavefront Aperture Motif (subtle, calm, paused on reduced-motion) */}
+        {/* Bespoke ClearSight Optical Wavefront Aperture Motif */}
         <svg
           className="optical-aperture-motif"
           viewBox="0 0 600 600"
@@ -247,24 +406,17 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
             strokeOpacity="0.34"
             strokeWidth="1.25"
           />
-          <line
-            x1="44"
-            y1="300"
-            x2="556"
-            y2="300"
-            stroke="var(--line)"
-            strokeWidth="1"
-          />
-          <line
-            x1="300"
-            y1="52"
-            x2="300"
-            y2="548"
-            stroke="var(--line)"
-            strokeWidth="1"
-          />
+          <line x1="44" y1="300" x2="556" y2="300" stroke="var(--line)" strokeWidth="1" />
+          <line x1="300" y1="52" x2="300" y2="548" stroke="var(--line)" strokeWidth="1" />
           <circle cx="300" cy="300" r="5" fill="var(--accent)" fillOpacity="0.65" />
-          <circle cx="464" cy="300" r="3.5" fill="var(--surface-solid)" stroke="var(--accent)" strokeWidth="1.5" />
+          <circle
+            cx="464"
+            cy="300"
+            r="3.5"
+            fill="var(--surface-solid)"
+            stroke="var(--accent)"
+            strokeWidth="1.5"
+          />
         </svg>
 
         <div className="hero-inner">
@@ -297,6 +449,15 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                 <span>Open Optical Lab</span>
                 <ArrowRight size={16} aria-hidden="true" />
               </button>
+              <button
+                type="button"
+                className={`hero-a11y-pill ${highContrast ? 'is-active' : ''}`}
+                aria-pressed={highContrast}
+                onClick={onToggleHighContrast}
+              >
+                <span aria-hidden="true">◐</span>
+                <span>{highContrast ? 'High contrast on' : 'High contrast'}</span>
+              </button>
             </div>
 
             <p className="hero-honest-note">
@@ -317,19 +478,27 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
             </h2>
           </div>
           <p className="section-aside">
-            Start from how text feels—even if you don’t know your prescription—or enter your glasses
-            numbers directly.
+            Start from an illustrative example—even if you don’t know your prescription—or enter
+            your glasses numbers directly.
           </p>
         </div>
 
         <div className="studio-shell silk-glass">
-          {/* Left: Approachable Personalisation Controls */}
+          {/* Controls Column (ordered below live preview on mobile for low-scroll iteration) */}
           <div className="studio-controls">
-            <div className="studio-tabs" role="tablist" aria-label="How would you like to start?">
+            <div
+              className="studio-tabs"
+              role="tablist"
+              aria-label="How would you like to start?"
+              onKeyDown={handleSetupTabKeyDown}
+            >
               <button
                 type="button"
                 role="tab"
+                id="studio-tab-feel"
+                aria-controls="studio-panel-feel"
                 aria-selected={setupMode === 'feel'}
+                tabIndex={setupMode === 'feel' ? 0 : -1}
                 className={`studio-tab ${setupMode === 'feel' ? 'active' : ''}`}
                 onClick={() => setSetupMode('feel')}
               >
@@ -338,7 +507,10 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
               <button
                 type="button"
                 role="tab"
+                id="studio-tab-prescription"
+                aria-controls="studio-panel-prescription"
                 aria-selected={setupMode === 'prescription'}
+                tabIndex={setupMode === 'prescription' ? 0 : -1}
                 className={`studio-tab ${setupMode === 'prescription' ? 'active' : ''}`}
                 onClick={() => setSetupMode('prescription')}
               >
@@ -347,7 +519,10 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
               <button
                 type="button"
                 role="tab"
+                id="studio-tab-baselines"
+                aria-controls="studio-panel-baselines"
                 aria-selected={setupMode === 'baselines'}
+                tabIndex={setupMode === 'baselines' ? 0 : -1}
                 className={`studio-tab ${setupMode === 'baselines' ? 'active' : ''}`}
                 onClick={() => setSetupMode('baselines')}
               >
@@ -356,39 +531,72 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
             </div>
 
             {setupMode === 'feel' && (
-              <div className="feel-list" role="radiogroup" aria-label="Common viewing situations">
-                {PLAIN_PROFILES.map((item) => {
-                  const selected = selectedPresetId === item.presetId;
-                  return (
-                    <button
-                      key={item.presetId}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`feel-card ${selected ? 'active' : ''}`}
-                      onClick={() => applyPlainPreset(item.presetId)}
-                    >
-                      <div className="feel-card-head">
-                        <strong>{item.title}</strong>
-                        <span className="feel-meta">{item.summary}</span>
-                      </div>
-                      <p>{item.feel}</p>
-                    </button>
-                  );
-                })}
+              <div
+                id="studio-panel-feel"
+                role="tabpanel"
+                aria-labelledby="studio-tab-feel"
+                className="feel-panel"
+              >
+                <p className="panel-hint">
+                  <strong>Illustrative starting examples</strong> (not an eye measurement). Tap the
+                  closest match, then refine strength, distance, or{' '}
+                  <button
+                    type="button"
+                    className="inline-link-btn"
+                    onClick={() => onNavigate('tune')}
+                  >
+                    Tune by eye
+                  </button>
+                  .
+                </p>
+
+                {!matchedPlainProfile && (
+                  <div className="active-custom-pill" role="status">
+                    <span>
+                      Active: <strong>{activeProfileBadge}</strong>
+                    </span>
+                  </div>
+                )}
+
+                <div className="feel-list" role="radiogroup" aria-label="Illustrative starting blur examples">
+                  {PLAIN_PROFILES.map((item) => {
+                    const isSelected = matchedPlainProfile?.presetId === item.presetId;
+                    return (
+                      <button
+                        key={item.presetId}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        data-preset-id={item.presetId}
+                        className={`feel-card ${isSelected ? 'active' : ''}`}
+                        onClick={() => applyPlainPreset(item.presetId)}
+                      >
+                        <div className="feel-card-head">
+                          <strong>{item.title}</strong>
+                          <span className="feel-meta">{item.summary}</span>
+                        </div>
+                        <p>{item.feel}</p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
             {setupMode === 'prescription' && (
-              <div className="rx-simple-panel">
+              <div
+                id="studio-panel-prescription"
+                role="tabpanel"
+                aria-labelledby="studio-tab-prescription"
+                className="rx-simple-panel"
+              >
                 <p className="panel-hint">
-                  Enter values from your glasses prescription (dominant eye). Numbers never leave
-                  your browser.
+                  Enter your main eye’s spectacle numbers (minus-cylinder format). All values stay
+                  only on this device.
                 </p>
-
                 <label className="studio-slider">
                   <div className="studio-slider-row">
-                    <span>Sphere (S) — near/farsightedness</span>
+                    <span>Sphere (S) — nearsighted (−) / farsighted (+)</span>
                     <strong className="tabular">
                       {config.eye.sphereD >= 0 ? '+' : ''}
                       {config.eye.sphereD.toFixed(2)} D
@@ -397,7 +605,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   <input
                     type="range"
                     min={-6}
-                    max={4}
+                    max={5}
                     step={0.25}
                     value={config.eye.sphereD}
                     onChange={(e) =>
@@ -429,7 +637,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   />
                 </label>
 
-                {config.eye.cylinderD !== 0 && (
+                {Math.abs(config.eye.cylinderD) > 1e-6 && (
                   <label className="studio-slider">
                     <div className="studio-slider-row">
                       <span>Astigmatism Axis</span>
@@ -462,24 +670,42 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
             )}
 
             {setupMode === 'baselines' && (
-              <div className="baselines-panel">
+              <div
+                id="studio-panel-baselines"
+                role="tabpanel"
+                aria-labelledby="studio-tab-baselines"
+                className="baselines-panel"
+              >
                 <p className="panel-hint">
                   Optical pre-compensation isn’t always better than simpler adaptations. Compare it
                   fairly against conventional readability methods right here:
                 </p>
+
+                {baselineMode === 'clearsight' && !isPersonalizedAlg && algorithmId !== 'unsharp-mask' && (
+                  <div className="active-custom-pill" role="status">
+                    <span>
+                      Optical Lab method active: <strong>{activeAlgMeta?.name ?? algorithmId}</strong>
+                    </span>
+                  </div>
+                )}
+
                 <div className="baseline-choices" role="radiogroup" aria-label="Comparison method">
                   <button
                     type="button"
                     role="radio"
-                    aria-checked={baselineMode === 'clearsight' && algorithmId !== 'unsharp-mask'}
-                    className={`feel-card ${baselineMode === 'clearsight' && algorithmId !== 'unsharp-mask' ? 'active' : ''}`}
+                    aria-checked={baselineMode === 'clearsight' && isPersonalizedAlg}
+                    className={`feel-card ${baselineMode === 'clearsight' && isPersonalizedAlg ? 'active' : ''}`}
                     onClick={() => {
                       setBaselineMode('clearsight');
-                      onChangeAlgorithm('csf-perceptual-admm');
-                      setStageMode('direct');
+                      if (!isPersonalizedAlg) {
+                        onChangeAlgorithm('csf-perceptual-admm');
+                      }
                     }}
                   >
-                    <strong>ClearSight Optical Pre-Compensation</strong>
+                    <strong>
+                      ClearSight Optical Pre-Compensation
+                      {isPersonalizedAlg && activeAlgMeta ? ` (${activeAlgMeta.shortName})` : ''}
+                    </strong>
                     <p>Personalised wavefront inversion (zero text reflow or layout enlargement).</p>
                   </button>
                   <button
@@ -489,7 +715,6 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     className={`feel-card ${baselineMode === 'bold-tracked' ? 'active' : ''}`}
                     onClick={() => {
                       setBaselineMode('bold-tracked');
-                      setStageMode('direct');
                     }}
                   >
                     <strong>Bold + Wider Letter Spacing</strong>
@@ -502,7 +727,6 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     className={`feel-card ${baselineMode === 'magnified-135' ? 'active' : ''}`}
                     onClick={() => {
                       setBaselineMode('magnified-135');
-                      setStageMode('direct');
                     }}
                   >
                     <strong>1.32× Larger Text</strong>
@@ -516,7 +740,6 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     onClick={() => {
                       setBaselineMode('clearsight');
                       onChangeAlgorithm('unsharp-mask');
-                      setStageMode('direct');
                     }}
                   >
                     <strong>Generic Unsharp Mask</strong>
@@ -528,12 +751,17 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
 
             {/* Shared Everyday Controls */}
             <div className="studio-common-controls">
-              <label className="studio-slider">
+              <label className={`studio-slider ${!strengthApplies ? 'is-disabled' : ''}`}>
                 <div className="studio-slider-row">
                   <span>Filter strength</span>
                   <strong className="tabular">
-                    {Math.round(algoParams.strength * 100)}%
-                    {algoParams.strength === 0 ? ' (off)' : ''}
+                    {!strengthApplies
+                      ? baselineMode === 'bold-tracked'
+                        ? 'N/A (Bold text)'
+                        : baselineMode === 'magnified-135'
+                          ? 'N/A (Larger text)'
+                          : 'Off (Unmodified)'
+                      : `${Math.round(algoParams.strength * 100)}%${algoParams.strength === 0 ? ' (off)' : ''}`}
                   </strong>
                 </div>
                 <input
@@ -541,6 +769,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   min={0}
                   max={1}
                   step={0.05}
+                  disabled={!strengthApplies}
                   value={algoParams.strength}
                   onChange={(e) =>
                     onChangeAlgoParams({ ...algoParams, strength: parseFloat(e.target.value) })
@@ -595,14 +824,14 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   onClick={() => onNavigate('tune')}
                 >
                   <Ruler size={15} aria-hidden="true" />
-                  <span>Tune by eye &amp; calibrate screen scale</span>
+                  <span>Tune by eye &amp; match screen size</span>
                   <ArrowRight size={14} aria-hidden="true" />
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Right: Live 1:1 Interactive Preview Stage */}
+          {/* Live 1:1 Interactive Preview Stage (appears first on mobile so preview & controls sit together) */}
           <div className="studio-stage">
             <div className="stage-topbar">
               <div className="segmented-pill" role="group" aria-label="Preview view mode">
@@ -611,14 +840,14 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   className={stageMode === 'direct' ? 'active' : ''}
                   onClick={() => setStageMode('direct')}
                 >
-                  <Eye size={14} aria-hidden="true" /> See with your own eyes (1:1)
+                  <Eye size={15} aria-hidden="true" /> See with your own eyes (1:1)
                 </button>
                 <button
                   type="button"
                   className={stageMode === 'curtain' ? 'active' : ''}
                   onClick={() => setStageMode('curtain')}
                 >
-                  <SplitSquareHorizontal size={14} aria-hidden="true" /> Simulated eye curtain
+                  <SplitSquareHorizontal size={15} aria-hidden="true" /> Simulated eye curtain
                 </button>
               </div>
 
@@ -642,6 +871,35 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
               </div>
             </div>
 
+            {stageMode === 'direct' && (
+              <div className="mobile-compare-bar" role="group" aria-label="Compare filtered or original view">
+                <span className="mobile-compare-label">Quick compare:</span>
+                <div className="segmented-pill">
+                  <button
+                    type="button"
+                    className={directFocusView === 'compensated' ? 'active' : ''}
+                    onClick={() => setDirectFocusView('compensated')}
+                  >
+                    Filtered
+                  </button>
+                  <button
+                    type="button"
+                    className={directFocusView === 'unmodified' ? 'active' : ''}
+                    onClick={() => setDirectFocusView('unmodified')}
+                  >
+                    Original
+                  </button>
+                  <button
+                    type="button"
+                    className={directFocusView === 'both' ? 'active' : ''}
+                    onClick={() => setDirectFocusView('both')}
+                  >
+                    Both
+                  </button>
+                </div>
+              </div>
+            )}
+
             {stimulusId === 'custom-text' && (
               <div className="studio-custom-text">
                 <label className="visually-hidden" htmlFor="homeCustomText">
@@ -664,81 +922,80 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                 role="alert"
               >
                 <AlertTriangle size={16} aria-hidden="true" />
-                <span>
+                <div>
                   <strong>
-                    Optical model {psf.modelReliability} ({(psf.capturedEnergyFraction * 100).toFixed(0)}% PSF captured):
+                    Optical model {psf.modelReliability} (
+                    {(psf.capturedEnergyFraction * 100).toFixed(0)}% PSF captured):
                   </strong>{' '}
                   At this blur level, flat 2D screens hit fundamental optical limits—try larger text
                   or moving closer.
-                </span>
+                </div>
               </div>
             )}
 
-            <div className={`stage-canvas-area ${previewStale ? 'preview-stale' : ''}`}>
+            <div
+              className={`stage-canvas-area ${
+                previewStale || isSimulatingBaselineCurtain ? 'preview-stale' : ''
+              }`}
+            >
               {stageMode === 'direct' ? (
                 <div className="home-direct-pair">
-                  <figure className="stage-figure">
-                    <figcaption>
-                      <strong>Unmodified</strong>
-                      <span className="quiet-tag">1:1 CSS pixels</span>
-                    </figcaption>
-                    <div className="physical-canvas-frame">
-                      <div className="canvas-bezel">
-                        <canvas
-                          ref={origCanvasRef}
-                          width={CANVAS_W}
-                          height={CANVAS_H}
-                          className="physical-canvas-exact"
-                          style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
-                        />
+                  {showOrigFigure && (
+                    <figure className="stage-figure">
+                      <figcaption>
+                        <strong>Unmodified</strong>
+                        <span className="quiet-tag">1:1 CSS pixels</span>
+                      </figcaption>
+                      <div className="physical-canvas-frame">
+                        <div className="canvas-bezel">
+                          <canvas
+                            ref={origCanvasRef}
+                            width={CANVAS_W}
+                            height={CANVAS_H}
+                            className="physical-canvas-exact"
+                            style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  </figure>
+                    </figure>
+                  )}
 
-                  <figure className="stage-figure stage-figure-accent">
-                    <figcaption>
-                      <strong>
-                        {baselineMode === 'clearsight'
-                          ? algorithmId === 'unsharp-mask'
-                            ? 'Generic Unsharp Mask'
-                            : 'ClearSight Pre-Compensated'
-                          : baselineMode === 'bold-tracked'
-                            ? 'Bold + Wider Spacing'
-                            : '1.32× Larger Text'}
-                      </strong>
-                      <span className="quiet-tag quiet-tag-accent">
-                        {isComputing ? 'Updating…' : activeProfileLabel}
-                      </span>
-                    </figcaption>
-                    <div className="physical-canvas-frame">
-                      <div className="canvas-bezel canvas-bezel-accent">
-                        {baselineMode === 'clearsight' ? (
-                          <canvas
-                            ref={compCanvasRef}
-                            width={CANVAS_W}
-                            height={CANVAS_H}
-                            className="physical-canvas-exact"
-                            style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
-                          />
-                        ) : (
-                          <canvas
-                            ref={baselineCanvasRef}
-                            width={CANVAS_W}
-                            height={CANVAS_H}
-                            className="physical-canvas-exact"
-                            style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
-                          />
-                        )}
+                  {showCompFigure && (
+                    <figure className="stage-figure stage-figure-accent">
+                      <figcaption>
+                        <strong>{comparisonHeading}</strong>
+                        <span className="quiet-tag quiet-tag-accent">{comparisonTagText}</span>
+                      </figcaption>
+                      <div className="physical-canvas-frame">
+                        <div className="canvas-bezel canvas-bezel-accent">
+                          {baselineMode === 'clearsight' ? (
+                            <canvas
+                              ref={compCanvasRef}
+                              width={CANVAS_W}
+                              height={CANVAS_H}
+                              className="physical-canvas-exact"
+                              style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
+                            />
+                          ) : (
+                            <canvas
+                              ref={baselineCanvasRef}
+                              width={CANVAS_W}
+                              height={CANVAS_H}
+                              className="physical-canvas-exact"
+                              style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
+                            />
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </figure>
+                    </figure>
+                  )}
                 </div>
               ) : (
                 <div className="home-curtain-wrap">
                   <p className="curtain-caveat">
-                    <strong>Simulated retinal projection</strong> (both sides pass through the
-                    identical modeled ocular PSF—useful for intuition, not proof of real human
-                    reading).
+                    <strong>Simulated retinal projection</strong> ({activeProfileBadge}) — both
+                    sides pass through the identical modeled ocular PSF (useful for intuition, not
+                    proof of real human reading).
                   </p>
                   <div className="split-stage" style={{ aspectRatio: `${CANVAS_W} / ${CANVAS_H}` }}>
                     <canvas
@@ -756,10 +1013,10 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     />
                     <div className="split-divider" style={{ left: `${curtainPos}%` }}>
                       <span className="split-label split-left">Unmodified eye view</span>
-                      <span className="split-label split-right">ClearSight eye view</span>
+                      <span className="split-label split-right">{comparisonCurtainLabel}</span>
                     </div>
                   </div>
-                  <label className="studio-slider" style={{ maxWidth: 420, margin: '10px auto 0' }}>
+                  <label className="studio-slider" style={{ maxWidth: 420, margin: '12px auto 0' }}>
                     <div className="studio-slider-row">
                       <span>Slide to compare</span>
                       <strong className="tabular">{curtainPos}%</strong>
@@ -781,7 +1038,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
               <span className="stage-foot-item">
                 {calibrationStatus.isValidPhysicalScale ? (
                   <>
-                    <CheckCircle2 size={14} aria-hidden="true" />
+                    <CheckCircle2 size={15} aria-hidden="true" />
                     <span>
                       {calibrationStatus.shortLabel}
                       {res ? ` · ${res.pixelsPerDegree.toFixed(0)} px/deg` : ''}
@@ -789,14 +1046,14 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   </>
                 ) : (
                   <>
-                    <AlertTriangle size={14} aria-hidden="true" />
+                    <AlertTriangle size={15} aria-hidden="true" />
                     <span>{calibrationStatus.shortLabel}</span>
                     <button
                       type="button"
                       className="inline-link-btn"
                       onClick={() => onNavigate('tune')}
                     >
-                      Calibrate →
+                      Match screen size →
                     </button>
                   </>
                 )}

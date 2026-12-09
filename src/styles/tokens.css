@@ -36,10 +36,10 @@
 @property --bg-1 { syntax: '<color>'; inherits: true; initial-value: #f9eee8; }
 @property --bg-2 { syntax: '<color>'; inherits: true; initial-value: #f3eff7; }
 @property --bg-3 { syntax: '<color>'; inherits: true; initial-value: #e9eef8; }
-@property --text-main { syntax: '<color>'; inherits: true; initial-value: #332b42; }
-@property --text-muted { syntax: '<color>'; inherits: true; initial-value: #564c66; }
-@property --accent { syntax: '<color>'; inherits: true; initial-value: #6b5682; }
-@property --accent-strong { syntax: '<color>'; inherits: true; initial-value: #473659; }
+@property --text-main { syntax: '<color>'; inherits: true; initial-value: #2a2138; }
+@property --text-muted { syntax: '<color>'; inherits: true; initial-value: #4b405d; }
+@property --accent { syntax: '<color>'; inherits: true; initial-value: #5b437a; }
+@property --accent-strong { syntax: '<color>'; inherits: true; initial-value: #3e2c57; }
 @property --orb-pink { syntax: '<color>'; inherits: true; initial-value: #e9bccd; }
 @property --orb-lav { syntax: '<color>'; inherits: true; initial-value: #c0b2e4; }
 @property --orb-gold { syntax: '<color>'; inherits: true; initial-value: #e7cde1; }
@@ -54,14 +54,14 @@
 :root {
   color-scheme: light;
 
-  /* Core Celestia v4.0 Light Baseline (ink nudged for >=7:1 pre-compensation legibility) */
+  /* Core Celestia v4.0 Light Baseline (ink strengthened for >=7:1 AAA pre-compensation legibility) */
   --bg-1: #f9eee8;
   --bg-2: #f3eff7;
   --bg-3: #e9eef8;
-  --text-main: #332b42;
-  --text-muted: #564c66;
-  --accent: #6b5682;
-  --accent-strong: #473659;
+  --text-main: #2a2138;
+  --text-muted: #4b405d;
+  --accent: #5b437a;
+  --accent-strong: #3e2c57;
 
   --orb-pink: #e9bccd;
   --orb-lav: #c0b2e4;

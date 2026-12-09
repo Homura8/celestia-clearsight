@@ -6,6 +6,7 @@ import type {
   CalibrationSweepResponse,
   FilterStimulusResponse,
   SensitivityResponse,
+  SimulateRetinalResponse,
   SingleProcessResponse,
   WorkerRequest,
   WorkerResponse,
@@ -302,6 +303,26 @@ export class ComputeWorkerClient {
     );
   }
 
+  /**
+   * Immediately abort any in-flight readability trial computation on the dedicated
+   * trial worker so cancelled or superseded trials never leave obsolete work queued.
+   */
+  public cancelTrialJobs(): void {
+    if (this.trialPending.size > 0) {
+      const err = new SupersededRequestError();
+      for (const entry of this.trialPending.values()) entry.reject(err);
+      this.trialPending.clear();
+    }
+    if (this.trialWorker) {
+      try {
+        this.trialWorker.terminate();
+      } catch {
+        // ignore
+      }
+      this.trialWorker = null;
+    }
+  }
+
   public filterStimulus(args: {
     rgba: Uint8ClampedArray;
     width: number;
@@ -314,6 +335,9 @@ export class ComputeWorkerClient {
     if (this.disposed) {
       return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
     }
+    if (this.trialPending.size > 0) {
+      this.cancelTrialJobs();
+    }
     const worker = this.ensureTrialWorker();
     const requestId = this.nextId++;
     return new Promise<FilterStimulusResponse>((resolve, reject) => {
@@ -323,6 +347,26 @@ export class ComputeWorkerClient {
         reject,
       });
       worker.postMessage({ type: 'filter-stimulus', requestId, ...args });
+    });
+  }
+
+  public simulateRetinal(args: {
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    psf: PsfResult;
+  }): Promise<SimulateRetinalResponse> {
+    if (this.disposed) {
+      return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
+    }
+    const requestId = this.nextId++;
+    return new Promise<SimulateRetinalResponse>((resolve, reject) => {
+      this.previewPending.set(requestId, {
+        kind: 'simulate-retinal',
+        resolve: resolve as (v: WorkerResponse) => void,
+        reject,
+      });
+      this.previewWorker.postMessage({ type: 'simulate-retinal', requestId, ...args });
     });
   }
 

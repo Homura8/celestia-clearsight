@@ -133,6 +133,7 @@ export function formatCalibrationTileLabel(
 export type PhysicalCalibrationState =
   | 'calibrated'
   | 'uncalibrated'
+  | 'legacy-unverified'
   | 'manual-override'
   | 'zoomed'
   | 'device-changed';
@@ -192,9 +193,20 @@ export function evaluatePhysicalCalibrationStatus(
   }
 
   if (
-    calibrationMeta.calibratedPpi !== undefined &&
-    Math.abs(displayPpi - calibrationMeta.calibratedPpi) >= 1
+    calibrationMeta.calibratedPpi === undefined ||
+    !Number.isFinite(calibrationMeta.calibratedPpi) ||
+    calibrationMeta.calibratedPpi <= 0
   ) {
+    return {
+      state: 'legacy-unverified',
+      isValidPhysicalScale: false,
+      shortLabel: 'Recalibrate screen',
+      detail:
+        'Saved calibration predates PPI provenance verification and cannot confirm whether Display PPI was modified. Match a physical card in Tune to verify physical scale.',
+    };
+  }
+
+  if (Math.abs(displayPpi - calibrationMeta.calibratedPpi) >= 1) {
     return {
       state: 'manual-override',
       isValidPhysicalScale: false,

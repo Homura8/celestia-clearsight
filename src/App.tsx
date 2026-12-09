@@ -470,6 +470,11 @@ export const App: React.FC = () => {
             isComputing={isComputing}
             previewStale={previewStale}
             calibrationStatus={calibrationStatus}
+            workerClient={workerClient}
+            highContrast={appearance.highContrast}
+            onToggleHighContrast={() =>
+              handleUpdateAppearance({ highContrast: !appearance.highContrast })
+            }
             onNavigate={handleNavigate}
           />
         )}
@@ -546,11 +551,32 @@ export const App: React.FC = () => {
                   </h1>
                 </div>
 
-                <div className="lab-subtabs" role="tablist" aria-label="Optical Lab sections">
+                <div
+                  className="lab-subtabs"
+                  role="tablist"
+                  aria-label="Optical Lab sections"
+                  onKeyDown={(e) => {
+                    const order: LabSubTab[] = ['compare', 'diagnostics', 'science'];
+                    const idx = order.indexOf(labTab);
+                    let nextIdx = idx;
+                    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+                    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+                    else if (e.key === 'Home') nextIdx = 0;
+                    else if (e.key === 'End') nextIdx = order.length - 1;
+                    else return;
+                    e.preventDefault();
+                    setLabTab(order[nextIdx]);
+                    const target = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx];
+                    target?.focus();
+                  }}
+                >
                   <button
                     type="button"
                     role="tab"
+                    id="lab-tab-compare"
                     aria-selected={labTab === 'compare'}
+                    aria-controls="lab-panel-active"
+                    tabIndex={labTab === 'compare' ? 0 : -1}
                     className={`lab-subtab ${labTab === 'compare' ? 'active' : ''}`}
                     onClick={() => setLabTab('compare')}
                   >
@@ -559,7 +585,10 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     role="tab"
+                    id="lab-tab-diagnostics"
                     aria-selected={labTab === 'diagnostics'}
+                    aria-controls="lab-panel-active"
+                    tabIndex={labTab === 'diagnostics' ? 0 : -1}
                     className={`lab-subtab ${labTab === 'diagnostics' ? 'active' : ''}`}
                     onClick={() => setLabTab('diagnostics')}
                   >
@@ -568,7 +597,10 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     role="tab"
+                    id="lab-tab-science"
                     aria-selected={labTab === 'science'}
+                    aria-controls="lab-panel-active"
+                    tabIndex={labTab === 'science' ? 0 : -1}
                     className={`lab-subtab ${labTab === 'science' ? 'active' : ''}`}
                     onClick={() => setLabTab('science')}
                   >
@@ -626,7 +658,12 @@ export const App: React.FC = () => {
                 />
               </div>
 
-              <div className="main-content">
+              <div
+                id="lab-panel-active"
+                role="tabpanel"
+                aria-labelledby={`lab-tab-${labTab}`}
+                className="main-content"
+              >
                 {labTab === 'compare' && (
                   <LabWorkspace
                     config={config}

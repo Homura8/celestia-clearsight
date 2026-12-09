@@ -59,7 +59,7 @@ async function canvasPixelDigest(page: Page, selector: string, index = 0): Promi
 }
 
 test.describe('Celestia ClearSight Browser Regression Suite', () => {
-  test('renders consumer experience, preserves all 9 algorithms and scientific workspaces without errors', async ({
+  test('applies all 5 homepage presets truthfully, derives active labels from shared config, and keeps comparison modes & curtain consistent', async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
@@ -67,52 +67,106 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await page.goto('/', { waitUntil: 'networkidle' });
 
     await expect(page.getByRole('heading', { level: 1 })).toContainText('clearer text');
-    await expect(page.locator('#focus-studio')).toBeVisible();
 
-    // Consumer Focus Studio tabs: plain-language -> prescription -> compare basics
-    await page.getByRole('tab', { name: 'Enter prescription' }).click();
+    // Verify ALL 5 homepage presets actually mutate shared optical config (regression for dead preset IDs)
+    const expectedPresets = [
+      { id: 'presbyopia-56', title: 'Blurry phone up close', dist: '40 cm' },
+      { id: 'astigmatism-wtr', title: 'Directional letter smear', dist: '55 cm' },
+      { id: 'hyperopia-fatigue', title: 'Strained near reading', dist: '50 cm' },
+      { id: 'combined-complex', title: 'Combined focus & axis blur', dist: '50 cm' },
+      { id: 'mild-myopia', title: 'Soft at arm’s length', dist: '70 cm' },
+    ];
+
+    for (const preset of expectedPresets) {
+      const card = page.locator(`[data-preset-id="${preset.id}"]`);
+      await card.click();
+      await expect(card).toHaveAttribute('aria-checked', 'true');
+      await expect(page.locator('.stage-figure-accent figcaption')).toContainText(preset.title);
+      await expect(
+        page.locator('.studio-slider', { hasText: 'Viewing distance' })
+      ).toContainText(preset.dist);
+    }
+
+    // Editing Sphere in Prescription tab must unselect preset & switch badge to Personalised
+    const feelTab = page.getByRole('tab', { name: 'By how text looks' });
+    await feelTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('tab', { name: 'Enter prescription' })).toBeFocused();
     await expect(page.getByText(/Sphere \(S\)/i)).toBeVisible();
 
+    const sphereSlider = page
+      .locator('.rx-simple-panel .studio-slider', { hasText: 'Sphere (S)' })
+      .locator('input[type="range"]');
+    await sphereSlider.fill('-3.5');
+    await sphereSlider.dispatchEvent('input');
+
+    await feelTab.click();
+    await expect(page.locator('.feel-card[aria-checked="true"]')).toHaveCount(0);
+    await expect(page.locator('.stage-figure-accent figcaption')).toContainText('Personalised');
+    await expect(page.locator('.stage-figure-accent figcaption')).toContainText('-3.50 D');
+
+    // Compare basics: 1.32x Larger Text disables strength slider AND updates Simulated Eye Curtain truthfully
     await page.getByRole('tab', { name: 'Compare basics' }).click();
-    await expect(page.getByText(/Bold \+ Wider Letter Spacing/i)).toBeVisible();
     await page.getByRole('radio', { name: /1\.32× Larger Text/i }).click();
+    await expect(page.locator('.stage-figure-accent figcaption')).toContainText('1.32× Larger Text');
+    const strengthSlider = page
+      .locator('.studio-slider', { hasText: 'Filter strength' })
+      .locator('input[type="range"]');
+    await expect(strengthSlider).toBeDisabled();
 
-    // Simulated retinal curtain mode on homepage
     await page.getByRole('button', { name: /Simulated eye curtain/i }).click();
-    await expect(page.locator('.home-curtain-wrap .split-stage')).toBeVisible();
+    await expect(page.locator('.home-curtain-wrap .split-right')).toContainText(
+      '1.32× Larger (eye view)'
+    );
+    await page.waitForTimeout(300);
+    const leftCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 0);
+    const rightCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1);
+    expect(rightCurtain).not.toBe(leftCurtain);
 
-    // Navigate to Optical Lab and verify all 9 algorithms + Scientific controls preserved
+    // Selecting Unmodified in Optical Lab must be faithfully reflected on Homepage (never labelled ClearSight Pre-Compensated)
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
     await expect(page.locator('.lab-heading')).toContainText('Optical Lab');
-
     await page.getByRole('button', { name: 'Scientific' }).click();
-    const algorithmCount = await page
-      .locator('.sidebar select')
-      .last()
-      .locator('option')
-      .count();
-    expect(algorithmCount).toBe(9);
-    await expect(page.getByText(/Higher-Order Aberrations/i)).toBeVisible();
-    await expect(page.getByText(/Fellow Eye \(Binocular Mismatch\)/i)).toBeVisible();
 
-    // Visit Diagnostics & Science tabs cleanly
-    await page.locator('.lab-subtab', { hasText: 'PSF, MTF' }).click();
+    const algSelect = page.locator('.sidebar select').last();
+    expect(await algSelect.locator('option').count()).toBe(9);
+    await algSelect.selectOption('unmodified');
+
+    // Verify Diagnostics & Science tabs preserved + keyboard tab navigation
+    const compareTab = page.getByRole('tab', { name: /Compare & WebGL2/i });
+    await compareTab.focus();
+    await page.keyboard.press('ArrowRight');
     await expect(page.getByText(/Optical Point Spread Function/i)).toBeVisible();
-    await expect(page.getByText(/Modulation Transfer Function/i)).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    await expect(
+      page.getByText(/Scientific Positioning & Fundamental Display Limits/i)
+    ).toBeVisible();
 
-    await page.locator('.lab-subtab', { hasText: 'Science, Limits' }).click();
-    await expect(page.getByText(/Scientific Positioning & Fundamental Display Limits/i)).toBeVisible();
+    // Return to Homepage -> must honestly show Unmodified (No Filter Active) & disabled strength slider
+    await page.locator('.nav-link-pill', { hasText: 'experience' }).click();
+    await expect(page.locator('.stage-figure-accent figcaption')).toContainText(
+      'Unmodified (No Filter Active)'
+    );
+    await expect(strengthSlider).toBeDisabled();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
-  test('supports Celestia appearance modes, High Contrast, keyboard popover focus, and 390px mobile layout without overflow', async ({
+  test('supports Celestia appearance modes, 1-tap High Contrast, semantic nav ARIA, and low-scroll 390px mobile Focus Studio', async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
     await page.setViewportSize({ width: 1280, height: 840 });
     await page.goto('/', { waitUntil: 'networkidle' });
+
+    // Primary nav uses semantic aria-current="page" rather than tablist/tab misuse
+    await expect(page.locator('.nav-links [role="tab"]')).toHaveCount(0);
+    await expect(page.locator('.nav-link-pill[aria-current="page"]')).toContainText('experience');
+
+    // One-tap High Contrast button right in the hero works immediately
+    await page.locator('.hero-a11y-pill').click();
+    await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high');
 
     const skyTrigger = page.locator('.sky-trigger');
     await skyTrigger.click();
@@ -123,9 +177,6 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
 
     await page.locator('button[data-sky="dusk"]').click();
     await expect(page.locator('html')).toHaveAttribute('data-sky', 'dusk');
-
-    await page.locator('[data-contrast-toggle="true"]').click();
-    await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high');
 
     await page.locator('[data-motion-toggle="true"]').click();
     await expect(page.locator('html')).toHaveClass(/motion-paused/);
@@ -144,11 +195,29 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     });
     expect(quicksandLoaded).toBe(true);
 
-    // Mobile 390x844 zero horizontal overflow check across routes
+    // Mobile 390x844: preview sits ABOVE controls for low-scroll iteration, quick-compare bar visible, sky label visible, zero overflow
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+
+    await expect(page.locator('.sky-trigger-label')).toBeVisible();
+    await expect(page.locator('.mobile-compare-bar')).toBeVisible();
+
+    const mobileOrder = await page.evaluate(() => {
+      const stage = document.querySelector('.studio-stage')?.getBoundingClientRect();
+      const controls = document.querySelector('.studio-controls')?.getBoundingClientRect();
+      return { stageTop: stage?.top ?? 9999, controlsTop: controls?.top ?? 0 };
+    });
+    expect(mobileOrder.stageTop).toBeLessThan(mobileOrder.controlsTop);
+
+    // Quick compare toggles Original vs Filtered vs Both cleanly on mobile
+    await page.locator('.mobile-compare-bar button', { hasText: 'Original' }).click();
+    await expect(page.locator('.home-direct-pair figcaption')).toContainText('Unmodified');
+    await page.locator('.mobile-compare-bar button', { hasText: 'Both' }).click();
+    await expect(page.locator('.home-direct-pair canvas.physical-canvas-exact')).toHaveCount(2);
+
     for (const navLabel of ['experience', 'tune', 'read test', 'optical lab']) {
       await page.locator('.nav-link-pill', { hasText: navLabel }).click();
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(200);
       const dims = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
@@ -214,7 +283,6 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await page.goto('/', { waitUntil: 'networkidle' });
 
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
-    // Wait until initial preview worker completes
     await expect(page.locator('.status-ready')).toBeVisible({ timeout: 20_000 });
 
     await page.getByRole('button', { name: /Split Curtain/i }).click();
@@ -233,39 +301,73 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     expect(displayedRight).not.toBe(retinalRight);
   });
 
-  test('tracks application-wide physical calibration validity from uncalibrated -> calibrated -> manual override', async ({
+  test('tracks physical calibration provenance (uncalibrated, legacy-unverified, oversized guard, calibrated, manual override)', async ({
     page,
   }) => {
+    // 1. Seed legacy calibrationMeta without calibratedPpi -> MUST be flagged as unverified
+    await page.addInitScript(() => {
+      if (!window.sessionStorage.getItem('legacy-seeded')) {
+        window.sessionStorage.setItem('legacy-seeded', '1');
+        window.localStorage.setItem(
+          'celestia-clearsight-profile-v1',
+          JSON.stringify({
+            calibrationMeta: {
+              dpr: window.devicePixelRatio || 1,
+              screenW: window.screen.width,
+              screenH: window.screen.height,
+            },
+          })
+        );
+      }
+    });
+
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'networkidle' });
 
     const statusPill = page.locator('.scale-status-pill');
-    await expect(statusPill).toContainText('Screen uncalibrated');
+    await expect(statusPill).toContainText('Recalibrate screen');
     await expect(statusPill).toHaveClass(/is-warn/);
 
-    // Calibrate in Tune
+    // 2. Oversized card on narrow 390px viewport MUST disable Apply PPI until switched to Short Edge
+    await page.setViewportSize({ width: 390, height: 844 });
     await statusPill.click();
+    await page.getByRole('button', { name: /Long Edge/i }).click();
+    const applyBtn = page.getByRole('button', { name: /Apply \d+ PPI/i });
+    await expect(applyBtn).toBeDisabled();
+
+    await page.getByRole('button', { name: /Short Edge/i }).click();
+    await expect(applyBtn).toBeEnabled();
+    await applyBtn.click();
+    await expect(statusPill).toHaveClass(/is-valid/);
+
+    // 3. Changing screen geometry (390x844 -> 1440x900) immediately flags Display changed!
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(statusPill).toContainText('Display changed');
+    await expect(statusPill).toHaveClass(/is-warn/);
+
+    // 4. Re-calibrating on the 1440x900 display restores valid calibrated status
     await page.getByRole('button', { name: /Apply \d+ PPI/i }).click();
     await expect(statusPill).toContainText('PPI calibrated');
     await expect(statusPill).toHaveClass(/is-valid/);
 
-    // Manually override PPI in Optical Lab Scientific mode -> must immediately invalidate physical scale status
+    // 5. Manually overriding Display PPI in Optical Lab Scientific mode invalidates scale immediately
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
     await page.getByRole('button', { name: 'Scientific' }).click();
 
-    const ppiSlider = page.locator('.control-row', { hasText: 'Calibrated Display Density' }).locator('input[type="range"]');
+    const ppiSlider = page
+      .locator('.control-row', { hasText: 'Calibrated Display Density' })
+      .locator('input[type="range"]');
     await ppiSlider.fill('140');
     await ppiSlider.dispatchEvent('input');
 
     await expect(statusPill).toContainText('Manual PPI');
     await expect(statusPill).toHaveClass(/is-warn/);
 
-    // Return to Tune and confirm manual override notice is surfaced
     await statusPill.click();
     await expect(page.getByText(/Manual PPI override active/i)).toBeVisible();
   });
 
-  test('keeps 0.00 D calibration tile labelling, cylinder modeling, and off-thread sweep consistent', async ({
+  test('locks stale calibration tiles during updates, avoids redundant sweep on 0 D axis click, and applies matching 0.00 D + cylinder tile', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -277,31 +379,34 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     });
 
     const firstTile = page.locator('.sweep-card-physical').first();
+    await expect(firstTile).toBeEnabled();
     await expect(firstTile).toContainText('M_res = 0.00 D');
     await expect(firstTile).not.toContainText(/Unmodified/i);
 
     const tileDigestBefore = await canvasPixelDigest(page, '.sweep-grid-physical canvas', 0);
     expect(tileDigestBefore).not.toContain(':0:');
 
-    // Select the 45° meridian label/spoke via accessible role & set explicit cylinder magnitude (-1.00 D)
+    // Clicking 45° spoke while cylinder is still 0.00 D must NOT needlessly restart the sweep
     await page.locator('[data-axis-deg="45"] text.clock-label').click();
-    const cylSlider = page
-      .locator('.clock-actions input[type="range"]')
-      .first();
+    await expect(page.locator('.sweep-grid-physical')).toHaveAttribute('data-sweep-state', 'ready');
+
+    // Setting nonzero cylinder (-1.00 D) immediately invalidates stale tiles (disabled) until matching pixels render
+    const cylSlider = page.locator('.clock-actions input[type="range"]').first();
     await expect(cylSlider).toBeVisible();
     await cylSlider.fill('-1');
     await cylSlider.dispatchEvent('input');
-    await page.waitForTimeout(150);
+
     await expect(page.locator('.sweep-grid-physical')).toHaveAttribute('data-sweep-state', 'ready', {
       timeout: 25_000,
     });
-
+    await expect(firstTile).toBeEnabled();
     await expect(firstTile).toContainText('M_res = 0.00 D • C = -1.00 D × 45°');
+
     await firstTile.click();
     await expect(page.locator('.callout-ok')).toContainText('M_res = +0.00 D, C = -1.00 D × 45°');
   });
 
-  test('runs off-thread Landolt C and masked unclipped MNREAD trials at strict 1:1 pixels on 390px mobile', async ({
+  test('guards Landolt C keyboard & button input during off-thread filtering and preserves masked unclipped MNREAD on 390px mobile', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -309,21 +414,36 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
 
     await page.locator('.nav-link-pill', { hasText: 'read test' }).click();
 
+    // Reveal labels and explicitly choose a compensated condition (CSF-ADMM) so off-thread filtering runs
+    await page.getByRole('button', { name: /Reveal Labels/i }).click();
+    await page.locator('.cond-selector-row .pill', { hasText: 'ClearSight CSF-ADMM' }).click();
+
     // Start 4AFC Landolt C run
     await page.getByRole('button', { name: /Start 4AFC Run/i }).click();
     await expect(page.locator('.trial-progress')).toContainText(/Trial 1\/5/i);
     await expect(page.locator('.trial-progress')).toContainText(/actual .* logMAR/i);
-    await expect(page.locator('.optotype-canvas-exact')).toBeVisible();
-    await expect(page.locator('.dpad-btn').first()).toBeEnabled({ timeout: 20_000 });
+
+    // Immediately fire ArrowRight while filtering is active (must NOT skip past Trial 1 while filtering!)
+    const wasFiltering =
+      (await page.locator('.landolt-stage').getAttribute('data-filtering')) === 'true';
+    if (wasFiltering) {
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('.trial-progress')).toContainText(/Trial 1\/5/i);
+    }
+
+    // Once filtering finishes, keyboard ArrowRight advances cleanly to Trial 2/5
+    await expect(page.locator('.landolt-stage')).toHaveAttribute('data-filtering', 'false', {
+      timeout: 20_000,
+    });
     await assertExactPhysicalCanvas(page, '.optotype-canvas-exact', 0);
 
-    // Respond to first trial and confirm active run locks sub-test switching until cancelled/finished
-    await page.locator('.dpad-btn', { hasText: 'Right' }).click();
+    await page.keyboard.press('ArrowRight');
     await expect(page.getByText(/Trial 2\/5/i)).toBeVisible();
+
     const mnreadTabBtn = page.getByRole('button', { name: 'MNREAD-Style Reading Speed' });
     await expect(mnreadTabBtn).toBeDisabled();
 
-    // Cancel active Landolt run, then switch to MNREAD-Style Reading Speed
+    // Cancel active Landolt run (aborts trial worker cleanly), then switch to MNREAD
     await page.getByRole('button', { name: 'Cancel Run' }).click();
     await expect(mnreadTabBtn).toBeEnabled();
     await mnreadTabBtn.click();
@@ -335,13 +455,14 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
 
     await page.getByRole('button', { name: /Reveal Sentence & Start Timer/i }).click();
     await expect(page.locator('.mnread-canvas-exact')).toBeVisible();
-    await expect(page.getByRole('button', { name: /Finished Reading/i })).toBeEnabled({ timeout: 20_000 });
+    await expect(page.getByRole('button', { name: /Finished Reading/i })).toBeEnabled({
+      timeout: 20_000,
+    });
 
-    // At 0.90 logMAR, unclipped sentence canvas MUST be wider than 390px viewport inside horizontal scroll container
+    // Unclipped sentence canvas MUST be wider than 390px viewport inside horizontal scroll container
     const mnreadMetrics = await assertExactPhysicalCanvas(page, '.mnread-canvas-exact', 0);
     expect(mnreadMetrics.widthAttr).toBeGreaterThan(390);
 
-    // While the overall page itself stays free of horizontal viewport overflow
     const pageOverflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,

@@ -3,9 +3,11 @@ import {
   analyticalDiffractionMtf,
   analyticalGeometricFirstZeroCpd,
   analyzeBinocularMismatch,
+  applyClinicalPreset,
   bartenCsf,
   buildCalibrationConfigForResidual,
   buildCalibrationPatchModel,
+  CLINICAL_PRESETS,
   computePixelsPerDegree,
   computeResidualRefraction,
   DEFAULT_HOA,
@@ -21,6 +23,7 @@ import {
   linearToSrgb,
   lmsToLinearRgb,
   linearRgbToLms,
+  matchClinicalPreset,
   meridiansToPowerVectors,
   ocularLcaExcessPowerD,
   powerVectorsToMinusCylinder,
@@ -832,5 +835,34 @@ describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
     });
     expect(cleanDirty.calibrationMeta?.calibratedPpi).toBe(400);
     expect(cleanDirty.calibrationMeta?.referenceEdgeMm).toBeUndefined();
+
+    // Legacy calibrationMeta without calibratedPpi MUST NOT report valid calibrated scale
+    const legacyMeta = { dpr: 2, screenW: 1512, screenH: 982 };
+    const legacyStatus = evaluatePhysicalCalibrationStatus(180, legacyMeta, baseEnv);
+    expect(legacyStatus.state).toBe('legacy-unverified');
+    expect(legacyStatus.isValidPhysicalScale).toBe(false);
+  });
+
+  it('applies and deterministically matches every clinical preset while unmatching edited or calibrated profiles', () => {
+    for (const preset of CLINICAL_PRESETS) {
+      const applied = applyClinicalPreset(DEFAULT_OPTICAL_CONFIG, preset.id);
+      const matched = matchClinicalPreset(applied);
+      expect(matched?.id).toBe(preset.id);
+
+      // Editing sphere breaks preset match so UI never displays stale preset labels
+      const editedSphere = {
+        ...applied,
+        eye: { ...applied.eye, sphereD: applied.eye.sphereD - 0.5 },
+      };
+      expect(matchClinicalPreset(editedSphere)).toBeNull();
+
+      // Editing viewing distance breaks preset match
+      const editedDist = { ...applied, viewingDistanceCm: applied.viewingDistanceCm + 10 };
+      expect(matchClinicalPreset(editedDist)).toBeNull();
+    }
+
+    // Eye-tuned calibration profile (corneal plane, relaxed) must not match a spectacle preset
+    const tuned = buildCalibrationConfigForResidual(DEFAULT_OPTICAL_CONFIG, 1.0, 0, 0);
+    expect(matchClinicalPreset(tuned)).toBeNull();
   });
 });

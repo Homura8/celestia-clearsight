@@ -291,8 +291,17 @@ export function analyzeBinocularMismatch(
   };
 }
 
+export type ClinicalPresetId =
+  | 'mild-myopia'
+  | 'moderate-myopia'
+  | 'presbyopia-56'
+  | 'hyperopia-fatigue'
+  | 'astigmatism-wtr'
+  | 'combined-complex'
+  | 'emmetrope-ref';
+
 export interface ClinicalPreset {
-  id: string;
+  id: ClinicalPresetId;
   name: string;
   condition: 'Myopia' | 'Hyperopia' | 'Presbyopia' | 'Astigmatism' | 'Combined' | 'Reference';
   shortDescription: string;
@@ -454,3 +463,88 @@ export const DEFAULT_OPTICAL_CONFIG: OpticalConfig = {
   enableStilesCrawford: false,
   hoa: { ...DEFAULT_HOA },
 };
+
+/**
+ * Apply an illustrative starting clinical preset cleanly onto an existing OpticalConfig,
+ * preserving display geometry (PPI, polarity, luminance, PSF model).
+ */
+export function applyClinicalPreset(
+  baseConfig: OpticalConfig,
+  presetId: ClinicalPresetId
+): OpticalConfig {
+  const preset = CLINICAL_PRESETS.find((p) => p.id === presetId);
+  if (!preset) return baseConfig;
+  return {
+    ...baseConfig,
+    ...preset.configPatch,
+    eye: preset.configPatch.eye
+      ? { ...baseConfig.eye, ...preset.configPatch.eye }
+      : { ...baseConfig.eye },
+    otherEye: preset.configPatch.otherEye
+      ? { ...preset.configPatch.otherEye }
+      : undefined,
+    hoa: preset.configPatch.hoa ? { ...preset.configPatch.hoa } : { ...DEFAULT_HOA },
+  };
+}
+
+/**
+ * Deterministically match an OpticalConfig against CLINICAL_PRESETS so UI badges
+ * never claim a preset is active after the user edits sliders, calibrates, or restores
+ * a customized profile.
+ */
+export function matchClinicalPreset(config: OpticalConfig): ClinicalPreset | null {
+  const eps = 1e-3;
+  for (const preset of CLINICAL_PRESETS) {
+    const patch = preset.configPatch;
+    const pEye = patch.eye;
+    if (pEye) {
+      if (Math.abs(config.eye.sphereD - pEye.sphereD) > eps) continue;
+      if (Math.abs(config.eye.cylinderD - pEye.cylinderD) > eps) continue;
+      if (Math.abs(pEye.cylinderD) > eps) {
+        const a1 = normalizeAxisDeg(config.eye.axisDeg);
+        const a2 = normalizeAxisDeg(pEye.axisDeg);
+        if (Math.abs(a1 - a2) > 0.5 && Math.abs(Math.abs(a1 - a2) - 180) > 0.5) continue;
+      }
+      if (Math.abs(config.eye.vertexDistanceMm - pEye.vertexDistanceMm) > eps) continue;
+    }
+    if (patch.ageYears !== undefined && config.ageYears !== patch.ageYears) continue;
+    if (
+      patch.accommodationMode !== undefined &&
+      config.accommodationMode !== patch.accommodationMode
+    ) {
+      continue;
+    }
+    if (
+      patch.viewingDistanceCm !== undefined &&
+      config.viewingDistanceCm !== patch.viewingDistanceCm
+    ) {
+      continue;
+    }
+    if (
+      patch.pupilDiameterMm !== undefined &&
+      Math.abs(config.pupilDiameterMm - patch.pupilDiameterMm) > eps
+    ) {
+      continue;
+    }
+    if (
+      patch.autoPupilFromLuminance !== undefined &&
+      config.autoPupilFromLuminance !== patch.autoPupilFromLuminance
+    ) {
+      continue;
+    }
+    const pHoa = patch.hoa ?? DEFAULT_HOA;
+    if (
+      Math.abs(config.hoa.c3m3 - pHoa.c3m3) > eps ||
+      Math.abs(config.hoa.c3m1 - pHoa.c3m1) > eps ||
+      Math.abs(config.hoa.c3p1 - pHoa.c3p1) > eps ||
+      Math.abs(config.hoa.c3p3 - pHoa.c3p3) > eps ||
+      Math.abs(config.hoa.c40 - pHoa.c40) > eps ||
+      Math.abs(config.hoa.c4m2 - pHoa.c4m2) > eps ||
+      Math.abs(config.hoa.c4p2 - pHoa.c4p2) > eps
+    ) {
+      continue;
+    }
+    return preset;
+  }
+  return null;
+}

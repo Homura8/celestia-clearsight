@@ -78,6 +78,14 @@ export type WorkerRequest =
       psf: PsfResult;
       algorithmId: AlgorithmId;
       params: AlgorithmParams;
+    }
+  | {
+      type: 'simulate-retinal';
+      requestId: number;
+      rgba: Uint8ClampedArray;
+      width: number;
+      height: number;
+      psf: PsfResult;
     };
 
 export interface SingleProcessResponse {
@@ -160,6 +168,12 @@ export interface FilterStimulusResponse {
   rgba: Uint8ClampedArray;
 }
 
+export interface SimulateRetinalResponse {
+  type: 'simulate-retinal-result';
+  requestId: number;
+  rgba: Uint8ClampedArray;
+}
+
 export type WorkerResponse =
   | SingleProcessResponse
   | BenchmarkAllResponse
@@ -167,6 +181,7 @@ export type WorkerResponse =
   | CalibrationSweepPatchEvent
   | CalibrationSweepResponse
   | FilterStimulusResponse
+  | SimulateRetinalResponse
   | { type: 'error'; requestId: number; message: string };
 
 self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
@@ -364,6 +379,15 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         type: 'filter-stimulus-result',
         requestId: msg.requestId,
         rgba: linearRgbToRgba(out.displayed),
+      };
+      self.postMessage(response);
+    } else if (msg.type === 'simulate-retinal') {
+      const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
+      const retinal = simulateRetinalImage(linearSrc, msg.psf);
+      const response: SimulateRetinalResponse = {
+        type: 'simulate-retinal-result',
+        requestId: msg.requestId,
+        rgba: linearRgbToRgba(retinal),
       };
       self.postMessage(response);
     }

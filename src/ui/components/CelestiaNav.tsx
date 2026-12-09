@@ -101,13 +101,11 @@ export const CelestiaNav: React.FC<CelestiaNavProps> = ({
           </span>
         </button>
 
-        <div className="nav-links" role="tablist" aria-label="Workspace sections">
+        <div className="nav-links" aria-label="Workspace sections">
           {navItems.map((item) => (
             <button
               key={item.id}
               type="button"
-              role="tab"
-              aria-selected={activeRoute === item.id}
               aria-current={activeRoute === item.id ? 'page' : undefined}
               className={`nav-link-pill ${activeRoute === item.id ? 'active' : ''}`}
               onClick={() => onNavigate(item.id)}
@@ -137,7 +135,8 @@ export const CelestiaNav: React.FC<CelestiaNavProps> = ({
               aria-haspopup="dialog"
               aria-expanded={popoverOpen}
               aria-controls="skyPopover"
-              aria-label="Open appearance and accessibility settings"
+              title="Display theme, High Contrast & Motion settings"
+              aria-label="Open appearance, high contrast, and reading comfort settings"
               onClick={() => setPopoverOpen((v) => !v)}
             >
               <span className="sky-trigger-icon" aria-hidden="true">
