@@ -59,7 +59,7 @@ async function canvasPixelDigest(page: Page, selector: string, index = 0): Promi
 }
 
 test.describe('Celestia ClearSight Browser Regression Suite', () => {
-  test('applies all 5 homepage presets truthfully, derives active labels from shared config, and keeps comparison modes & curtain consistent', async ({
+  test('applies all 5 homepage presets truthfully and derives active profile labels from shared config', async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
@@ -87,7 +87,7 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
       ).toContainText(preset.dist);
     }
 
-    // Editing Sphere in Prescription tab must unselect preset & switch badge to Personalised
+    // Editing Sphere in Prescription tab via keyboard roving tabindex unselects preset & switches badge to Personalised
     const feelTab = page.getByRole('tab', { name: 'By how text looks' });
     await feelTab.focus();
     await page.keyboard.press('ArrowRight');
@@ -104,6 +104,17 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await expect(page.locator('.feel-card[aria-checked="true"]')).toHaveCount(0);
     await expect(page.locator('.stage-figure-accent figcaption')).toContainText('Personalised');
     await expect(page.locator('.stage-figure-accent figcaption')).toContainText('-3.50 D');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('keeps homepage comparison modes, strength controls, curtain simulation, and Optical Lab algorithms synchronized', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
 
     // Compare basics: 1.32x Larger Text disables strength slider AND updates Simulated Eye Curtain truthfully
     await page.getByRole('tab', { name: 'Compare basics' }).click();

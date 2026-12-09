@@ -28,7 +28,7 @@ python3 scripts/cross_validate_reference.py
 # 5. Typecheck and build production bundle
 npm run build
 
-# 6. Run the automated Playwright browser regression suite (8 tests: physical canvas geometry, split view, calibration lifecycle, 390px mobile, WebGL2 GPU parity)
+# 6. Run the automated Playwright browser regression suite (9 tests: presets/state sync, comparison/curtain, physical canvas geometry, split view, calibration provenance, 390px mobile, WebGL2 GPU parity)
 npm run test:e2e
 
 # 7. Run the reproducible 3-stimulus × 6-condition × 9-algorithm optical benchmark
@@ -93,7 +93,7 @@ celestia-clearsight/
 ├── tests/
 │   ├── optics.test.ts   # Analytical optics, preset integrity & calibration provenance (25 tests)
 │   ├── algorithms.test.ts # Algorithm physicality, convergence & psychophysics tests (14 tests)
-│   └── e2e/             # Automated Playwright browser regression suite (8 tests)
+│   └── e2e/             # Automated Playwright browser regression suite (9 tests)
 ├── scripts/
 │   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)
 │   └── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition × 9-algorithm benchmark CLI

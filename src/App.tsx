@@ -404,7 +404,7 @@ export const App: React.FC = () => {
   const handleNavigate = (route: PrimaryRoute, nextLabTab?: LabSubTab) => {
     setActiveRoute(route);
     if (nextLabTab) setLabTab(nextLabTab);
-    window.scrollTo({ top: 0, behavior: appearance.motionPaused ? 'auto' : 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const previewStale = result !== null && (isComputing || resultKey !== activePreviewKey);
