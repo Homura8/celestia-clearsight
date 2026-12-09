@@ -3019,7 +3019,10 @@ export function evaluateWebGpuParityResult(args: {
       dualErr <= 0.005;
   }
 
-  const identityStrict = strength === 0 ? maxDispErr === 0 : maxDispErr <= 2;
+  // Strength = 0 must remain bit-exact (0/255). For non-zero iterative f32 GPU FFT vs f64 CPU FFT,
+  // allow <= 3/255 sRGB codes (<= 0.00091 linear radiance on the 12.92x dark sRGB slope across
+  // non-FMA SwiftShader/Vulkan drivers) while keeping retinal error <= 2/255 and SSIM <= 0.005.
+  const identityStrict = strength === 0 ? maxDispErr === 0 : maxDispErr <= 3;
   const passed =
     allFinite &&
     otherEyeOk &&
