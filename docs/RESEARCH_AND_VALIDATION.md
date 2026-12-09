@@ -91,7 +91,7 @@ Inspecting the MIT-licensed public repositories of **ChromaCorrect** (`complight
   - Asymmetric vertical coma (`c3m1 = 0.55`) GPU vs. CPU `runRealtimeFirPrecompensation`: **`1 / 255` max byte error** (mean `0.013 / 255`, vertical bar centroid difference `0.0000 px`).
   - Unclipped MNREAD sentence canvas on `390 px` narrow viewport at `+0.70 logMAR`: backing width `580 px` (`scroll = true`, `clipped = false`, rightmost text ink intact before margin).
   - Display-limited Landolt C at low PPD (`35 px/deg`, nominal `-0.15 logMAR`): `displayLimited = true`, scored at `0.31 actual logMAR`.
-- **Automated CI** (`.github/workflows/ci.yml`, using SHA-256-compatible `actions/checkout@v6`) runs `npm ci`, `npm run build`, `npm test`, `python3 scripts/cross_validate_reference.py`, and `npm run benchmark` on every PR and push.
+- **Automated CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm run build`, `npm test`, `python3 scripts/cross_validate_reference.py`, `npm run benchmark`, and `npm run test:e2e` on every PR and push.
 
 ### 3.2 Reproducible Multi-Stimulus Benchmark Results (`npm run benchmark`)
 

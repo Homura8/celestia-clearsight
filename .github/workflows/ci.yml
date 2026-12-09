@@ -10,7 +10,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository (SHA-256 compatible actions/checkout@v6)
+      - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Setup Node.js
