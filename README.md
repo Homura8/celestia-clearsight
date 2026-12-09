@@ -19,7 +19,7 @@ npm install
 # 2. Launch Celestia ClearSight (Consumer Experience + Optical Lab)
 npm run dev
 
-# 3. Run the analytical physics & scientific regression unit tests (39 tests)
+# 3. Run the analytical physics & scientific regression unit tests (40 tests)
 npm test
 
 # 4. Run the independent Python end-to-end cross-validation (22 checks: equations, 2D PSF, conv/adjoint, reflect-box projection, PGD vs ADMM)
@@ -91,7 +91,7 @@ celestia-clearsight/
 │   ├── styles/          # Canonical Celestia v4.0 design tokens adapted for pre-compensation legibility
 │   └── ui/components/   # Consumer Experience, Silk Glass nav/popover, Calibration, Readability Lab & Optical Lab
 ├── tests/
-│   ├── optics.test.ts   # Analytical optics, preset integrity & calibration provenance (25 tests)
+│   ├── optics.test.ts   # Analytical optics, preset integrity, worker scheduling & calibration provenance (26 tests)
 │   ├── algorithms.test.ts # Algorithm physicality, convergence & psychophysics tests (14 tests)
 │   └── e2e/             # Automated Playwright browser regression suite (9 tests)
 ├── scripts/

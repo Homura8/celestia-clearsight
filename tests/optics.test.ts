@@ -42,6 +42,7 @@ import {
   computeOpticalFingerprint,
   sanitizeStoredProfile,
 } from '../src/optics/profileValidation';
+import { ComputeWorkerClient, SupersededRequestError } from '../src/worker/client';
 
 describe('FFT & Parseval mathematical identities', () => {
   it('matches direct O(N^2) DFT and satisfies Parseval theorem in 1D', () => {
@@ -864,5 +865,129 @@ describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
     // Eye-tuned calibration profile (corneal plane, relaxed) must not match a spectacle preset
     const tuned = buildCalibrationConfigForResidual(DEFAULT_OPTICAL_CONFIG, 1.0, 0, 0);
     expect(matchClinicalPreset(tuned)).toBeNull();
+
+    // Applying a preset onto a heavily customized config MUST NOT leak stale addD, manual
+    // accommodation overrides, or custom fellow-eye parameters into the selected preset
+    const dirtyBase: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: -1.0, cylinderD: -0.5, axisDeg: 90, addD: 2.25, vertexDistanceMm: 12 },
+      otherEye: { sphereD: -4.5, cylinderD: -1.0, axisDeg: 20, addD: 2.0, vertexDistanceMm: 12 },
+      useManualAccommodationMax: true,
+      manualAccommodationMaxD: 1.25,
+      accommodationMode: 'manual',
+      manualAccommodationD: 3.0,
+      displayPpi: 144,
+      polarity: 'negative',
+    };
+    const cleanApplied = applyClinicalPreset(dirtyBase, 'mild-myopia');
+    expect(cleanApplied.eye.addD ?? 0).toBe(0);
+    expect(cleanApplied.useManualAccommodationMax).toBe(false);
+    expect(cleanApplied.manualAccommodationD).toBe(0);
+    expect(cleanApplied.displayPpi).toBe(144);
+    expect(cleanApplied.polarity).toBe('negative');
+    expect(matchClinicalPreset(cleanApplied)?.id).toBe('mild-myopia');
+    expect(computeResidualRefraction(cleanApplied).maxAccommodationD).toBeCloseTo(
+      computeResidualRefraction(applyClinicalPreset(DEFAULT_OPTICAL_CONFIG, 'mild-myopia'))
+        .maxAccommodationD,
+      6
+    );
+
+    // Customizing addD, manual accommodation overrides, or fellow eye MUST unmatch the preset
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        eye: { ...cleanApplied.eye, addD: 1.5 },
+      })
+    ).toBeNull();
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        useManualAccommodationMax: true,
+      })
+    ).toBeNull();
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        accommodationMode: 'manual',
+        manualAccommodationD: 2.0,
+      })
+    ).toBeNull();
+    expect(
+      matchClinicalPreset({
+        ...cleanApplied,
+        otherEye: { ...cleanApplied.otherEye!, sphereD: -5.0 },
+      })
+    ).toBeNull();
+  });
+
+  it('coalesces rapid simulateRetinal calls with latest-wins scheduling and invalidates in-flight calls on cancel', async () => {
+    const postedByWorker: Array<Array<{ type: string; requestId: number }>> = [];
+    const instances: Array<{
+      onmessage: ((ev: { data: unknown }) => void) | null;
+      onerror: ((ev: unknown) => void) | null;
+      postMessage: (msg: { type: string; requestId: number }) => void;
+      terminate: () => void;
+    }> = [];
+
+    class MockWorker {
+      public onmessage: ((ev: { data: unknown }) => void) | null = null;
+      public onerror: ((ev: unknown) => void) | null = null;
+      private readonly log: Array<{ type: string; requestId: number }> = [];
+      constructor() {
+        postedByWorker.push(this.log);
+        instances.push(this);
+      }
+      postMessage(msg: { type: string; requestId: number }) {
+        this.log.push({ type: msg.type, requestId: msg.requestId });
+      }
+      terminate() {
+        // noop
+      }
+    }
+
+    const originalWorker = globalThis.Worker;
+    (globalThis as unknown as { Worker: typeof Worker }).Worker =
+      MockWorker as unknown as typeof Worker;
+
+    try {
+      const client = new ComputeWorkerClient();
+      const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 25 });
+      const rgba = new Uint8ClampedArray(16);
+
+      // Fire 3 rapid simulateRetinal requests while #1 is still in flight
+      const p1 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+      const p2 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+      const p3 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+
+      // #2 MUST be immediately superseded without ever being posted to previewWorker
+      await expect(p2).rejects.toBeInstanceOf(SupersededRequestError);
+      expect(postedByWorker[0].length).toBe(1);
+      const req1Id = postedByWorker[0][0].requestId;
+
+      // Finish #1 -> only #3 is flushed next (never #2)
+      instances[0].onmessage?.({
+        data: { type: 'simulate-retinal-result', requestId: req1Id, rgba: new Uint8ClampedArray(16) },
+      });
+      await expect(p1).resolves.toMatchObject({ type: 'simulate-retinal-result', requestId: req1Id });
+      expect(postedByWorker[0].length).toBe(2);
+      const req3Id = postedByWorker[0][1].requestId;
+
+      // Queue #4 while #3 is in flight, then cancelSimulateRetinal() (e.g. user switched back to optical mode)
+      const p4 = client.simulateRetinal({ rgba, width: 2, height: 2, psf });
+      client.cancelSimulateRetinal();
+
+      await expect(p3).rejects.toBeInstanceOf(SupersededRequestError);
+      await expect(p4).rejects.toBeInstanceOf(SupersededRequestError);
+
+      // Late completion of #3 from worker must be silently ignored and NOT flush cancelled #4
+      instances[0].onmessage?.({
+        data: { type: 'simulate-retinal-result', requestId: req3Id, rgba: new Uint8ClampedArray(16) },
+      });
+      expect(postedByWorker[0].length).toBe(2);
+
+      client.dispose();
+    } finally {
+      (globalThis as unknown as { Worker: typeof Worker }).Worker = originalWorker;
+    }
   });
 });

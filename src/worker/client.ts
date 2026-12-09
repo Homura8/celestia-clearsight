@@ -33,6 +33,17 @@ type QueuedSingle = {
   reject: (err: Error) => void;
 };
 
+type QueuedSimulateRetinal = {
+  args: {
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    psf: PsfResult;
+  };
+  resolve: (value: SimulateRetinalResponse) => void;
+  reject: (err: Error) => void;
+};
+
 export class SupersededRequestError extends Error {
   constructor() {
     super('Superseded by newer optical configuration');
@@ -62,6 +73,8 @@ export class ComputeWorkerClient {
   private trialPending = new Map<number, PendingEntry>();
   private singleInFlightId: number | null = null;
   private latestQueuedSingle: QueuedSingle | null = null;
+  private simulateRetinalInFlightId: number | null = null;
+  private latestQueuedSimulateRetinal: QueuedSimulateRetinal | null = null;
   private disposed = false;
 
   constructor() {
@@ -79,6 +92,9 @@ export class ComputeWorkerClient {
       if (this.singleInFlightId === msg.requestId) {
         this.singleInFlightId = null;
       }
+      if (this.simulateRetinalInFlightId === msg.requestId) {
+        this.simulateRetinalInFlightId = null;
+      }
       if (entry) {
         this.previewPending.delete(msg.requestId);
         if (msg.type === 'error') {
@@ -88,15 +104,21 @@ export class ComputeWorkerClient {
         }
       }
       this.flushLatestSingle();
+      this.flushLatestSimulateRetinal();
     };
     this.previewWorker.onerror = (ev) => {
       const err = new Error(ev.message || 'Preview compute worker crashed unexpectedly');
       for (const entry of this.previewPending.values()) entry.reject(err);
       this.previewPending.clear();
       this.singleInFlightId = null;
+      this.simulateRetinalInFlightId = null;
       if (this.latestQueuedSingle) {
         this.latestQueuedSingle.reject(err);
         this.latestQueuedSingle = null;
+      }
+      if (this.latestQueuedSimulateRetinal) {
+        this.latestQueuedSimulateRetinal.reject(err);
+        this.latestQueuedSimulateRetinal = null;
       }
       if (!this.disposed) {
         try {
@@ -350,6 +372,50 @@ export class ComputeWorkerClient {
     });
   }
 
+  private flushLatestSimulateRetinal(): void {
+    if (
+      this.disposed ||
+      this.simulateRetinalInFlightId !== null ||
+      !this.latestQueuedSimulateRetinal
+    ) {
+      return;
+    }
+    const next = this.latestQueuedSimulateRetinal;
+    this.latestQueuedSimulateRetinal = null;
+
+    const requestId = this.nextId++;
+    this.simulateRetinalInFlightId = requestId;
+    this.previewPending.set(requestId, {
+      kind: 'simulate-retinal',
+      resolve: next.resolve as (v: WorkerResponse) => void,
+      reject: next.reject,
+    });
+    this.previewWorker.postMessage({
+      type: 'simulate-retinal',
+      requestId,
+      ...next.args,
+    });
+  }
+
+  /**
+   * Invalidate any queued or in-flight typographic baseline retinal simulation so switching
+   * back to optical compensation or Direct View never lets stale pixels overwrite the curtain.
+   */
+  public cancelSimulateRetinal(): void {
+    const err = new SupersededRequestError();
+    if (this.latestQueuedSimulateRetinal) {
+      this.latestQueuedSimulateRetinal.reject(err);
+      this.latestQueuedSimulateRetinal = null;
+    }
+    if (this.simulateRetinalInFlightId !== null) {
+      const entry = this.previewPending.get(this.simulateRetinalInFlightId);
+      if (entry) {
+        this.previewPending.delete(this.simulateRetinalInFlightId);
+        entry.reject(err);
+      }
+    }
+  }
+
   public simulateRetinal(args: {
     rgba: Uint8ClampedArray;
     width: number;
@@ -359,14 +425,13 @@ export class ComputeWorkerClient {
     if (this.disposed) {
       return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
     }
-    const requestId = this.nextId++;
+    if (this.latestQueuedSimulateRetinal) {
+      this.latestQueuedSimulateRetinal.reject(new SupersededRequestError());
+      this.latestQueuedSimulateRetinal = null;
+    }
     return new Promise<SimulateRetinalResponse>((resolve, reject) => {
-      this.previewPending.set(requestId, {
-        kind: 'simulate-retinal',
-        resolve: resolve as (v: WorkerResponse) => void,
-        reject,
-      });
-      this.previewWorker.postMessage({ type: 'simulate-retinal', requestId, ...args });
+      this.latestQueuedSimulateRetinal = { args, resolve, reject };
+      this.flushLatestSimulateRetinal();
     });
   }
 
@@ -383,7 +448,12 @@ export class ComputeWorkerClient {
       this.latestQueuedSingle.reject(err);
       this.latestQueuedSingle = null;
     }
+    if (this.latestQueuedSimulateRetinal) {
+      this.latestQueuedSimulateRetinal.reject(err);
+      this.latestQueuedSimulateRetinal = null;
+    }
     this.singleInFlightId = null;
+    this.simulateRetinalInFlightId = null;
     try {
       this.previewWorker.terminate();
     } catch {

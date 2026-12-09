@@ -16,7 +16,7 @@ import {
   TypographicBaselineMode,
 } from '../../stimuli/generators';
 import type { SingleProcessResponse } from '../../worker/computeWorker';
-import type { ComputeWorkerClient } from '../../worker/client';
+import { ComputeWorkerClient, SupersededRequestError } from '../../worker/client';
 import {
   AlertTriangle,
   ArrowDown,
@@ -247,12 +247,23 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   // Render non-optical typographic baseline in Direct View AND simulate it through the identical
   // ocular PSF when the user views Simulated Eye Curtain with Bold or 1.32× Larger Text active.
   useEffect(() => {
+    // Always invalidate any in-flight typographic curtain simulation on every state transition
+    // (including switching back to optical compensation or Direct View) so stale pixels can never
+    // overwrite the active curtain canvas beneath an updated algorithm label.
+    const seq = ++baselineCurtainSeqRef.current;
+    let cancelled = false;
+
     if (baselineMode === 'clearsight' || !psf) {
+      workerClient?.cancelSimulateRetinal();
       setIsSimulatingBaselineCurtain(false);
-      return;
+      return () => {
+        cancelled = true;
+        baselineCurtainSeqRef.current++;
+      };
     }
 
     if (stageMode === 'direct') {
+      workerClient?.cancelSimulateRetinal();
       if (
         (directFocusView === 'both' || directFocusView === 'compensated') &&
         baselineCanvasRef.current
@@ -268,11 +279,13 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
         });
       }
       setIsSimulatingBaselineCurtain(false);
-      return;
+      return () => {
+        cancelled = true;
+        baselineCurtainSeqRef.current++;
+      };
     }
 
     // stageMode === 'curtain' with typographic baseline: pass exact baseline pixels through identical PSF!
-    const seq = ++baselineCurtainSeqRef.current;
     const offscreen = document.createElement('canvas');
     offscreen.width = CANVAS_W;
     offscreen.height = CANVAS_H;
@@ -286,7 +299,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
       customText,
     });
     const ctx = offscreen.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
+    if (!ctx) return undefined;
     const rawRgba = ctx.getImageData(0, 0, CANVAS_W, CANVAS_H).data;
 
     if (workerClient) {
@@ -299,21 +312,35 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
           psf,
         })
         .then((resp) => {
-          if (seq !== baselineCurtainSeqRef.current) return;
+          if (cancelled || seq !== baselineCurtainSeqRef.current) return;
           paintRgba(curtainRightRef.current, resp.rgba);
           setIsSimulatingBaselineCurtain(false);
         })
-        .catch(() => {
-          if (seq !== baselineCurtainSeqRef.current) return;
+        .catch((err) => {
+          if (
+            cancelled ||
+            seq !== baselineCurtainSeqRef.current ||
+            err instanceof SupersededRequestError
+          ) {
+            return;
+          }
           const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, CANVAS_W, CANVAS_H), psf);
           paintRgba(curtainRightRef.current, linearRgbToRgba(retinal));
           setIsSimulatingBaselineCurtain(false);
         });
-      return;
+      return () => {
+        cancelled = true;
+        baselineCurtainSeqRef.current++;
+        workerClient.cancelSimulateRetinal();
+      };
     }
 
     const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, CANVAS_W, CANVAS_H), psf);
     paintRgba(curtainRightRef.current, linearRgbToRgba(retinal));
+    return () => {
+      cancelled = true;
+      baselineCurtainSeqRef.current++;
+    };
   }, [
     stageMode,
     baselineMode,

@@ -129,16 +129,38 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await expect(page.locator('.home-curtain-wrap .split-right')).toContainText(
       '1.32× Larger (eye view)'
     );
+    let largerCurtainDigest = '';
     await expect
       .poll(
         async () => {
           const leftCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 0);
           const rightCurtain = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1);
+          largerCurtainDigest = rightCurtain;
           return leftCurtain !== rightCurtain && !rightCurtain.includes(':0:');
         },
         { timeout: 20_000 }
       )
       .toBe(true);
+
+    // Rapidly trigger a typographic baseline simulation (Bold) and immediately switch back to
+    // ClearSight optical compensation: stale typographic simulation MUST NOT overwrite the optical curtain!
+    await page.getByRole('radio', { name: /Bold \+ Wider Letter Spacing/i }).click();
+    await page.getByRole('radio', { name: /ClearSight Optical Pre-Compensation/i }).click();
+    await expect(page.locator('.home-curtain-wrap .split-right')).toContainText('CSF-ADMM (eye view)');
+    await expect
+      .poll(
+        async () => {
+          const rightNow = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1);
+          return rightNow !== largerCurtainDigest && !rightNow.includes(':0:');
+        },
+        { timeout: 15_000 }
+      )
+      .toBe(true);
+    const opticalCurtainDigest = await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1);
+    await page.waitForTimeout(350);
+    expect(await canvasPixelDigest(page, '.home-curtain-wrap .split-canvas', 1)).toBe(
+      opticalCurtainDigest
+    );
 
     // Selecting Unmodified in Optical Lab must be faithfully reflected on Homepage (never labelled ClearSight Pre-Compensated)
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
