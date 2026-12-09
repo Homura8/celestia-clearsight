@@ -13,6 +13,7 @@ import {
   SensitivityPoint,
 } from '../metrics/metrics';
 import {
+  buildCalibrationPatchModel,
   generatePsf,
   linearRgbToRgba,
   OpticalConfig,
@@ -52,6 +53,31 @@ export type WorkerRequest =
       algorithmId: AlgorithmId;
       params: AlgorithmParams;
       axis: 'defocusD' | 'distanceCm' | 'pupilMm';
+    }
+  | {
+      type: 'calibration-sweep';
+      requestId: number;
+      rgba: Uint8ClampedArray;
+      width: number;
+      height: number;
+      config: OpticalConfig;
+      algorithmId: AlgorithmId;
+      params: AlgorithmParams;
+      candidateDiopters: number[];
+      residualSign: 1 | -1;
+      activeTestCyl: number;
+      activeAxis: number;
+    }
+  | {
+      type: 'filter-stimulus';
+      requestId: number;
+      rgba: Uint8ClampedArray;
+      width: number;
+      height: number;
+      config: OpticalConfig;
+      psf: PsfResult;
+      algorithmId: AlgorithmId;
+      params: AlgorithmParams;
     };
 
 export interface SingleProcessResponse {
@@ -107,10 +133,40 @@ export interface SensitivityResponse {
   points: SensitivityPoint[];
 }
 
+export interface CalibrationSweepPatchResult {
+  magD: number;
+  rgba: Uint8ClampedArray;
+  reliability: OpticalModelReliability;
+  capturedPct: number;
+  nyquistSafe: boolean;
+}
+
+export interface CalibrationSweepPatchEvent {
+  type: 'calibration-sweep-patch';
+  requestId: number;
+  index: number;
+  patch: CalibrationSweepPatchResult;
+}
+
+export interface CalibrationSweepResponse {
+  type: 'calibration-sweep-result';
+  requestId: number;
+  patches: CalibrationSweepPatchResult[];
+}
+
+export interface FilterStimulusResponse {
+  type: 'filter-stimulus-result';
+  requestId: number;
+  rgba: Uint8ClampedArray;
+}
+
 export type WorkerResponse =
   | SingleProcessResponse
   | BenchmarkAllResponse
   | SensitivityResponse
+  | CalibrationSweepPatchEvent
+  | CalibrationSweepResponse
+  | FilterStimulusResponse
   | { type: 'error'; requestId: number; message: string };
 
 self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
@@ -253,6 +309,61 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         requestId: msg.requestId,
         axis: msg.axis,
         points,
+      };
+      self.postMessage(response);
+    } else if (msg.type === 'calibration-sweep') {
+      const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
+      const patches: CalibrationSweepPatchResult[] = [];
+      for (let idx = 0; idx < msg.candidateDiopters.length; idx++) {
+        const magD = msg.candidateDiopters[idx];
+        const targetResidualMD = magD === 0 ? 0 : msg.residualSign * magD;
+        const { psf } = buildCalibrationPatchModel(
+          msg.config,
+          targetResidualMD,
+          msg.activeTestCyl,
+          msg.activeAxis,
+          65
+        );
+        const res = runAlgorithm(
+          msg.algorithmId,
+          linearSrc,
+          { psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+          msg.params
+        );
+        const patch: CalibrationSweepPatchResult = {
+          magD,
+          rgba: linearRgbToRgba(res.displayed),
+          reliability: psf.modelReliability,
+          capturedPct: psf.capturedEnergyFraction * 100,
+          nyquistSafe: psf.nyquistSafe,
+        };
+        patches.push(patch);
+        const patchEvent: CalibrationSweepPatchEvent = {
+          type: 'calibration-sweep-patch',
+          requestId: msg.requestId,
+          index: idx,
+          patch,
+        };
+        self.postMessage(patchEvent);
+      }
+      const response: CalibrationSweepResponse = {
+        type: 'calibration-sweep-result',
+        requestId: msg.requestId,
+        patches,
+      };
+      self.postMessage(response);
+    } else if (msg.type === 'filter-stimulus') {
+      const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
+      const out = runAlgorithm(
+        msg.algorithmId,
+        linearSrc,
+        { psf: msg.psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+        { ...msg.params, admmIterations: Math.min(10, msg.params.admmIterations) }
+      );
+      const response: FilterStimulusResponse = {
+        type: 'filter-stimulus-result',
+        requestId: msg.requestId,
+        rgba: linearRgbToRgba(out.displayed),
       };
       self.postMessage(response);
     }

@@ -1,6 +1,6 @@
 import { ALGORITHM_CATALOG, AlgorithmId } from '../algorithms/types';
 import { computeResidualRefraction, normalizeAxisDeg } from './prescription';
-import { computeOpticalFingerprint } from './profileValidation';
+import { CalibrationDeviceMeta, computeOpticalFingerprint } from './profileValidation';
 import { generatePsf } from './psf';
 import { OpticalConfig, PsfResult } from './types';
 
@@ -128,4 +128,85 @@ export function formatCalibrationTileLabel(
     return `${mPart} • C = ${activeTestCyl.toFixed(2)} D × ${normalizeAxisDeg(activeAxis)}°`;
   }
   return mPart;
+}
+
+export type PhysicalCalibrationState =
+  | 'calibrated'
+  | 'uncalibrated'
+  | 'manual-override'
+  | 'zoomed'
+  | 'device-changed';
+
+export interface PhysicalCalibrationEnv {
+  dpr: number;
+  screenW: number;
+  screenH: number;
+  visualViewportScale: number;
+}
+
+export interface PhysicalCalibrationStatus {
+  state: PhysicalCalibrationState;
+  isValidPhysicalScale: boolean;
+  shortLabel: string;
+  detail: string;
+}
+
+/**
+ * Evaluate application-wide physical display scale validity across display density,
+ * manual PPI overrides, browser zoom, and screen/DPR changes.
+ */
+export function evaluatePhysicalCalibrationStatus(
+  displayPpi: number,
+  calibrationMeta: CalibrationDeviceMeta | undefined,
+  env: PhysicalCalibrationEnv
+): PhysicalCalibrationStatus {
+  if (Math.abs(env.visualViewportScale - 1) > 0.02) {
+    return {
+      state: 'zoomed',
+      isValidPhysicalScale: false,
+      shortLabel: `Zoom ${env.visualViewportScale.toFixed(2)}×`,
+      detail: `Browser pinch or zoom (${env.visualViewportScale.toFixed(2)}×) alters physical pixel size. Reset zoom to 100% for accurate optical scale and angular logMAR measurements.`,
+    };
+  }
+
+  if (!calibrationMeta) {
+    return {
+      state: 'uncalibrated',
+      isValidPhysicalScale: false,
+      shortLabel: 'Screen uncalibrated',
+      detail: `Using default or unverified ${displayPpi} CSS PPI. Match a physical card in Tune to calibrate exact 1:1 optical scale and angular text size.`,
+    };
+  }
+
+  if (
+    Math.abs(calibrationMeta.dpr - env.dpr) > 0.05 ||
+    calibrationMeta.screenW !== env.screenW ||
+    calibrationMeta.screenH !== env.screenH
+  ) {
+    return {
+      state: 'device-changed',
+      isValidPhysicalScale: false,
+      shortLabel: 'Display changed',
+      detail: `Stored PPI was calibrated on a different screen or scale (${calibrationMeta.screenW}×${calibrationMeta.screenH}, DPR ${calibrationMeta.dpr.toFixed(2)}). Recalibrate on this display for accurate angular scale.`,
+    };
+  }
+
+  if (
+    calibrationMeta.calibratedPpi !== undefined &&
+    Math.abs(displayPpi - calibrationMeta.calibratedPpi) >= 1
+  ) {
+    return {
+      state: 'manual-override',
+      isValidPhysicalScale: false,
+      shortLabel: 'Manual PPI',
+      detail: `Display PPI was manually changed to ${displayPpi} PPI (last card calibration was ${calibrationMeta.calibratedPpi} PPI). Physical angular measurements are unverified until recalibrated.`,
+    };
+  }
+
+  return {
+    state: 'calibrated',
+    isValidPhysicalScale: true,
+    shortLabel: `${displayPpi} PPI calibrated`,
+    detail: `Display density (${displayPpi} CSS PPI) matches your card calibration on this screen at 100% zoom.`,
+  };
 }

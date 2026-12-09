@@ -11,6 +11,7 @@ import {
   DEFAULT_HOA,
   DEFAULT_OPTICAL_CONFIG,
   estimatePupilDiameterMm,
+  evaluatePhysicalCalibrationStatus,
   evalWavefrontUm,
   evalZernike,
   fft1d,
@@ -761,5 +762,75 @@ describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
       algorithmId: 'realtime-fir',
       isActiveAlreadyPersonalized: false,
     });
+  });
+
+  it('tracks application-wide physical calibration validity across uncalibrated, calibrated, manual-override, zoomed, and device-changed states', () => {
+    const baseEnv = {
+      dpr: 2,
+      screenW: 1512,
+      screenH: 982,
+      visualViewportScale: 1,
+    };
+
+    const uncal = evaluatePhysicalCalibrationStatus(110, undefined, baseEnv);
+    expect(uncal.state).toBe('uncalibrated');
+    expect(uncal.isValidPhysicalScale).toBe(false);
+
+    const meta = {
+      dpr: 2,
+      screenW: 1512,
+      screenH: 982,
+      calibratedPpi: 127,
+      referenceEdgeMm: 85.6,
+      calibratedAtIso: '2026-12-09T10:00:00.000Z',
+    };
+
+    const valid = evaluatePhysicalCalibrationStatus(127, meta, baseEnv);
+    expect(valid.state).toBe('calibrated');
+    expect(valid.isValidPhysicalScale).toBe(true);
+    expect(valid.shortLabel).toContain('127 PPI');
+
+    const manual = evaluatePhysicalCalibrationStatus(140, meta, baseEnv);
+    expect(manual.state).toBe('manual-override');
+    expect(manual.isValidPhysicalScale).toBe(false);
+
+    const zoomed = evaluatePhysicalCalibrationStatus(127, meta, {
+      ...baseEnv,
+      visualViewportScale: 1.25,
+    });
+    expect(zoomed.state).toBe('zoomed');
+    expect(zoomed.isValidPhysicalScale).toBe(false);
+
+    const changedScreen = evaluatePhysicalCalibrationStatus(127, meta, {
+      ...baseEnv,
+      screenW: 1920,
+      screenH: 1080,
+    });
+    expect(changedScreen.state).toBe('device-changed');
+    expect(changedScreen.isValidPhysicalScale).toBe(false);
+
+    const changedDpr = evaluatePhysicalCalibrationStatus(127, meta, {
+      ...baseEnv,
+      dpr: 1,
+    });
+    expect(changedDpr.state).toBe('device-changed');
+    expect(changedDpr.isValidPhysicalScale).toBe(false);
+
+    // Sanitizer preserves valid calibratedPpi/referenceEdgeMm and clamps/drops malformed values
+    const cleanValid = sanitizeStoredProfile({ calibrationMeta: meta });
+    expect(cleanValid.calibrationMeta?.calibratedPpi).toBe(127);
+    expect(cleanValid.calibrationMeta?.referenceEdgeMm).toBe(85.6);
+
+    const cleanDirty = sanitizeStoredProfile({
+      calibrationMeta: {
+        dpr: 2,
+        screenW: 1440,
+        screenH: 900,
+        calibratedPpi: 9999,
+        referenceEdgeMm: -10,
+      },
+    });
+    expect(cleanDirty.calibrationMeta?.calibratedPpi).toBe(400);
+    expect(cleanDirty.calibrationMeta?.referenceEdgeMm).toBeUndefined();
   });
 });

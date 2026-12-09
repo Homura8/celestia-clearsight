@@ -10,4 +10,7 @@ coverage/
 __pycache__/
 *.pyc
 *.tsbuildinfo
+playwright-report/
+test-results/
+
 

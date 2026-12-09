@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlgorithmId,
   AlgorithmParams,
@@ -8,18 +8,28 @@ import { SensitivityPoint } from './metrics/metrics';
 import {
   computePixelsPerDegree,
   DEFAULT_OPTICAL_CONFIG,
+  evaluatePhysicalCalibrationStatus,
   OpticalConfig,
+  PhysicalCalibrationEnv,
   PsfResult,
 } from './optics';
-import { renderStimulusToCanvas, StimulusId } from './stimuli/generators';
 import {
   CalibrationDeviceMeta,
   computeFullSessionFingerprint,
   computeOpticalFingerprint,
   sanitizeStoredProfile,
 } from './optics/profileValidation';
+import { renderStimulusToCanvas, StimulusId } from './stimuli/generators';
+import {
+  AppearanceState,
+  applyAppearanceToDocument,
+  loadInitialAppearance,
+  resolveLocalSkyPhase,
+} from './theme/appearance';
 import { ComputeWorkerClient, SupersededRequestError } from './worker/client';
 import type { BenchmarkRow, SingleProcessResponse } from './worker/computeWorker';
+import { CelestiaNav, PrimaryRoute } from './ui/components/CelestiaNav';
+import { ExperienceHome, LabSubTab } from './ui/components/ExperienceHome';
 import { OpticalSidebar } from './ui/components/OpticalSidebar';
 import { LabWorkspace } from './ui/components/LabWorkspace';
 import {
@@ -37,10 +47,8 @@ import {
   Eye,
   FlaskConical,
   Lock,
-  Ruler,
+  SlidersHorizontal,
 } from 'lucide-react';
-
-type TabId = 'lab' | 'diagnostics' | 'calibration' | 'readability' | 'science';
 
 const STORAGE_KEY = 'celestia-clearsight-profile-v1';
 const BASE_CANVAS_W = 448;
@@ -58,16 +66,38 @@ function loadLocalProfile() {
   }
 }
 
+function readCalibrationEnv(): PhysicalCalibrationEnv {
+  if (typeof window === 'undefined') {
+    return { dpr: 1, screenW: 1440, screenH: 900, visualViewportScale: 1 };
+  }
+  return {
+    dpr: window.devicePixelRatio || 1,
+    screenW: window.screen.width,
+    screenH: window.screen.height,
+    visualViewportScale: window.visualViewport ? window.visualViewport.scale : 1,
+  };
+}
+
 export const App: React.FC = () => {
   const initial = loadLocalProfile();
-  const [activeTab, setActiveTab] = useState<TabId>('lab');
+
+  // Primary navigation: consumer Experience Home by default, with 1-click access to Tune, Read Test & full Optical Lab
+  const [activeRoute, setActiveRoute] = useState<PrimaryRoute>('home');
+  const [labTab, setLabTab] = useState<LabSubTab>('compare');
   const [uiMode, setUiMode] = useState<'guided' | 'scientific'>('guided');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  // Celestia v4.0 appearance & accessibility state
+  const [appearance, setAppearance] = useState<AppearanceState>(() => loadInitialAppearance());
+
+  // Core optical & algorithm state (shared seamlessly between Experience Home & full Optical Lab)
   const [config, setConfig] = useState<OpticalConfig>(initial.config);
   const [algorithmId, setAlgorithmId] = useState<AlgorithmId>(initial.algorithmId);
   const [algoParams, setAlgoParams] = useState<AlgorithmParams>(initial.algoParams);
   const [calibrationMeta, setCalibrationMeta] = useState<CalibrationDeviceMeta | undefined>(
     initial.calibrationMeta
   );
+  const [calEnv, setCalEnv] = useState<PhysicalCalibrationEnv>(() => readCalibrationEnv());
 
   const [stimulusId, setStimulusId] = useState<StimulusId>('reading-safety');
   const [customText, setCustomText] = useState(
@@ -97,9 +127,67 @@ export const App: React.FC = () => {
 
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const workerRef = useRef<ComputeWorkerClient | null>(null);
+  const [workerClient, setWorkerClient] = useState<ComputeWorkerClient | null>(null);
   const latestRunSeqRef = useRef(0);
   const benchSeqRef = useRef(0);
   const sweepSeqRef = useRef(0);
+
+  // Apply Celestia appearance tokens to document root
+  useEffect(() => {
+    applyAppearanceToDocument(appearance, false);
+  }, []);
+
+  const handleUpdateAppearance = useCallback((patch: Partial<AppearanceState>) => {
+    setAppearance((prev) => {
+      const next: AppearanceState = { ...prev, ...patch };
+      next.resolvedSky = next.skyChoice === 'auto' ? resolveLocalSkyPhase() : next.skyChoice;
+      applyAppearanceToDocument(next, true);
+      return next;
+    });
+  }, []);
+
+  // Follow system color-scheme changes when themeChoice === 'auto' & pause animations when tab hidden
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSchemeChange = () => {
+      setAppearance((prev) => {
+        if (prev.themeChoice !== 'auto') return prev;
+        const next: AppearanceState = {
+          ...prev,
+          resolvedTheme: mq.matches ? 'dark' : 'light',
+        };
+        applyAppearanceToDocument(next, true);
+        return next;
+      });
+    };
+    const onVisibility = () => {
+      document.documentElement.classList.toggle('page-hidden', document.hidden);
+    };
+    mq.addEventListener('change', onSchemeChange);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      mq.removeEventListener('change', onSchemeChange);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Track screen size, DPR, and visualViewport zoom across the entire application
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncEnv = () => setCalEnv(readCalibrationEnv());
+    window.addEventListener('resize', syncEnv);
+    window.visualViewport?.addEventListener('resize', syncEnv);
+    return () => {
+      window.removeEventListener('resize', syncEnv);
+      window.visualViewport?.removeEventListener('resize', syncEnv);
+    };
+  }, []);
+
+  const calibrationStatus = useMemo(
+    () => evaluatePhysicalCalibrationStatus(config.displayPpi, calibrationMeta, calEnv),
+    [config.displayPpi, calibrationMeta, calEnv]
+  );
 
   const activeFingerprint = computeFullSessionFingerprint(config, algorithmId, algoParams);
   const activePreviewKey = `${activeFingerprint}|${stimulusId}|${simulateOtherEye ? '1' : '0'}|${stimulusId === 'custom-text' ? customText : ''}|${uploadedImage?.src ?? ''}`;
@@ -116,13 +204,15 @@ export const App: React.FC = () => {
     }
   }, [config, algorithmId, algoParams, calibrationMeta]);
 
-  // Initialize compute worker once
+  // Initialize multi-worker optical compute client once
   useEffect(() => {
     const client = new ComputeWorkerClient();
     workerRef.current = client;
+    setWorkerClient(client);
     return () => {
       client.dispose();
       workerRef.current = null;
+      setWorkerClient(null);
     };
   }, []);
 
@@ -145,14 +235,20 @@ export const App: React.FC = () => {
     if (!ctx) return null;
     const imgData = ctx.getImageData(0, 0, width, height);
     return { rgba: imgData.data, width, height };
-  }, [stimulusId, config.polarity, config.displayPpi, config.viewingDistanceCm, customText, uploadedImage]);
+  }, [
+    stimulusId,
+    config.polarity,
+    config.displayPpi,
+    config.viewingDistanceCm,
+    customText,
+    uploadedImage,
+  ]);
 
   // Recompute active stimulus & PSF off-thread with latest-wins coalescing
   useEffect(() => {
     const runSeq = ++latestRunSeqRef.current;
     const targetPreviewKey = activePreviewKey;
     const targetOpticalFp = computeOpticalFingerprint(config);
-    // Immediately abort any obsolete multi-second benchmark/sweep jobs on the analysis worker
     benchSeqRef.current++;
     sweepSeqRef.current++;
     workerRef.current?.cancelAnalysisJobs();
@@ -294,113 +390,53 @@ export const App: React.FC = () => {
   };
 
   const handleResetLocal = () => {
-    localStorage.removeItem(STORAGE_KEY);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
     setConfig(DEFAULT_OPTICAL_CONFIG);
     setAlgorithmId('csf-perceptual-admm');
     setAlgoParams(DEFAULT_ALGORITHM_PARAMS);
     setCalibrationMeta(undefined);
   };
 
+  const handleNavigate = (route: PrimaryRoute, nextLabTab?: LabSubTab) => {
+    setActiveRoute(route);
+    if (nextLabTab) setLabTab(nextLabTab);
+    window.scrollTo({ top: 0, behavior: appearance.motionPaused ? 'auto' : 'smooth' });
+  };
+
+  const previewStale = result !== null && (isComputing || resultKey !== activePreviewKey);
+
   return (
-    <div className="app-shell">
-      {/* Hidden offscreen source stimulus canvas shared cleanly across Lab & Diagnostics */}
-      <canvas ref={sourceCanvasRef} width={448} height={336} style={{ display: 'none' }} />
+    <div className="celestia-app">
+      <a className="skip-link" href="#main">
+        skip to content
+      </a>
 
-      {/* Top Header */}
-      <header className="app-header">
-        <div className="brand-block">
-          <div className="brand-mark">
-            <Eye size={20} />
-          </div>
-          <div>
-            <h1>Celestia ClearSight — Optical Lab</h1>
-            <p className="brand-sub">
-              Experimental computational vision accessibility research prototype • Local-first &amp; non-medical
-            </p>
-          </div>
-        </div>
+      {/* Atmospheric Celestia v4.0 Background Washes (compositor-safe radial gradients) */}
+      <div className="pastel-bg" aria-hidden="true" />
+      <div className="liquid-orb orb-pink" aria-hidden="true" />
+      <div className="liquid-orb orb-lav" aria-hidden="true" />
+      <div className="liquid-orb orb-gold" aria-hidden="true" />
 
-        <div className="header-right">
-          <span className="privacy-pill" title="All prescriptions, images, and test scores stay locally in your browser">
-            <Lock size={12} /> 100% Local Processing
-          </span>
+      {/* Hidden offscreen source stimulus canvas shared cleanly across Home, Lab & Diagnostics */}
+      <canvas ref={sourceCanvasRef} width={BASE_CANVAS_W} height={BASE_CANVAS_H} style={{ display: 'none' }} />
 
-          <div className="segmented" role="group" aria-label="Interface complexity mode">
-            <button
-              type="button"
-              className={uiMode === 'guided' ? 'active' : ''}
-              onClick={() => setUiMode('guided')}
-            >
-              <Compass size={14} /> Guided Mode
-            </button>
-            <button
-              type="button"
-              className={uiMode === 'scientific' ? 'active' : ''}
-              onClick={() => setUiMode('scientific')}
-            >
-              <FlaskConical size={14} /> Scientific Lab
-            </button>
-          </div>
-        </div>
-      </header>
+      <CelestiaNav
+        activeRoute={activeRoute}
+        onNavigate={(r) => handleNavigate(r)}
+        appearance={appearance}
+        onUpdateAppearance={handleUpdateAppearance}
+        calibrationStatus={calibrationStatus}
+      />
 
-      {/* Primary Workspace Navigation */}
-      <nav className="nav-tabs" aria-label="Optical Lab sections">
-        <button
-          type="button"
-          className={activeTab === 'lab' ? 'nav-tab active' : 'nav-tab'}
-          onClick={() => setActiveTab('lab')}
-        >
-          <Eye size={15} /> Optical Lab &amp; Compare
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'diagnostics' ? 'nav-tab active' : 'nav-tab'}
-          onClick={() => setActiveTab('diagnostics')}
-        >
-          <Activity size={15} /> PSF, MTF &amp; Benchmarks
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'calibration' ? 'nav-tab active' : 'nav-tab'}
-          onClick={() => setActiveTab('calibration')}
-        >
-          <Ruler size={15} /> Screen &amp; Eye Calibration
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'readability' ? 'nav-tab active' : 'nav-tab'}
-          onClick={() => setActiveTab('readability')}
-        >
-          <FlaskConical size={15} /> Uncorrected Readability Lab
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'science' ? 'nav-tab active' : 'nav-tab'}
-          onClick={() => setActiveTab('science')}
-        >
-          <BookOpen size={15} /> Science, Limits &amp; Android
-        </button>
-      </nav>
-
-      {/* Main Split Body */}
-      <div className="app-body">
-        <OpticalSidebar
-          uiMode={uiMode}
-          config={config}
-          onChangeConfig={setConfig}
-          algorithmId={algorithmId}
-          onChangeAlgorithm={setAlgorithmId}
-          algoParams={algoParams}
-          onChangeAlgoParams={setAlgoParams}
-          psf={psf}
-          onResetLocal={handleResetLocal}
-        />
-
-        <main className="main-content">
-          {workerError && (
-            <div className="callout-warn" style={{ marginBottom: 12 }}>
-              <AlertTriangle size={15} />
+      <main id="main" tabIndex={-1} className="celestia-main">
+        {workerError && (
+          <div className="global-notice-wrap">
+            <div className="callout-warn">
+              <AlertTriangle size={16} aria-hidden="true" />
               <span>
                 <strong>Compute notice:</strong> {workerError}
               </span>
@@ -412,53 +448,48 @@ export const App: React.FC = () => {
                 Dismiss
               </button>
             </div>
-          )}
+          </div>
+        )}
 
-          {activeTab === 'lab' && (
-            <LabWorkspace
-              config={config}
-              algorithmId={algorithmId}
-              algoParams={algoParams}
-              stimulusId={stimulusId}
-              onChangeStimulus={setStimulusId}
-              customText={customText}
-              onChangeCustomText={setCustomText}
-              uploadedImage={uploadedImage}
-              onUploadImage={setUploadedImage}
-              sourceCanvasRef={sourceCanvasRef}
-              result={result}
-              psf={psf}
-              isComputing={isComputing}
-              previewStale={result !== null && (isComputing || resultKey !== activePreviewKey)}
-              simulateOtherEye={simulateOtherEye}
-              onToggleOtherEye={setSimulateOtherEye}
-            />
-          )}
+        {/* ROUTE 1: CONSUMER EXPERIENCE HOME */}
+        {activeRoute === 'home' && (
+          <ExperienceHome
+            config={config}
+            onChangeConfig={setConfig}
+            algorithmId={algorithmId}
+            onChangeAlgorithm={setAlgorithmId}
+            algoParams={algoParams}
+            onChangeAlgoParams={setAlgoParams}
+            stimulusId={stimulusId}
+            onChangeStimulus={setStimulusId}
+            customText={customText}
+            onChangeCustomText={setCustomText}
+            sourceCanvasRef={sourceCanvasRef}
+            result={result}
+            psf={psf}
+            isComputing={isComputing}
+            previewStale={previewStale}
+            calibrationStatus={calibrationStatus}
+            onNavigate={handleNavigate}
+          />
+        )}
 
-          {activeTab === 'diagnostics' && (
-            <DiagnosticsWorkspace
-              config={config}
-              psf={psf}
-              algorithmId={algorithmId}
-              algoParams={algoParams}
-              benchmarkRows={benchmarkRows}
-              benchmarkMeta={benchmarkMeta}
-              benchmarkStale={
-                benchmarkFingerprint !== null && benchmarkFingerprint !== activeFingerprint
-              }
-              isBenchmarking={isBenchmarking}
-              onRunBenchmarkAll={handleRunBenchmarkAll}
-              sensitivityAxis={sensitivityAxis}
-              sensitivityPoints={sensitivityPoints}
-              sensitivityStale={
-                sensitivityFingerprint !== null && sensitivityFingerprint !== activeFingerprint
-              }
-              isSweeping={isSweeping}
-              onRunSensitivitySweep={handleRunSensitivitySweep}
-            />
-          )}
+        {/* ROUTE 2: GUIDED SCREEN & EYE CALIBRATION (TUNE) */}
+        {activeRoute === 'tune' && (
+          <div className="route-container">
+            <header className="route-header">
+              <div>
+                <p className="eyebrow">✦ Screen &amp; Eye Tuning</p>
+                <h1 className="route-title">
+                  calibrate <em>your display &amp; filter.</em>
+                </h1>
+              </div>
+              <p className="route-subtitle">
+                Match a physical card for exact 1:1 angular pixel density, then preview candidate
+                residual defocus tiles with your active optical filter.
+              </p>
+            </header>
 
-          {activeTab === 'calibration' && (
             <CalibrationWorkspace
               config={config}
               onChangeConfig={setConfig}
@@ -466,30 +497,211 @@ export const App: React.FC = () => {
               onChangeAlgorithm={setAlgorithmId}
               algoParams={algoParams}
               calibrationMeta={calibrationMeta}
+              calibrationStatus={calibrationStatus}
               onSaveCalibrationMeta={setCalibrationMeta}
+              workerClient={workerClient}
             />
-          )}
+          </div>
+        )}
 
-          {activeTab === 'readability' && (
+        {/* ROUTE 3: UNCORRECTED HUMAN READABILITY LAB (READ TEST) */}
+        {activeRoute === 'read' && (
+          <div className="route-container">
+            <header className="route-header">
+              <div>
+                <p className="eyebrow">✦ Human Evaluation</p>
+                <h1 className="route-title">
+                  uncorrected <em>readability lab.</em>
+                </h1>
+              </div>
+              <p className="route-subtitle">
+                Simulated retinal metrics do not prove easier reading. Test blinded Landolt C letter
+                recognition and timed 60-character sentences directly without glasses.
+              </p>
+            </header>
+
             <ReadabilityWorkspace
               config={config}
               psf={psf}
               psfFingerprint={psfOpticalFingerprint}
               algoParams={algoParams}
+              calibrationStatus={calibrationStatus}
+              onOpenCalibration={() => handleNavigate('tune')}
+              workerClient={workerClient}
             />
-          )}
+          </div>
+        )}
 
-          {activeTab === 'science' && <ScienceWorkspace />}
-        </main>
-      </div>
+        {/* ROUTE 4: COMPLETE OPTICAL LAB (ALL SCIENTIFIC WORKSPACES & CONTROLS PRESERVED) */}
+        {activeRoute === 'lab' && (
+          <div className="lab-container">
+            <div className="lab-top-shell silk-glass">
+              <div className="lab-top-left">
+                <div>
+                  <p className="eyebrow" style={{ marginBottom: 4 }}>
+                    ✦ Scientific Workbench
+                  </p>
+                  <h1 className="lab-heading">
+                    ClearSight <em>Optical Lab</em>
+                  </h1>
+                </div>
 
-      {/* Honest Non-Medical Disclaimer Footer */}
-      <footer className="app-footer">
-        <span>
-          <strong>Experimental Accessibility Research Aid:</strong> Celestia ClearSight does not
-          diagnose or treat eye disease and does not replace prescribed eyeglasses or contact lenses.
-        </span>
-        <span>All prescriptions, images, and test data remain strictly local in your browser.</span>
+                <div className="lab-subtabs" role="tablist" aria-label="Optical Lab sections">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={labTab === 'compare'}
+                    className={`lab-subtab ${labTab === 'compare' ? 'active' : ''}`}
+                    onClick={() => setLabTab('compare')}
+                  >
+                    <Eye size={15} aria-hidden="true" /> Compare &amp; WebGL2
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={labTab === 'diagnostics'}
+                    className={`lab-subtab ${labTab === 'diagnostics' ? 'active' : ''}`}
+                    onClick={() => setLabTab('diagnostics')}
+                  >
+                    <Activity size={15} aria-hidden="true" /> PSF, MTF &amp; Benchmarks
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={labTab === 'science'}
+                    className={`lab-subtab ${labTab === 'science' ? 'active' : ''}`}
+                    onClick={() => setLabTab('science')}
+                  >
+                    <BookOpen size={15} aria-hidden="true" /> Science, Limits &amp; Android
+                  </button>
+                </div>
+              </div>
+
+              <div className="lab-top-right">
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm mobile-sidebar-toggle"
+                  aria-expanded={mobileSidebarOpen}
+                  onClick={() => setMobileSidebarOpen((v) => !v)}
+                >
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  <span>{mobileSidebarOpen ? 'Hide Parameters' : 'Optical Parameters'}</span>
+                </button>
+
+                <span className="privacy-pill" title="All prescriptions, images, and test scores stay locally in your browser">
+                  <Lock size={12} aria-hidden="true" /> 100% Local
+                </span>
+
+                <div className="segmented" role="group" aria-label="Optical sidebar detail level">
+                  <button
+                    type="button"
+                    className={uiMode === 'guided' ? 'active' : ''}
+                    onClick={() => setUiMode('guided')}
+                  >
+                    <Compass size={14} aria-hidden="true" /> Guided
+                  </button>
+                  <button
+                    type="button"
+                    className={uiMode === 'scientific' ? 'active' : ''}
+                    onClick={() => setUiMode('scientific')}
+                  >
+                    <FlaskConical size={14} aria-hidden="true" /> Scientific
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="app-body">
+              <div className={`sidebar-wrap ${mobileSidebarOpen ? 'is-open' : ''}`}>
+                <OpticalSidebar
+                  uiMode={uiMode}
+                  config={config}
+                  onChangeConfig={setConfig}
+                  algorithmId={algorithmId}
+                  onChangeAlgorithm={setAlgorithmId}
+                  algoParams={algoParams}
+                  onChangeAlgoParams={setAlgoParams}
+                  psf={psf}
+                  onResetLocal={handleResetLocal}
+                />
+              </div>
+
+              <div className="main-content">
+                {labTab === 'compare' && (
+                  <LabWorkspace
+                    config={config}
+                    algorithmId={algorithmId}
+                    algoParams={algoParams}
+                    stimulusId={stimulusId}
+                    onChangeStimulus={setStimulusId}
+                    customText={customText}
+                    onChangeCustomText={setCustomText}
+                    uploadedImage={uploadedImage}
+                    onUploadImage={setUploadedImage}
+                    sourceCanvasRef={sourceCanvasRef}
+                    result={result}
+                    psf={psf}
+                    isComputing={isComputing}
+                    previewStale={previewStale}
+                    calibrationStatus={calibrationStatus}
+                    onOpenCalibration={() => handleNavigate('tune')}
+                    simulateOtherEye={simulateOtherEye}
+                    onToggleOtherEye={setSimulateOtherEye}
+                  />
+                )}
+
+                {labTab === 'diagnostics' && (
+                  <DiagnosticsWorkspace
+                    config={config}
+                    psf={psf}
+                    algorithmId={algorithmId}
+                    algoParams={algoParams}
+                    benchmarkRows={benchmarkRows}
+                    benchmarkMeta={benchmarkMeta}
+                    benchmarkStale={
+                      benchmarkFingerprint !== null && benchmarkFingerprint !== activeFingerprint
+                    }
+                    isBenchmarking={isBenchmarking}
+                    onRunBenchmarkAll={handleRunBenchmarkAll}
+                    sensitivityAxis={sensitivityAxis}
+                    sensitivityPoints={sensitivityPoints}
+                    sensitivityStale={
+                      sensitivityFingerprint !== null && sensitivityFingerprint !== activeFingerprint
+                    }
+                    isSweeping={isSweeping}
+                    onRunSensitivitySweep={handleRunSensitivitySweep}
+                  />
+                )}
+
+                {labTab === 'science' && <ScienceWorkspace />}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <footer className="site-footer">
+        <div className="footer-row">
+          <span className="footer-brand">
+            <span className="brand-star" aria-hidden="true">
+              ✦
+            </span>
+            <span>celestia clearsight.</span>
+          </span>
+          <span className="footer-meta">
+            Experimental vision accessibility aid · 100% local processing · Not a medical device or
+            replacement for prescribed eyewear.
+          </span>
+          <button
+            type="button"
+            className="back-top"
+            onClick={() =>
+              window.scrollTo({ top: 0, behavior: appearance.motionPaused ? 'auto' : 'smooth' })
+            }
+          >
+            back to top ↑
+          </button>
+        </div>
       </footer>
     </div>
   );

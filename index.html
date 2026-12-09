@@ -2,12 +2,43 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Celestia ClearSight — Optical Lab</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Celestia ClearSight — Personalised Optical Accessibility</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f3eff7" id="themeColor" />
     <meta
       name="description"
-      content="Experimental personalized computational vision accessibility research prototype for refractive and focusing impairments."
+      content="Experimental personalised optical pre-compensation and computational vision accessibility research studio for refractive and focusing impairments."
     />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>"
+    />
+    <script>
+      /* Set Celestia appearance before CSS paints to prevent theme flash. */
+      (() => {
+        const root = document.documentElement;
+        root.classList.add('palette-instant');
+        let mode = 'auto';
+        let contrast = 'standard';
+        try {
+          const savedMode = localStorage.getItem('celestia-theme-mode');
+          if (savedMode === 'light' || savedMode === 'dark') mode = savedMode;
+          const savedContrast = localStorage.getItem('celestia-clearsight-contrast');
+          if (savedContrast === 'high') contrast = 'high';
+        } catch {
+          /* Ignore storage restrictions in private tabs. */
+        }
+        const dark =
+          mode === 'dark' ||
+          (mode !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        root.dataset.theme = dark ? 'dark' : 'light';
+        if (contrast === 'high') root.dataset.contrast = 'high';
+        const meta = document.getElementById('themeColor');
+        if (meta) meta.setAttribute('content', dark ? '#211e30' : '#f3eff7');
+        requestAnimationFrame(() => root.classList.remove('palette-instant'));
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

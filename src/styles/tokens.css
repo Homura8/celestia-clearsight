@@ -1,0 +1,259 @@
+/* Celestia ClearSight — Canonical Celestia Design Language v4.0 Tokens
+ * Identity: Frosted Observatory · Luminous Silk Glass (adapted for vision accessibility)
+ */
+
+/* Self-hosted Quicksand (SIL OFL — see public/fonts/quicksand-OFL.txt) */
+@font-face {
+  font-family: 'Quicksand';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/quicksand-400.woff') format('woff');
+}
+@font-face {
+  font-family: 'Quicksand';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/quicksand-500.woff') format('woff');
+}
+@font-face {
+  font-family: 'Quicksand';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/quicksand-600.woff') format('woff');
+}
+@font-face {
+  font-family: 'Quicksand';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/quicksand-700.woff') format('woff');
+}
+
+/* Registered custom properties for smooth theme/sky transitions when :root.sky-transitioning is active */
+@property --bg-1 { syntax: '<color>'; inherits: true; initial-value: #f9eee8; }
+@property --bg-2 { syntax: '<color>'; inherits: true; initial-value: #f3eff7; }
+@property --bg-3 { syntax: '<color>'; inherits: true; initial-value: #e9eef8; }
+@property --text-main { syntax: '<color>'; inherits: true; initial-value: #332b42; }
+@property --text-muted { syntax: '<color>'; inherits: true; initial-value: #564c66; }
+@property --accent { syntax: '<color>'; inherits: true; initial-value: #6b5682; }
+@property --accent-strong { syntax: '<color>'; inherits: true; initial-value: #473659; }
+@property --orb-pink { syntax: '<color>'; inherits: true; initial-value: #e9bccd; }
+@property --orb-lav { syntax: '<color>'; inherits: true; initial-value: #c0b2e4; }
+@property --orb-gold { syntax: '<color>'; inherits: true; initial-value: #e7cde1; }
+@property --sky-tint { syntax: '<color>'; inherits: true; initial-value: #c6b4e0; }
+@property --glass-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255, 253, 255, 0.76); }
+@property --glass-rim { syntax: '<color>'; inherits: true; initial-value: rgba(255, 255, 255, 0.94); }
+@property --glass-shadow { syntax: '<color>'; inherits: true; initial-value: rgba(75, 52, 108, 0.08); }
+@property --line { syntax: '<color>'; inherits: true; initial-value: rgba(82, 62, 110, 0.16); }
+@property --surface-solid { syntax: '<color>'; inherits: true; initial-value: #fbf9fd; }
+@property --orb-opacity { syntax: '<number>'; inherits: true; initial-value: 0.42; }
+
+:root {
+  color-scheme: light;
+
+  /* Core Celestia v4.0 Light Baseline (ink nudged for >=7:1 pre-compensation legibility) */
+  --bg-1: #f9eee8;
+  --bg-2: #f3eff7;
+  --bg-3: #e9eef8;
+  --text-main: #332b42;
+  --text-muted: #564c66;
+  --accent: #6b5682;
+  --accent-strong: #473659;
+
+  --orb-pink: #e9bccd;
+  --orb-lav: #c0b2e4;
+  --orb-gold: #e7cde1;
+  --sky-tint: #c6b4e0;
+  --orb-opacity: 0.40;
+
+  --glass-bg: rgba(255, 253, 255, 0.76);
+  --glass-rim: rgba(255, 255, 255, 0.95);
+  --glass-shadow: rgba(75, 52, 108, 0.08);
+  --line: rgba(82, 62, 110, 0.16);
+  --surface-solid: #fbf9fd;
+
+  /* Silk Glass semantic surface aliases */
+  --surface-silk: linear-gradient(
+    142deg,
+    color-mix(in srgb, var(--glass-bg) 96%, #ffffff 10%),
+    color-mix(in srgb, var(--glass-bg) 86%, var(--sky-tint) 14%)
+  );
+  --surface-quiet: color-mix(in srgb, var(--surface-solid) 68%, transparent);
+  --surface-quiet-hover: color-mix(in srgb, var(--surface-solid) 86%, transparent);
+  --border-silk: color-mix(in srgb, var(--glass-rim) 78%, var(--accent) 22%);
+  --border-strong: color-mix(in srgb, var(--accent) 42%, var(--glass-rim));
+  --shadow-silk:
+    0 20px 50px var(--glass-shadow),
+    0 2px 10px color-mix(in srgb, var(--accent) 7%, transparent),
+    inset 0 1px 0 var(--glass-rim),
+    inset 1px 0 0 color-mix(in srgb, var(--glass-rim) 55%, transparent);
+  --shadow-lift:
+    0 26px 60px color-mix(in srgb, var(--accent) 14%, var(--glass-shadow)),
+    inset 0 1px 0 var(--glass-rim);
+
+  /* Semantic optical feedback tokens (WCAG AA+ on light Silk Glass) */
+  --ok: #1b6b47;
+  --ok-soft: rgba(27, 107, 71, 0.11);
+  --ok-border: rgba(27, 107, 71, 0.30);
+  --warn: #8c4d0f;
+  --warn-soft: rgba(180, 104, 24, 0.12);
+  --warn-border: rgba(180, 104, 24, 0.34);
+  --danger: #a42636;
+  --danger-soft: rgba(164, 38, 54, 0.11);
+  --danger-border: rgba(164, 38, 54, 0.34);
+  --info-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --info-border: color-mix(in srgb, var(--accent) 30%, transparent);
+
+  /* Backwards-compatible aliases used by scientific workspaces */
+  --bg: var(--bg-2);
+  --surface: var(--surface-solid);
+  --surface-alt: var(--surface-quiet);
+  --fg: var(--text-main);
+  --fg-muted: var(--text-muted);
+  --border: var(--line);
+  --accent-soft: var(--info-soft);
+  --accent-border: var(--info-border);
+
+  /* Typography */
+  --font-sans: 'Quicksand', ui-rounded, 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: 'Iowan Old Style', 'Palatino Linotype', 'Palatino', Georgia, 'Times New Roman', serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* 4px-rooted spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+
+  /* Radius scale */
+  --radius-sm: 14px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-xl: 28px;
+  --radius-pill: 999px;
+  --radius: var(--radius-md);
+
+  /* Layout & motion */
+  --content-max: 1120px;
+  --lab-max: 1420px;
+  --nav-max: 1160px;
+  --nav-height: 66px;
+  --anchor-offset: 92px;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Arm @property interpolation ONLY during explicit theme/sky toggles for Safari/ProMotion performance */
+:root.sky-transitioning {
+  transition:
+    --bg-1 0.8s ease, --bg-2 0.8s ease, --bg-3 0.8s ease,
+    --text-main 0.45s ease, --text-muted 0.45s ease,
+    --accent 0.65s ease, --accent-strong 0.65s ease,
+    --orb-pink 0.85s ease, --orb-lav 0.85s ease, --orb-gold 0.85s ease, --orb-opacity 0.85s ease,
+    --sky-tint 0.8s ease,
+    --glass-bg 0.7s ease, --glass-rim 0.7s ease, --glass-shadow 0.7s ease,
+    --line 0.7s ease, --surface-solid 0.7s ease;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-1: #252132;
+  --bg-2: #211e30;
+  --bg-3: #20273a;
+  --text-main: #f2edf8;
+  --text-muted: #c9bfd7;
+  --accent: #cdb8e8;
+  --accent-strong: #e6d6f5;
+
+  --orb-pink: #6a435e;
+  --orb-lav: #534374;
+  --orb-gold: #58455f;
+  --sky-tint: #9f94ca;
+  --orb-opacity: 0.44;
+
+  --glass-bg: rgba(44, 38, 60, 0.84);
+  --glass-rim: rgba(237, 222, 255, 0.20);
+  --glass-shadow: rgba(8, 4, 20, 0.28);
+  --line: rgba(220, 204, 242, 0.18);
+  --surface-solid: #2f293d;
+
+  --ok: #7be0ab;
+  --ok-soft: rgba(123, 224, 171, 0.14);
+  --ok-border: rgba(123, 224, 171, 0.34);
+  --warn: #f6c478;
+  --warn-soft: rgba(246, 196, 120, 0.14);
+  --warn-border: rgba(246, 196, 120, 0.34);
+  --danger: #f598a4;
+  --danger-soft: rgba(245, 152, 164, 0.15);
+  --danger-border: rgba(245, 152, 164, 0.38);
+}
+
+/* ClearSight High-Contrast Accessibility Mode (user toggle OR system prefers-contrast: more) */
+:root[data-contrast='high'] {
+  --text-main: #120d1c;
+  --text-muted: #2d243d;
+  --accent: #3d245c;
+  --accent-strong: #23113b;
+  --glass-bg: #ffffff;
+  --surface-solid: #ffffff;
+  --surface-silk: #ffffff;
+  --surface-quiet: #f4f1f8;
+  --line: rgba(26, 18, 42, 0.45);
+  --border-silk: #2d243d;
+  --border-strong: #120d1c;
+  --orb-opacity: 0.12;
+  --ok: #0d5434;
+  --warn: #733a00;
+  --danger: #8f1122;
+}
+
+:root[data-theme='dark'][data-contrast='high'] {
+  --text-main: #ffffff;
+  --text-muted: #ebe4f5;
+  --accent: #e5d2ff;
+  --accent-strong: #f6eeff;
+  --glass-bg: #171321;
+  --surface-solid: #171321;
+  --surface-silk: #171321;
+  --surface-quiet: #231d32;
+  --line: rgba(240, 232, 255, 0.48);
+  --border-silk: #d8c8f0;
+  --border-strong: #ffffff;
+  --orb-opacity: 0.10;
+  --ok: #92f5c0;
+  --warn: #ffd58e;
+  --danger: #ffb3be;
+}
+
+/* Progressive Display P3 luminous washes for wide-gamut displays */
+@media (color-gamut: p3) {
+  @supports (color: color(display-p3 1 1 1)) {
+    :root {
+      --orb-pink: color(display-p3 0.91 0.73 0.81);
+      --orb-lav: color(display-p3 0.75 0.69 0.90);
+    }
+    :root[data-theme='dark'] {
+      --orb-pink: color(display-p3 0.44 0.25 0.38);
+      --orb-lav: color(display-p3 0.33 0.26 0.47);
+    }
+  }
+}
+
+/* Suppress initial load flash before theme resolves */
+:root.palette-instant,
+.palette-instant *,
+.palette-instant *::before,
+.palette-instant *::after {
+  transition: none !important;
+}

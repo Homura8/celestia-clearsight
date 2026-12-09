@@ -1,8 +1,10 @@
-# Celestia ClearSight — Optical Lab
+# Celestia ClearSight
 
-> **Experimental Accessibility Research Prototype:** Celestia ClearSight is an experimental computational vision accessibility research tool. It is **not** a medical device, does not diagnose or treat ocular conditions, and does **not** replace prescribed eyeglasses, contact lenses, or professional eye care. All prescriptions, screenshots, uploaded images, and reading-test records remain strictly local in your browser.
+> **Experimental Accessibility Research Prototype:** Celestia ClearSight is an experimental computational vision accessibility application and optical research lab. It is **not** a medical device, does not diagnose or treat ocular conditions, and does **not** replace prescribed eyeglasses, contact lenses, or professional eye care. All prescriptions, screenshots, uploaded images, and reading-test records remain strictly local in your browser.
 
 **Celestia ClearSight** investigates whether personalised, software-only optical pre-compensation on ordinary consumer displays can genuinely improve readability for people with refractive and focusing impairments—covering **myopia**, **hyperopia**, **presbyopia**, **regular astigmatism**, and their **combinations**—and honestly compares optical pre-compensation against conventional accessibility adaptations (magnification, bold/wider typography, positive polarity, high contrast, and unsharp masking) before investing in a real-time Android accessibility filter.
+
+Designed around **Celestia Design Language v4.0** (*Frosted Observatory · Luminous Silk Glass*) adapted for pre-compensation legibility, ClearSight welcomes everyday visitors with an approachable **Consumer Experience** (plain-language focus presets, live 1:1 direct comparison, and interactive calibration) while preserving every advanced workspace, algorithm, and diagnostic inside the **ClearSight Optical Lab**.
 
 ---
 
@@ -14,20 +16,23 @@
 # 1. Install dependencies
 npm install
 
-# 2. Launch the interactive ClearSight Optical Lab (desktop & mobile responsive)
+# 2. Launch Celestia ClearSight (Consumer Experience + Optical Lab)
 npm run dev
 
-# 3. Run the analytical physics & scientific regression test suite (37 tests)
+# 3. Run the analytical physics & scientific regression unit tests (38 tests)
 npm test
 
 # 4. Run the independent Python end-to-end cross-validation (22 checks: equations, 2D PSF, conv/adjoint, reflect-box projection, PGD vs ADMM)
 python3 scripts/cross_validate_reference.py
 
-# 5. Run the reproducible 3-stimulus × 6-condition × 9-algorithm optical benchmark
-npm run benchmark
-
-# 6. Typecheck and build production bundle
+# 5. Typecheck and build production bundle
 npm run build
+
+# 6. Run the automated Playwright browser regression suite (8 tests: physical canvas geometry, split view, calibration lifecycle, 390px mobile, WebGL2 GPU parity)
+npm run test:e2e
+
+# 7. Run the reproducible 3-stimulus × 6-condition × 9-algorithm optical benchmark
+npm run benchmark
 ```
 
 ---
@@ -57,13 +62,15 @@ All methods output physically valid display signals strictly in linear `[0, 1]` 
 - **Mode-Anchored Tone-Mapped Deconvolution (`ji-tonemap`)**: Ji et al. (CVPR 2014)-inspired smooth tanh shoulder adaptation illustrating the contrast–ringing trade-off.
 - **Conventional Accessibility Baselines**: Non-personalized **Unsharp Mask**, **High-Contrast Boost**, plus live **Bold + Wider Tracking**, **1.32× Magnified Typography**, and **Positive vs. Negative Polarity** comparisons.
 
-### 3. Five Interactive Lab Workspaces (`src/ui/`)
-Switchable between **Guided Mode** (plain-language presets & essential controls) and **Scientific Lab Mode** (full clinical, Zernike HOA, PSF model, and solver controls):
-1. **Optical Lab & Compare**: Retinal Simulation 4-Up (with optional Fellow-Eye binocular mismatch simulation), Direct Real-Eye Uncorrected Viewing (vs. Bold/Magnified baselines), Split Curtain, Live WebGL2 GPU mode, 5 procedural test stimuli (including high-risk dosages/digits & multilingual text), custom text, and 100%-local image upload.
-2. **PSF, MTF & Benchmarks**: Linear/Log/RGB 2D PSF viewer, SVG MTF & Barten CSF plot with **First OTF Zero Crossing** marker, one-click 9-algorithm comparison table, and **Parameter Mismatch Robustness Sweeps** (defocus ±0.75 D, distance ±15 cm, pupil ±1.5 mm).
-3. **Screen & Eye Calibration**: ISO/IEC 7810 ID-1 credit-card physical PPI/PPD calibrator (supporting both 85.60 mm long edge and smartphone-friendly 53.98 mm short edge with browser-zoom and device-change alerts), Astigmatism Clock-Dial orientation cue with explicit test-cylinder slider, Duochrome red–green directional cue, and live 5-diopter sweep rendered with your exact active personalized filter pipeline.
-4. **Uncorrected Readability Lab (Human Evaluation)**: Counterbalanced, blinded **4AFC Landolt C** (5 i.i.d. uniform trials/level in 0.15 logMAR steps, censoring & display-limit scoring on actual rendered angular size, post-run comfort) and **MNREAD-Style Continuous Reading Assessment** (40 unique 60-character sentences, masked until filtered pixels paint, unclipped scrollable 1:1 canvases, actual rendered x-height scoring, ClearSight Experimental Speed Index clearly separated from clinical Calabrèse 2016 ACC `0.4–1.3 logMAR at 40 cm`, and immutable per-run optical snapshots) with local JSON export.
-5. **Science, Limits & Android**: Concise in-app reference of optical equations, physical limits, literature findings, and Android portability blueprint.
+### 3. Consumer Experience & Complete Optical Lab (`src/ui/`, `src/theme/`, `src/styles/`)
+Built with **Celestia Design Language v4.0** (self-hosted `Quicksand` 400–700, warm editorial italic accents, adaptive Dawn/Day/Dusk/Night Light & Dark skies, first-class **High-Contrast mode**, `>= 12px` UI copy, `>= 44px` touch targets, and full `prefers-reduced-motion` / `prefers-reduced-transparency` / `prefers-contrast` / `forced-colors` fallbacks):
+1. **Consumer Experience (`experience`)**: Approachable entry with plain-language blur presets ("Soft at arm's length", "Blurry phone up close", "Directional letter smear", "Strained near reading", "Combined focus & axis blur"), simple prescription sliders, fair side-by-side comparison against **Bold + Wider Letter Spacing**, **1.32× Larger Text**, and **Generic Unsharp Mask**, live 1:1 Direct View & Simulated Retinal Curtain, and honest optical-limit explanations.
+2. **Screen & Eye Calibration (`tune`)**: ISO/IEC 7810 ID-1 credit-card physical PPI/PPD calibrator (85.60 mm long edge and smartphone-friendly 53.98 mm short edge with application-wide validity tracking across zoom, display/DPR changes, and manual PPI overrides), keyboard-accessible Astigmatism Clock-Dial with explicit test-cylinder slider, Duochrome red–green directional cue, and progressive off-thread 5-diopter sweep rendered with your exact active personalized filter pipeline.
+3. **Uncorrected Readability Lab (`read test`)**: Counterbalanced, blinded **4AFC Landolt C** (5 i.i.d. uniform trials/level in 0.15 logMAR steps, censoring & display-limit scoring on actual rendered angular size, post-run comfort) and **MNREAD-Style Continuous Reading Assessment** (40 unique 60-character sentences, masked until off-thread filtered pixels paint, unclipped scrollable 1:1 `content-box` canvases, actual rendered x-height scoring, ClearSight Experimental Speed Index clearly separated from clinical Calabrèse 2016 ACC `0.4–1.3 logMAR at 40 cm`, and immutable per-run optical snapshots) with local JSON export.
+4. **ClearSight Optical Lab (`optical lab` — Guided & Scientific Modes)**:
+   - **Compare & WebGL2**: Retinal Simulation 4-Up (with optional Fellow-Eye binocular mismatch simulation), Direct Real-Eye Uncorrected Viewing (vs. Bold/Magnified baselines), Split Curtain, Live WebGL2 GPU mode, 5 procedural test stimuli (including high-risk dosages/digits & multilingual text), custom text, and 100%-local image upload.
+   - **PSF, MTF & Benchmarks**: Linear/Log/RGB 2D PSF viewer, SVG MTF & Barten CSF plot with **First OTF Zero Crossing** marker, one-click 9-algorithm comparison table, and **Parameter Mismatch Robustness Sweeps** (defocus ±0.75 D, distance ±15 cm, pupil ±1.5 mm).
+   - **Science, Limits & Android**: Concise in-app reference of optical equations, physical limits, literature findings, and Android portability blueprint.
 
 ---
 
@@ -71,15 +78,22 @@ Switchable between **Guided Mode** (plain-language presets & essential controls)
 
 ```text
 celestia-clearsight/
+├── AGENTS.md            # Durable contributor & coding-agent guidance (scientific, a11y, Celestia v4.0 invariants)
+├── public/fonts/        # Self-hosted Quicksand (400–700, SIL OFL) — zero external font CDNs
 ├── src/
-│   ├── optics/          # Pure TS optical physics (Rx, vertex, power vectors, Zernike, LCA, CSF, FFT, PSF/MTF)
+│   ├── optics/          # Pure TS optical physics (Rx, vertex, power vectors, Zernike, LCA, CSF, FFT, PSF/MTF, calibration)
 │   ├── algorithms/      # Linear-light convolution, ADMM solvers, Wiener, Ji, compact FIR, baselines
 │   ├── gpu/             # WebGL2 single-pass linear-light real-time shader + GPU/CPU parity self-test
 │   ├── metrics/         # Retinal PSNR/SSIM/CSF-error/Edge/Contrast/Ringing, mismatch sweeps, 4AFC & MNREAD scoring
 │   ├── stimuli/         # Procedural text/dosage, mobile UI, Sloan/Landolt C, Siemens Star, natural scene
-│   ├── worker/          # Dual-worker pipeline (latest-wins preview worker + cancellable analysis worker)
-│   └── ui/components/   # Dual-mode Optical Lab UI workspaces
-├── tests/               # Analytical optics validation (23 tests) & algorithm/psychophysics tests (14 tests)
+│   ├── worker/          # Multi-worker pipeline (latest-wins preview + cancellable analysis/sweep + frozen trial worker)
+│   ├── theme/           # Celestia v4.0 appearance controller (Light/Dark, Dawn/Day/Dusk/Night, High Contrast, motion)
+│   ├── styles/          # Canonical Celestia v4.0 design tokens adapted for pre-compensation legibility
+│   └── ui/components/   # Consumer Experience, Silk Glass nav/popover, Calibration, Readability Lab & Optical Lab
+├── tests/
+│   ├── optics.test.ts   # Analytical optics & calibration-status validation (24 tests)
+│   ├── algorithms.test.ts # Algorithm physicality, convergence & psychophysics tests (14 tests)
+│   └── e2e/             # Automated Playwright browser regression suite (8 tests)
 ├── scripts/
 │   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)
 │   └── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition × 9-algorithm benchmark CLI
@@ -92,6 +106,7 @@ celestia-clearsight/
 
 ## Key Documentation
 
+- **Contributor & Agent Architecture Guidance**: [AGENTS.md](AGENTS.md)
 - **Scientific Analysis, Validation & Limitations**: [docs/RESEARCH_AND_VALIDATION.md](docs/RESEARCH_AND_VALIDATION.md)
 - **Future Android Portability Architecture**: [docs/ANDROID_ARCHITECTURE.md](docs/ANDROID_ARCHITECTURE.md)
 
@@ -99,5 +114,6 @@ celestia-clearsight/
 
 ## External Resources & Licensing Verification
 
+- **Self-Hosted Typography**: `Quicksand` (`400–700`, **SIL Open Font License 1.1**, license text in `public/fonts/quicksand-OFL.txt`) is bundled locally with zero third-party CDN requests.
 - **PyOLimp** (`pyolimp/pyolimp`, verified **MIT License**) and **ChromaCorrect** (`complight/ChromaCorrect`, verified **MIT License**) were inspected as scientific reference implementations and critically audited (see [docs/RESEARCH_AND_VALIDATION.md](docs/RESEARCH_AND_VALIDATION.md) for documented optical discrepancies discovered during review).
 - All optical physics, FFT, solver, shader, metric, and UI code in Celestia ClearSight was authored independently from first principles with zero external optical or neural-weight dependencies.

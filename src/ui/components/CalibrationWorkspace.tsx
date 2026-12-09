@@ -13,11 +13,13 @@ import {
   linearRgbToRgba,
   OpticalConfig,
   OpticalModelReliability,
+  PhysicalCalibrationStatus,
   resolveCalibrationAlgorithm,
   rgbaToLinearRgb,
   verifyCalibrationResidualMD,
 } from '../../optics';
 import { CalibrationDeviceMeta } from '../../optics/profileValidation';
+import { ComputeWorkerClient, SupersededRequestError } from '../../worker/client';
 import { AlertTriangle, CheckCircle2, Crosshair, Ruler, SlidersHorizontal } from 'lucide-react';
 
 interface CalibrationWorkspaceProps {
@@ -27,7 +29,9 @@ interface CalibrationWorkspaceProps {
   onChangeAlgorithm: (id: AlgorithmId) => void;
   algoParams: AlgorithmParams;
   calibrationMeta?: CalibrationDeviceMeta;
+  calibrationStatus: PhysicalCalibrationStatus;
   onSaveCalibrationMeta: (meta: CalibrationDeviceMeta) => void;
+  workerClient: ComputeWorkerClient | null;
 }
 
 const CARD_LONG_MM = 85.6; // ISO/IEC 7810 ID-1 standard credit/ID card long edge
@@ -50,7 +54,9 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   onChangeAlgorithm,
   algoParams,
   calibrationMeta,
+  calibrationStatus,
   onSaveCalibrationMeta,
+  workerClient,
 }) => {
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1024
@@ -101,21 +107,19 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   const [selectedSweepD, setSelectedSweepD] = useState<number | null>(null);
   const [appliedBanner, setAppliedBanner] = useState<string | null>(null);
   const [patchDiags, setPatchDiags] = useState<Record<number, PatchDiagnostics>>({});
+  const [isUpdatingSweep, setIsUpdatingSweep] = useState<boolean>(Boolean(workerClient));
 
   const sweepCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
+  const sweepSeqRef = useRef(0);
   const candidateDiopters = [0.0, 0.5, 1.0, 1.5, 2.0];
 
   const derivedPpi = Math.max(MIN_PPI, Math.min(MAX_PPI, Math.round((barWidthPx * 25.4) / refMm)));
   const derivedPpd = computePixelsPerDegree(derivedPpi, config.viewingDistanceCm);
 
   const cardExceedsViewport = barWidthPx > viewportWidth - 48;
-  const zoomWarning = Math.abs(browserZoomScale - 1) > 0.02;
-  const deviceChangedWarning =
-    calibrationMeta !== undefined &&
-    typeof window !== 'undefined' &&
-    (Math.abs(calibrationMeta.dpr - (window.devicePixelRatio || 1)) > 0.05 ||
-      calibrationMeta.screenW !== window.screen.width ||
-      calibrationMeta.screenH !== window.screen.height);
+  const zoomWarning = calibrationStatus.state === 'zoomed' || Math.abs(browserZoomScale - 1) > 0.02;
+  const deviceChangedWarning = calibrationStatus.state === 'device-changed';
+  const manualOverrideWarning = calibrationStatus.state === 'manual-override';
 
   const applyPpi = () => {
     onChangeConfig({ ...config, displayPpi: derivedPpi });
@@ -124,6 +128,8 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         dpr: window.devicePixelRatio || 1,
         screenW: window.screen.width,
         screenH: window.screen.height,
+        calibratedPpi: derivedPpi,
+        referenceEdgeMm: refMm,
         calibratedAtIso: new Date().toISOString(),
       });
     }
@@ -148,9 +154,10 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   const activeTestCyl = selectedClockDeg !== null ? testCylinderD : 0;
   const activeAxis = selectedClockDeg ?? 0;
 
-  // Render live 5-patch perceptual pre-compensation sweep at exact 1:1 CSS pixels using
-  // the EXACT active PSF model, kernel cap (65), algorithm, and parameters!
+  // Render live 5-patch perceptual pre-compensation sweep off the main thread via Web Worker
+  // using the EXACT active PSF model, kernel cap (65), algorithm, and parameters!
   useEffect(() => {
+    const seq = ++sweepSeqRef.current;
     const baseCanvas = document.createElement('canvas');
     baseCanvas.width = SWEEP_W;
     baseCanvas.height = SWEEP_H;
@@ -170,20 +177,100 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
     ctx.fillText('N C K Z O   6/9 ≠ 8/9', 12, 56);
 
     const srcRgba = ctx.getImageData(0, 0, SWEEP_W, SWEEP_H).data;
-    const linearSrc = rgbaToLinearRgb(srcRgba, SWEEP_W, SWEEP_H);
-    const nextDiags: Record<number, PatchDiagnostics> = {};
 
-    candidateDiopters.forEach((magD, idx) => {
+    const paintSinglePatch = (
+      idx: number,
+      p: {
+        magD: number;
+        rgba: Uint8ClampedArray;
+        reliability: OpticalModelReliability;
+        capturedPct: number;
+        nyquistSafe: boolean;
+      }
+    ) => {
       const targetCanvas = sweepCanvasRefs.current[idx];
-      if (!targetCanvas) return;
-      targetCanvas.width = SWEEP_W;
-      targetCanvas.height = SWEEP_H;
-      const tctx = targetCanvas.getContext('2d');
-      if (!tctx) return;
+      if (targetCanvas) {
+        targetCanvas.width = SWEEP_W;
+        targetCanvas.height = SWEEP_H;
+        const tctx = targetCanvas.getContext('2d');
+        tctx?.putImageData(new ImageData(new Uint8ClampedArray(p.rgba), SWEEP_W, SWEEP_H), 0, 0);
+      }
+      setPatchDiags((prev) => ({
+        ...prev,
+        [p.magD]: {
+          reliability: p.reliability,
+          capturedPct: p.capturedPct,
+          nyquistSafe: p.nyquistSafe,
+        },
+      }));
+    };
 
-      // Render EVERY tile (including 0.00 D spherical defocus) through the exact active optical
-      // model, PSF reliability check, and personalized algorithm so preview, reliability, and
-      // applied filter state are 100% consistent even with active LCA, HOAs, cylinder, or headroom!
+    const paintPatches = (
+      patches: Array<{
+        magD: number;
+        rgba: Uint8ClampedArray;
+        reliability: OpticalModelReliability;
+        capturedPct: number;
+        nyquistSafe: boolean;
+      }>
+    ) => {
+      const nextDiags: Record<number, PatchDiagnostics> = {};
+      patches.forEach((p, idx) => {
+        nextDiags[p.magD] = {
+          reliability: p.reliability,
+          capturedPct: p.capturedPct,
+          nyquistSafe: p.nyquistSafe,
+        };
+        const targetCanvas = sweepCanvasRefs.current[idx];
+        if (!targetCanvas) return;
+        targetCanvas.width = SWEEP_W;
+        targetCanvas.height = SWEEP_H;
+        const tctx = targetCanvas.getContext('2d');
+        tctx?.putImageData(new ImageData(new Uint8ClampedArray(p.rgba), SWEEP_W, SWEEP_H), 0, 0);
+      });
+      setPatchDiags(nextDiags);
+    };
+
+    if (workerClient) {
+      setIsUpdatingSweep(true);
+      const timer = window.setTimeout(async () => {
+        try {
+          const resp = await workerClient.calibrationSweep(
+            {
+              rgba: srcRgba,
+              width: SWEEP_W,
+              height: SWEEP_H,
+              config,
+              algorithmId: effectivePreviewAlgId,
+              params: algoParams,
+              candidateDiopters,
+              residualSign,
+              activeTestCyl,
+              activeAxis,
+            },
+            (idx, patch) => {
+              if (seq === sweepSeqRef.current) {
+                paintSinglePatch(idx, patch);
+              }
+            }
+          );
+          if (seq === sweepSeqRef.current) {
+            paintPatches(resp.patches);
+            setIsUpdatingSweep(false);
+          }
+        } catch (err) {
+          if (err instanceof SupersededRequestError) return;
+          if (seq === sweepSeqRef.current) {
+            setIsUpdatingSweep(false);
+          }
+        }
+      }, 45);
+      return () => window.clearTimeout(timer);
+    }
+
+    // Synchronous fallback only when workerClient is unavailable
+    const linearSrc = rgbaToLinearRgb(srcRgba, SWEEP_W, SWEEP_H);
+    const syncPatches = candidateDiopters.map((magD) => {
       const targetResidualMD = magD === 0 ? 0 : residualSign * magD;
       const { psf } = buildCalibrationPatchModel(
         config,
@@ -192,23 +279,31 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         activeAxis,
         65
       );
-      nextDiags[magD] = {
-        reliability: psf.modelReliability,
-        capturedPct: psf.capturedEnergyFraction * 100,
-        nyquistSafe: psf.nyquistSafe,
-      };
       const res = runAlgorithm(
         effectivePreviewAlgId,
         linearSrc,
         { psf, luminanceCdM2: config.displayLuminanceCdM2 },
         algoParams
       );
-      const outRgba = linearRgbToRgba(res.displayed);
-      tctx.putImageData(new ImageData(new Uint8ClampedArray(outRgba), SWEEP_W, SWEEP_H), 0, 0);
+      return {
+        magD,
+        rgba: linearRgbToRgba(res.displayed),
+        reliability: psf.modelReliability,
+        capturedPct: psf.capturedEnergyFraction * 100,
+        nyquistSafe: psf.nyquistSafe,
+      };
     });
-
-    setPatchDiags(nextDiags);
-  }, [config, residualSign, activeTestCyl, activeAxis, effectivePreviewAlgId, algoParams]);
+    paintPatches(syncPatches);
+    return undefined;
+  }, [
+    config,
+    residualSign,
+    activeTestCyl,
+    activeAxis,
+    effectivePreviewAlgId,
+    algoParams,
+    workerClient,
+  ]);
 
   const applySelfCalibration = (magD: number) => {
     setSelectedSweepD(magD);
@@ -246,10 +341,12 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   return (
     <div className="workspace">
       <div className="callout-warn">
-        <strong>Experimental Perceptual Calibration Only:</strong> These tools calibrate display
-        angular scale and let you tune an experimental residual-defocus filter for your current
-        viewing distance. They do <strong>not</strong> measure a clinical refraction or replace an
-        optometrist&apos;s eye examination.
+        <div>
+          <strong>Experimental Perceptual Calibration Only:</strong> These tools calibrate display
+          angular scale and let you tune an experimental residual-defocus filter for your current
+          viewing distance. They do <strong>not</strong> measure a clinical refraction or replace an
+          optometrist&apos;s eye examination.
+        </div>
       </div>
 
       {appliedBanner && (
@@ -295,7 +392,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
           </div>
         </div>
 
-        {(zoomWarning || deviceChangedWarning || cardExceedsViewport) && (
+        {(zoomWarning || deviceChangedWarning || manualOverrideWarning || cardExceedsViewport) && (
           <div className="callout-warn" style={{ marginBottom: 10 }}>
             <AlertTriangle size={15} />
             <div>
@@ -311,6 +408,11 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
                   calibrated on a different screen/DPR ({calibrationMeta?.screenW}×
                   {calibrationMeta?.screenH}, DPR {calibrationMeta?.dpr.toFixed(2)}). Please
                   re-calibrate on this screen.
+                </div>
+              )}
+              {manualOverrideWarning && (
+                <div>
+                  <strong>Manual PPI override active:</strong> {calibrationStatus.detail}
                 </div>
               )}
               {cardExceedsViewport && (
@@ -401,9 +503,21 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
                 return (
                   <g
                     key={deg}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${deg}° meridian`}
+                    data-axis-deg={deg}
                     className={active ? 'clock-spoke active' : 'clock-spoke'}
                     onClick={() => setSelectedClockDeg(deg)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedClockDeg(deg);
+                      }
+                    }}
                   >
+                    <line x1={-x2} y1={-y2} x2={-x1} y2={-y1} stroke="transparent" strokeWidth={14} />
+                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth={14} />
                     <line x1={-x2} y1={-y2} x2={-x1} y2={-y1} strokeWidth={active ? 4.5 : 2.6} />
                     <line x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth={active ? 4.5 : 2.6} />
                     <text
@@ -519,9 +633,15 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
                 ' (Active algorithm is a non-personalized baseline; selecting any tile switches to RT-FIR to match the preview.)'}
             </p>
           </div>
+          {isUpdatingSweep && (
+            <span className="badge badge-muted">Updating tiles off-thread…</span>
+          )}
         </div>
 
-        <div className="sweep-grid-physical">
+        <div
+          className={`sweep-grid-physical ${isUpdatingSweep ? 'preview-stale' : ''}`}
+          data-sweep-state={isUpdatingSweep ? 'updating' : 'ready'}
+        >
           {candidateDiopters.map((d, idx) => {
             const diag = patchDiags[d];
             const tileLabel = formatCalibrationTileLabel(d, residualSign, activeTestCyl, activeAxis);
@@ -546,12 +666,17 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
                     {selectedSweepD === d && <span className="badge badge-ok">Applied</span>}
                   </div>
                 </div>
-                <canvas
-                  ref={(el) => {
-                    sweepCanvasRefs.current[idx] = el;
-                  }}
-                  style={{ width: `${SWEEP_W}px`, height: `${SWEEP_H}px` }}
-                />
+                <div className="canvas-bezel">
+                  <canvas
+                    ref={(el) => {
+                      sweepCanvasRefs.current[idx] = el;
+                    }}
+                    width={SWEEP_W}
+                    height={SWEEP_H}
+                    className="physical-canvas-exact"
+                    style={{ width: `${SWEEP_W}px`, height: `${SWEEP_H}px` }}
+                  />
+                </div>
               </button>
             );
           })}

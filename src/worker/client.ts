@@ -1,7 +1,10 @@
 import { AlgorithmId, AlgorithmParams } from '../algorithms';
-import { OpticalConfig } from '../optics';
+import { OpticalConfig, PsfResult } from '../optics';
 import type {
   BenchmarkAllResponse,
+  CalibrationSweepPatchResult,
+  CalibrationSweepResponse,
+  FilterStimulusResponse,
   SensitivityResponse,
   SingleProcessResponse,
   WorkerRequest,
@@ -12,6 +15,7 @@ type PendingEntry = {
   kind: WorkerRequest['type'];
   resolve: (value: WorkerResponse) => void;
   reject: (err: Error) => void;
+  onProgress?: (value: WorkerResponse) => void;
 };
 
 type QueuedSingle = {
@@ -36,22 +40,25 @@ export class SupersededRequestError extends Error {
 }
 
 /**
- * Dual-worker latest-wins promise client for the ClearSight Optical Compute Worker.
+ * Multi-worker latest-wins promise client for ClearSight's optical compute pipeline.
  *
- * Isolates interactive single-frame previews from heavy multi-algorithm analysis:
- * - `previewWorker` handles `process-single` with strict single-slot latest-wins coalescing
- *   (at most 1 in-flight + 1 waiting slot; obsolete slider-drag frames are immediately dropped).
- * - `analysisWorker` handles heavy `benchmark-all` and `sensitivity-sweep` jobs; starting a
- *   new analysis job or calling `cancelAnalysisJobs()` immediately terminates any stale in-flight
- *   heavy job and respawns a clean worker so stale multi-second jobs never accumulate or block previews.
- * - Both workers automatically respawn on unexpected runtime errors so the UI recovers cleanly.
+ * Isolates interactive previews, heavy analysis/calibration sweeps, and frozen readability trials:
+ * - `previewWorker` handles `process-single` with strict single-slot latest-wins coalescing.
+ * - `analysisWorker` handles heavy `benchmark-all`, `sensitivity-sweep`, and `calibration-sweep`
+ *   jobs; starting a new analysis job or calling `cancelAnalysisJobs()` immediately terminates
+ *   obsolete work and respawns a clean worker.
+ * - `trialWorker` (lazily spawned) handles off-main-thread `filter-stimulus` for frozen Landolt C
+ *   and MNREAD trials so mobile responsiveness stays fluid AND mid-trial sidebar edits never cancel
+ *   an active frozen trial.
  */
 export class ComputeWorkerClient {
   private previewWorker!: Worker;
   private analysisWorker!: Worker;
+  private trialWorker: Worker | null = null;
   private nextId = 1;
   private previewPending = new Map<number, PendingEntry>();
   private analysisPending = new Map<number, PendingEntry>();
+  private trialPending = new Map<number, PendingEntry>();
   private singleInFlightId: number | null = null;
   private latestQueuedSingle: QueuedSingle | null = null;
   private disposed = false;
@@ -108,13 +115,16 @@ export class ComputeWorkerClient {
     this.analysisWorker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
       const msg = ev.data;
       const entry = this.analysisPending.get(msg.requestId);
-      if (entry) {
-        this.analysisPending.delete(msg.requestId);
-        if (msg.type === 'error') {
-          entry.reject(new Error(msg.message));
-        } else {
-          entry.resolve(msg);
-        }
+      if (!entry) return;
+      if (msg.type === 'calibration-sweep-patch') {
+        entry.onProgress?.(msg);
+        return;
+      }
+      this.analysisPending.delete(msg.requestId);
+      if (msg.type === 'error') {
+        entry.reject(new Error(msg.message));
+      } else {
+        entry.resolve(msg);
       }
     };
     this.analysisWorker.onerror = (ev) => {
@@ -132,9 +142,41 @@ export class ComputeWorkerClient {
     };
   }
 
+  private ensureTrialWorker(): Worker {
+    if (this.trialWorker) return this.trialWorker;
+    const worker = new Worker(new URL('./computeWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+      const msg = ev.data;
+      const entry = this.trialPending.get(msg.requestId);
+      if (entry) {
+        this.trialPending.delete(msg.requestId);
+        if (msg.type === 'error') {
+          entry.reject(new Error(msg.message));
+        } else {
+          entry.resolve(msg);
+        }
+      }
+    };
+    worker.onerror = (ev) => {
+      const err = new Error(ev.message || 'Readability trial worker crashed unexpectedly');
+      for (const entry of this.trialPending.values()) entry.reject(err);
+      this.trialPending.clear();
+      try {
+        worker.terminate();
+      } catch {
+        // ignore
+      }
+      this.trialWorker = null;
+    };
+    this.trialWorker = worker;
+    return worker;
+  }
+
   /**
-   * Immediately abort any in-flight benchmark or sensitivity sweep job on the analysis worker
-   * and respawn a fresh worker so obsolete multi-second jobs never accumulate.
+   * Immediately abort any in-flight benchmark, sensitivity, or calibration sweep job
+   * on the analysis worker and respawn a fresh worker so obsolete jobs never accumulate.
    */
   public cancelAnalysisJobs(): void {
     if (this.disposed || this.analysisPending.size === 0) return;
@@ -169,12 +211,12 @@ export class ComputeWorkerClient {
   }
 
   private sendAnalysisLatestWins<T extends WorkerResponse>(
-    payload: Omit<WorkerRequest, 'requestId'>
+    payload: Omit<WorkerRequest, 'requestId'>,
+    onProgress?: (value: WorkerResponse) => void
   ): Promise<T> {
     if (this.disposed) {
       return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
     }
-    // Cancel any obsolete in-flight analysis job before starting the new one
     this.cancelAnalysisJobs();
     const requestId = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -182,6 +224,7 @@ export class ComputeWorkerClient {
         kind: payload.type,
         resolve: resolve as (v: WorkerResponse) => void,
         reject,
+        onProgress,
       });
       this.analysisWorker.postMessage({ ...payload, requestId });
     });
@@ -229,6 +272,60 @@ export class ComputeWorkerClient {
     });
   }
 
+  public calibrationSweep(
+    args: {
+      rgba: Uint8ClampedArray;
+      width: number;
+      height: number;
+      config: OpticalConfig;
+      algorithmId: AlgorithmId;
+      params: AlgorithmParams;
+      candidateDiopters: number[];
+      residualSign: 1 | -1;
+      activeTestCyl: number;
+      activeAxis: number;
+    },
+    onPatch?: (index: number, patch: CalibrationSweepPatchResult) => void
+  ): Promise<CalibrationSweepResponse> {
+    return this.sendAnalysisLatestWins<CalibrationSweepResponse>(
+      {
+        type: 'calibration-sweep',
+        ...args,
+      },
+      onPatch
+        ? (msg) => {
+            if (msg.type === 'calibration-sweep-patch') {
+              onPatch(msg.index, msg.patch);
+            }
+          }
+        : undefined
+    );
+  }
+
+  public filterStimulus(args: {
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    config: OpticalConfig;
+    psf: PsfResult;
+    algorithmId: AlgorithmId;
+    params: AlgorithmParams;
+  }): Promise<FilterStimulusResponse> {
+    if (this.disposed) {
+      return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
+    }
+    const worker = this.ensureTrialWorker();
+    const requestId = this.nextId++;
+    return new Promise<FilterStimulusResponse>((resolve, reject) => {
+      this.trialPending.set(requestId, {
+        kind: 'filter-stimulus',
+        resolve: resolve as (v: WorkerResponse) => void,
+        reject,
+      });
+      worker.postMessage({ type: 'filter-stimulus', requestId, ...args });
+    });
+  }
+
   public dispose(): void {
     this.disposed = true;
     const err = new SupersededRequestError();
@@ -236,6 +333,8 @@ export class ComputeWorkerClient {
     this.previewPending.clear();
     for (const entry of this.analysisPending.values()) entry.reject(err);
     this.analysisPending.clear();
+    for (const entry of this.trialPending.values()) entry.reject(err);
+    this.trialPending.clear();
     if (this.latestQueuedSingle) {
       this.latestQueuedSingle.reject(err);
       this.latestQueuedSingle = null;
@@ -250,6 +349,14 @@ export class ComputeWorkerClient {
       this.analysisWorker.terminate();
     } catch {
       // ignore
+    }
+    if (this.trialWorker) {
+      try {
+        this.trialWorker.terminate();
+      } catch {
+        // ignore
+      }
+      this.trialWorker = null;
     }
   }
 }
