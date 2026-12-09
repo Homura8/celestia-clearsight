@@ -25,6 +25,7 @@ import {
 } from '../src/gpu/hdrDisplay';
 import {
   evaluateWebGpuParityResult,
+  isSoftwareWebGpuAdapter,
   LatestWinsAsyncQueue,
 } from '../src/gpu/webgpuOpticalEngine';
 import {
@@ -1279,5 +1280,34 @@ describe('HiDPI, HDR & WebGPU Audit Remediation Regression Tests', () => {
     const zeroClip = sweepClipped.find((p) => p.deltaValue === 0)!;
     // Keeping HDR radiance unclipped at 3.0x preserves strictly higher retinal SSIM than clipping to 1.0x
     expect(zeroHdr.compensatedSsim).toBeGreaterThan(zeroClip.compensatedSsim);
+  });
+
+  it('classifies software fallback WebGPU adapters accurately so automatic preview stays on fast CPU workers', () => {
+    expect(isSoftwareWebGpuAdapter({ isFallbackAdapter: true })).toBe(true);
+    expect(isSoftwareWebGpuAdapter({ info: { isFallbackAdapter: true } })).toBe(true);
+    expect(
+      isSoftwareWebGpuAdapter({
+        info: { vendor: 'google', description: 'SwiftShader Device (Subzero)' },
+      })
+    ).toBe(true);
+    expect(
+      isSoftwareWebGpuAdapter({ info: { vendor: 'mesa', description: 'llvmpipe (LLVM 17)' } })
+    ).toBe(true);
+    expect(
+      isSoftwareWebGpuAdapter({
+        info: { vendor: 'microsoft', description: 'Microsoft Basic Render Driver' },
+      })
+    ).toBe(true);
+    expect(
+      isSoftwareWebGpuAdapter({
+        isFallbackAdapter: false,
+        info: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M1 Pro' },
+      })
+    ).toBe(false);
+    expect(
+      isSoftwareWebGpuAdapter({
+        info: { vendor: 'nvidia', architecture: 'ampere', description: 'RTX 3080' },
+      })
+    ).toBe(false);
   });
 });

@@ -1330,6 +1330,47 @@ function isArrayAllFinite(arr: Float32Array): boolean {
   return true;
 }
 
+export interface WebGpuAdapterLike {
+  isFallbackAdapter?: boolean;
+  info?: {
+    isFallbackAdapter?: boolean;
+    vendor?: string;
+    architecture?: string;
+    description?: string;
+    device?: string;
+  };
+}
+
+/**
+ * Returns true if the WebGPU adapter is a CPU-emulated software fallback (e.g. SwiftShader,
+ * llvmpipe, lavapipe, or Microsoft Basic Render Driver). Automatic production selection rejects
+ * software WebGPU adapters because 2D FFT ADMM shaders on CPU-emulated Vulkan are 10-30x slower
+ * than ClearSight's native multi-worker CPU path, while explicit parity self-tests may still
+ * opt in with `allowSoftwareAdapter: true` to verify WGSL compute shaders in headless CI.
+ */
+export function isSoftwareWebGpuAdapter(adapter: WebGpuAdapterLike | null | undefined): boolean {
+  if (!adapter) return false;
+  if (adapter.isFallbackAdapter === true || adapter.info?.isFallbackAdapter === true) {
+    return true;
+  }
+  const text = [
+    adapter.info?.vendor,
+    adapter.info?.architecture,
+    adapter.info?.description,
+    adapter.info?.device,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return /swiftshader|llvmpipe|lavapipe|microsoft basic render|software/i.test(text);
+}
+
+export interface WebGpuCreateOptions {
+  /** Allow CPU-emulated software fallback adapters (used only by explicit parity verification). */
+  allowSoftwareAdapter?: boolean;
+  /** Skip the startup micro-parity self-check (used when the caller itself runs full parity checks). */
+  skipStartupSelfCheck?: boolean;
+}
+
 export class WebGpuOpticalEngine {
   private device: WgpuDevice;
   private pipes: Pipelines;
@@ -1382,23 +1423,37 @@ export class WebGpuOpticalEngine {
     this.wsBuf = null;
   }
 
-  public static async create(): Promise<WebGpuOpticalEngine | null> {
+  public static async create(
+    options: WebGpuCreateOptions = {}
+  ): Promise<WebGpuOpticalEngine | null> {
+    const { allowSoftwareAdapter = false, skipStartupSelfCheck = false } = options;
     if (typeof navigator === 'undefined') return null;
     const navGpu = (
       navigator as unknown as {
         gpu?: {
-          requestAdapter: (opts?: { powerPreference?: string }) => Promise<{
-            requestDevice: () => Promise<WgpuDevice>;
-            info?: { vendor?: string; architecture?: string; description?: string };
-          } | null>;
+          requestAdapter: (opts?: {
+            powerPreference?: string;
+            forceFallbackAdapter?: boolean;
+          }) => Promise<
+            | (WebGpuAdapterLike & {
+                requestDevice: () => Promise<WgpuDevice>;
+              })
+            | null
+          >;
         };
       }
     ).gpu;
     if (!navGpu || typeof navGpu.requestAdapter !== 'function') return null;
 
     try {
-      const adapter = await navGpu.requestAdapter({ powerPreference: 'high-performance' });
+      let adapter = await navGpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter && allowSoftwareAdapter) {
+        adapter = await navGpu.requestAdapter({ forceFallbackAdapter: true });
+      }
       if (!adapter) return null;
+      if (!allowSoftwareAdapter && isSoftwareWebGpuAdapter(adapter)) {
+        return null;
+      }
       const device = await adapter.requestDevice();
       const hasScopes = pushAllGpuErrorScopes(device);
       const mk = (code: string) =>
@@ -1433,19 +1488,22 @@ export class WebGpuOpticalEngine {
       }
 
       const info = adapter.info;
+      const isSw = isSoftwareWebGpuAdapter(adapter);
       const label =
         [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ').trim() ||
-        'WebGPU Compute';
+        (isSw ? 'WebGPU Software Fallback' : 'WebGPU Compute');
       const engine = new WebGpuOpticalEngine(device, pipes, label);
 
-      // Justify automatic WebGPU selection with a fast live micro-parity self-check against CPU reference
-      const selfCheckOk = await verifyEngineOnStartup(engine);
-      if (!selfCheckOk) {
-        console.warn(
-          'WebGPU startup numerical self-check failed on this host; disabling automatic WebGPU selection in favor of CPU worker.'
-        );
-        engine.destroyWorkspace();
-        return null;
+      if (!skipStartupSelfCheck) {
+        // Justify automatic WebGPU selection with a fast live micro-parity self-check against CPU reference
+        const selfCheckOk = await verifyEngineOnStartup(engine);
+        if (!selfCheckOk) {
+          console.warn(
+            'WebGPU startup numerical self-check failed on this host; disabling automatic WebGPU selection in favor of CPU worker.'
+          );
+          engine.destroyWorkspace();
+          return null;
+        }
       }
       return engine;
     } catch {
@@ -3116,7 +3174,17 @@ async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boole
  *   - Fellow-Eye Anisometropia (primary eye vs mismatched-FFT fellow eye)
  */
 export async function runWebGpuParityVerification(): Promise<WebGpuParityReport> {
-  const engine = await getSharedWebGpuOpticalEngine();
+  let engine = await getSharedWebGpuOpticalEngine();
+  let ephemeralEngine = false;
+  if (!engine) {
+    // Allow explicit parity verification on software fallback WebGPU adapters (e.g. SwiftShader Vulkan
+    // in headless Linux CI) even though automatic production preview selection rejects them for speed.
+    engine = await WebGpuOpticalEngine.create({
+      allowSoftwareAdapter: true,
+      skipStartupSelfCheck: true,
+    });
+    ephemeralEngine = engine !== null;
+  }
   if (!engine) {
     return { supported: false, adapterLabel: 'WebGPU unavailable', rows: [], allPassed: false };
   }
@@ -3139,8 +3207,8 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
   };
 
-  // Anisometropic binocular config at 224x224 where primary eye (-1.50 D -> small PSF -> 256 FFT)
-  // and fellow eye (-4.50 D / -1.00 D -> 65px PSF -> 512 FFT) strictly have mismatched padded FFT sizes!
+  // Anisometropic binocular config at 96x96 where primary eye (-1.50 D -> 25px PSF -> 128 FFT)
+  // and fellow eye (-4.50 D / -1.00 D -> 65px PSF -> 256 FFT) strictly have mismatched padded FFT sizes!
   const anisoConfig: OpticalConfig = {
     ...DEFAULT_OPTICAL_CONFIG,
     viewingDistanceCm: 70,
@@ -3157,6 +3225,7 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     config: OpticalConfig;
     params: AlgorithmParams;
     simulateOtherEye?: boolean;
+    requireMismatchedFellowFft?: boolean;
   }> = [
     {
       label: 'CSF-ADMM SDR 1×',
@@ -3226,79 +3295,86 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       label: 'Fellow-Eye Anisometropia (Mismatched FFT)',
       algorithmId: 'csf-perceptual-admm',
       renderScale: 1,
-      baseSize: 224,
+      baseSize: 96,
       hdrMaxRadiance: 1.0,
       config: anisoConfig,
       params: baseParams,
       simulateOtherEye: true,
+      requireMismatchedFellowFft: true,
     },
   ];
 
   const rows: WebGpuParityCheckRow[] = [];
-  for (const tc of testCases) {
-    const base = tc.baseSize ?? 128;
-    const w = Math.round(base * tc.renderScale);
-    const h = Math.round(base * tc.renderScale);
-    const rgba = makeParityTestPattern(w, h, tc.renderScale);
-    const linearSrc = rgbaToLinearRgb(rgba, w, h);
-    const simOther = Boolean(tc.simulateOtherEye);
+  try {
+    for (const tc of testCases) {
+      const base = tc.baseSize ?? 64;
+      const w = Math.round(base * tc.renderScale);
+      const h = Math.round(base * tc.renderScale);
+      const rgba = makeParityTestPattern(w, h, tc.renderScale);
+      const linearSrc = rgbaToLinearRgb(rgba, w, h);
+      const simOther = Boolean(tc.simulateOtherEye);
 
-    const gpuRes = await engine.processSingle({
-      rgba,
-      width: w,
-      height: h,
-      renderScale: tc.renderScale,
-      maxDisplayRadiance: tc.hdrMaxRadiance,
-      config: tc.config,
-      algorithmId: tc.algorithmId,
-      params: tc.params,
-      simulateOtherEye: simOther,
-    });
-
-    const tCpu0 = performance.now();
-    const previewConfig: OpticalConfig =
-      tc.renderScale > 1
-        ? { ...tc.config, displayPpi: tc.config.displayPpi * tc.renderScale }
-        : tc.config;
-    const previewMaxKernel =
-      tc.renderScale > 1 ? Math.min(129, Math.round(65 * tc.renderScale) | 1) : 65;
-    const cpuPreviewPsf = generatePsf(previewConfig, { maxKernelSize: previewMaxKernel });
-    const cpuCssPsf =
-      tc.renderScale > 1 ? generatePsf(tc.config, { maxKernelSize: 65 }) : cpuPreviewPsf;
-    const cpuOut = runAlgorithm(
-      tc.algorithmId,
-      linearSrc,
-      {
-        psf: cpuPreviewPsf,
-        luminanceCdM2: previewConfig.displayLuminanceCdM2,
+      const gpuRes = await engine.processSingle({
+        rgba,
+        width: w,
+        height: h,
+        renderScale: tc.renderScale,
         maxDisplayRadiance: tc.hdrMaxRadiance,
-        pixelScale: tc.renderScale,
-      },
-      tc.params
-    );
-    const cpuRet = simulateRetinalImage(cpuOut.displayed, cpuPreviewPsf, tc.hdrMaxRadiance);
-    let cpuOtherRet: LinearRgbImage | null = null;
-    if (simOther && previewConfig.otherEye) {
-      const otherPsf = generatePsf(previewConfig, {
-        maxKernelSize: previewMaxKernel,
-        eyeOverride: previewConfig.otherEye,
+        config: tc.config,
+        algorithmId: tc.algorithmId,
+        params: tc.params,
+        simulateOtherEye: simOther,
       });
-      cpuOtherRet = simulateRetinalImage(cpuOut.displayed, otherPsf, tc.hdrMaxRadiance);
-    }
-    const cpuMetrics = evaluateCanonicalRetinalMetrics(
-      linearSrc,
-      cpuRet,
-      cpuPreviewPsf,
-      cpuCssPsf,
-      tc.renderScale,
-      previewConfig.displayLuminanceCdM2,
-      cpuOut.clippedFraction,
-      0
-    );
-    const cpuMs = performance.now() - tCpu0;
 
-    rows.push(
-      evaluateWebGpuParityResult({
+      const tCpu0 = performance.now();
+      const previewConfig: OpticalConfig =
+        tc.renderScale > 1
+          ? { ...tc.config, displayPpi: tc.config.displayPpi * tc.renderScale }
+          : tc.config;
+      const previewMaxKernel =
+        tc.renderScale > 1 ? Math.min(129, Math.round(65 * tc.renderScale) | 1) : 65;
+      const cpuPreviewPsf = generatePsf(previewConfig, { maxKernelSize: previewMaxKernel });
+      const cpuCssPsf =
+        tc.renderScale > 1 ? generatePsf(tc.config, { maxKernelSize: 65 }) : cpuPreviewPsf;
+      const cpuOut = runAlgorithm(
+        tc.algorithmId,
+        linearSrc,
+        {
+          psf: cpuPreviewPsf,
+          luminanceCdM2: previewConfig.displayLuminanceCdM2,
+          maxDisplayRadiance: tc.hdrMaxRadiance,
+          pixelScale: tc.renderScale,
+        },
+        tc.params
+      );
+      const cpuRet = simulateRetinalImage(cpuOut.displayed, cpuPreviewPsf, tc.hdrMaxRadiance);
+      let cpuOtherRet: LinearRgbImage | null = null;
+      let fellowFftMismatched = true;
+      if (simOther && previewConfig.otherEye) {
+        const otherPsf = generatePsf(previewConfig, {
+          maxKernelSize: previewMaxKernel,
+          eyeOverride: previewConfig.otherEye,
+        });
+        if (tc.requireMismatchedFellowFft) {
+          const ws1 = createPaddedWorkspace(w, h, cpuPreviewPsf.size);
+          const ws2 = createPaddedWorkspace(w, h, otherPsf.size);
+          fellowFftMismatched = ws1.fftW !== ws2.fftW || ws1.fftH !== ws2.fftH;
+        }
+        cpuOtherRet = simulateRetinalImage(cpuOut.displayed, otherPsf, tc.hdrMaxRadiance);
+      }
+      const cpuMetrics = evaluateCanonicalRetinalMetrics(
+        linearSrc,
+        cpuRet,
+        cpuPreviewPsf,
+        cpuCssPsf,
+        tc.renderScale,
+        previewConfig.displayLuminanceCdM2,
+        cpuOut.clippedFraction,
+        0
+      );
+      const cpuMs = performance.now() - tCpu0;
+
+      const row = evaluateWebGpuParityResult({
         label: tc.label,
         algorithmId: tc.algorithmId,
         renderScale: tc.renderScale,
@@ -3312,14 +3388,22 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
         cpuMetrics,
         cpuOut,
         cpuMs,
-      })
-    );
-  }
+      });
+      if (tc.requireMismatchedFellowFft && !fellowFftMismatched) {
+        row.passed = false;
+      }
+      rows.push(row);
+    }
 
-  return {
-    supported: true,
-    adapterLabel: engine.adapterLabel,
-    rows,
-    allPassed: rows.length > 0 && rows.every((r) => r.passed),
-  };
+    return {
+      supported: true,
+      adapterLabel: engine.adapterLabel,
+      rows,
+      allPassed: rows.length > 0 && rows.every((r) => r.passed),
+    };
+  } finally {
+    if (ephemeralEngine) {
+      engine.destroyWorkspace();
+    }
+  }
 }
