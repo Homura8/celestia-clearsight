@@ -1,0 +1,248 @@
+import { LinearRgbImage } from '../optics/chromatic';
+import { normalizedCsfWeight } from '../optics/csf';
+import { fft2d, fftShift2d, nextPowerOfTwo } from '../optics/fft';
+import { PsfResult } from '../optics/types';
+import { kernelToOtf } from './linearConvolve';
+import { AlgorithmParams, AlgorithmResult } from './types';
+
+export interface CompactInverseKernel {
+  size: number; // Odd spatial kernel size (e.g., 15)
+  channels: [Float32Array, Float32Array, Float32Array]; // R, G, B FIR filter weights (each sums to 1.0)
+  headroom: number;
+  isIdentity: boolean; // True when strength == 0 (bypass soft-knee on both CPU & GPU for exact identity)
+}
+
+/**
+ * Design a compact spatial FIR pre-compensation kernel (e.g. 15x15) from the optical PSF
+ * using CSF-weighted Tikhonov inversion + radial Hann windowing + exact DC gain preservation.
+ *
+ * Designed specifically to run in a single GPU fragment shader pass (WebGL2 in browser,
+ * OpenGL ES / Vulkan / AGSL RenderEffect on Android).
+ */
+export function designCompactInverseKernel(
+  psf: PsfResult,
+  params: AlgorithmParams,
+  luminanceCdM2: number = 180,
+  firSize: number = 15
+): CompactInverseKernel {
+  const oddSize = firSize % 2 === 1 ? firSize : firSize + 1;
+  const n = nextPowerOfTwo(Math.max(64, psf.size * 2, oddSize * 2));
+  const halfFir = (oddSize - 1) >> 1;
+  const halfN = n >> 1;
+  const dfCpd = psf.residual.pixelsPerDegree / n;
+
+  const strength = Math.max(0, Math.min(1.0, params.strength));
+
+  // Exact identity kernel at strength == 0
+  if (strength <= 1e-4) {
+    const delta = new Float32Array(oddSize * oddSize);
+    delta[halfFir * oddSize + halfFir] = 1.0;
+    return { size: oddSize, channels: [delta, delta, delta], headroom: 0, isIdentity: true };
+  }
+
+  const baseReg = Math.max(0.008, params.wienerReg * Math.pow(1.45 - 0.9 * strength, 2.0));
+  const smoothGamma = Math.max(0.001, params.tvWeight * 1.2);
+  const maxGain = 1.5 + 3.0 * strength; // Cap spectral boost to keep compact spatial FIR stable
+
+  const buildChannelFir = (psfChannel: Float32Array): Float32Array => {
+    const otf = kernelToOtf(psfChannel, psf.size, n, n);
+    const invRe = new Float64Array(n * n);
+    const invIm = new Float64Array(n * n);
+
+    for (let y = 0; y < n; y++) {
+      const sy = y <= halfN ? y : y - n;
+      const wy = (2 * Math.PI * y) / n;
+      const dy2 = 2 - 2 * Math.cos(wy);
+      const rowOff = y * n;
+      for (let x = 0; x < n; x++) {
+        const sx = x <= halfN ? x : x - n;
+        const wx = (2 * Math.PI * x) / n;
+        const dx2 = 2 - 2 * Math.cos(wx);
+        const idx = rowOff + x;
+
+        const freqCpd = Math.hypot(sx * dfCpd, sy * dfCpd);
+        const csfW = normalizedCsfWeight(freqCpd, luminanceCdM2, 0.15);
+        const hr = otf.re[idx];
+        const hi = otf.im[idx];
+        const h2 = hr * hr + hi * hi;
+
+        // CSF-adapted Wiener inverse: smaller regularization in peak reading band (high CSF),
+        // stronger damping outside visual band, and bounded spectral gain to prevent ringing.
+        const freqReg = baseReg / (0.25 + 0.75 * csfW * csfW) + smoothGamma * (dx2 + dy2);
+        const denom = h2 + freqReg;
+        let gr = hr / denom;
+        let gi = -hi / denom;
+
+        // Smoothly cap inverse magnitude at maxGain while preserving phase correction
+        const gMag = Math.hypot(gr, gi);
+        if (gMag > maxGain) {
+          const cap = maxGain / gMag;
+          gr *= cap;
+          gi *= cap;
+        }
+
+        // Preserve identity where |H| is tiny (OTF zero crossings) instead of attenuating to 0
+        // Blend smoothly between identity 1.0 and regularized inverse based on strength
+        const boostRe = 1.0 + strength * (gr - 1.0);
+        const boostIm = strength * gi;
+
+        invRe[idx] = boostRe;
+        invIm[idx] = boostIm;
+      }
+    }
+
+    // Force exact DC gain = 1.0
+    invRe[0] = 1.0;
+    invIm[0] = 0.0;
+
+    fft2d(invRe, invIm, n, n, true);
+    const centered = fftShift2d(invRe, n, n);
+
+    // Crop to oddSize x oddSize with smooth radial Tukey/Hann taper to prevent truncation ringing
+    const fir = new Float32Array(oddSize * oddSize);
+    let sum = 0;
+    const maxR = halfFir + 0.5;
+    for (let ky = 0; ky < oddSize; ky++) {
+      const dy = ky - halfFir;
+      const srcY = halfN + dy;
+      for (let kx = 0; kx < oddSize; kx++) {
+        const dx = kx - halfFir;
+        const srcX = halfN + dx;
+        const r = Math.hypot(dx, dy) / maxR;
+        const win = r >= 1 ? 0 : 0.5 * (1 + Math.cos(Math.PI * Math.max(0, (r - 0.6) / 0.4)));
+        const val = centered[srcY * n + srcX] * win;
+        fir[ky * oddSize + kx] = val;
+        sum += val;
+      }
+    }
+
+    // Normalize DC gain to exactly 1.0 by adding (1 - sum) at center tap (preserves zero-mean detail filter!)
+    fir[halfFir * oddSize + halfFir] += 1.0 - sum;
+    return fir;
+  };
+
+  const sameKernel = psf.channels[0] === psf.channels[1] && psf.channels[1] === psf.channels[2];
+  let channels: [Float32Array, Float32Array, Float32Array];
+  if (sameKernel) {
+    const f = buildChannelFir(psf.channels[0]);
+    channels = [f, f, f];
+  } else {
+    channels = [
+      buildChannelFir(psf.channels[0]),
+      buildChannelFir(psf.channels[1]),
+      buildChannelFir(psf.channels[2]),
+    ];
+  }
+
+  return {
+    size: oddSize,
+    channels,
+    headroom: Math.max(0, Math.min(0.14, params.contrastHeadroom * 0.65 * strength)),
+    isIdentity: false,
+  };
+}
+
+/**
+ * Smooth soft-knee shoulder clamp into [0, 1] to suppress harsh binary clipping halos
+ * inside a single-pass real-time shader.
+ */
+function softKnee01(v: number, knee: number = 0.06): number {
+  if (v <= 0) return 0;
+  if (v >= 1) return 1;
+  if (v < knee) {
+    const t = v / knee;
+    return knee * (t * t * (2 - t));
+  }
+  if (v > 1 - knee) {
+    const t = (1 - v) / knee;
+    return 1 - knee * (t * t * (2 - t));
+  }
+  return v;
+}
+
+/**
+ * CPU reference execution of the real-time compact FIR spatial shader
+ * (mathematically identical to the WebGL2 GLSL shader, usable in Node tests & Worker fallback).
+ */
+export function runRealtimeFirPrecompensation(
+  src: LinearRgbImage,
+  psf: PsfResult,
+  params: AlgorithmParams,
+  luminanceCdM2: number = 180
+): AlgorithmResult {
+  const t0 = performance.now();
+  const { width, height } = src;
+  const n = width * height;
+
+  if (params.strength <= 1e-4) {
+    return {
+      algorithmId: 'realtime-fir',
+      displayed: {
+        width,
+        height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: performance.now() - t0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+      notes: 'Strength = 0% (exact identity pass-through)',
+    };
+  }
+
+  const compact = designCompactInverseKernel(psf, params, luminanceCdM2, 15);
+  const kSize = compact.size;
+  const half = (kSize - 1) >> 1;
+  const cLow = compact.headroom * 0.65;
+  const cSpan = 1 - compact.headroom - cLow;
+
+  const outR = new Float32Array(n);
+  const outG = new Float32Array(n);
+  const outB = new Float32Array(n);
+  let preClipMin = Infinity;
+  let preClipMax = -Infinity;
+  let clippedCount = 0;
+
+  // True 2D spatial CONVOLUTION: (I * g)[x, y] = sum_{dx, dy} I[x - dx, y - dy] * g[dx, dy]
+  // Critical for asymmetric PSFs (e.g., coma/trefoil) where cross-correlation doubles phase error!
+  const filterPlane = (plane: Float32Array, kernel: Float32Array, dst: Float32Array) => {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let sum = 0;
+        for (let ky = 0; ky < kSize; ky++) {
+          const dy = ky - half;
+          const sy = Math.max(0, Math.min(height - 1, y - dy));
+          const sRow = sy * width;
+          const kRow = ky * kSize;
+          for (let kx = 0; kx < kSize; kx++) {
+            const dx = kx - half;
+            const sx = Math.max(0, Math.min(width - 1, x - dx));
+            sum += (cLow + cSpan * plane[sRow + sx]) * kernel[kRow + kx];
+          }
+        }
+        if (sum < preClipMin) preClipMin = sum;
+        if (sum > preClipMax) preClipMax = sum;
+        if (sum <= 0 || sum >= 1) clippedCount++;
+        dst[y * width + x] = softKnee01(sum, 0.04);
+      }
+    }
+  };
+
+  filterPlane(src.r, compact.channels[0], outR);
+  filterPlane(src.g, compact.channels[1], outG);
+  filterPlane(src.b, compact.channels[2], outB);
+
+  return {
+    algorithmId: 'realtime-fir',
+    displayed: { width, height, r: outR, g: outG, b: outB },
+    computeTimeMs: performance.now() - t0,
+    preClipMin,
+    preClipMax,
+    clippedFraction: clippedCount / (3 * n),
+    iterationsUsed: 1,
+    notes: `${kSize}×${kSize} compact CSF-FIR spatial convolution filter (matches WebGL2 shader)`,
+  };
+}
