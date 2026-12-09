@@ -1233,6 +1233,12 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                 </span>
               )}
 
+              {result?.computeBackend === 'webgpu' && (
+                <span className="stage-foot-item tabular">
+                  GPU · {result.compensatedMetrics.computeTimeMs.toFixed(0)} ms
+                </span>
+              )}
+
               {res && (
                 <span className="stage-foot-item tabular">
                   Residual blur ≈ {res.residualVectors.blurStrengthD.toFixed(2)} D (

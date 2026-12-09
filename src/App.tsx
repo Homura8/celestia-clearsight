@@ -11,6 +11,11 @@ import {
   readSyncHdrMediaState,
   requestExactScreenHeadroom,
 } from './gpu/hdrDisplay';
+import {
+  getSharedWebGpuOpticalEngine,
+  WEBGPU_SUPPORTED_ALGORITHMS,
+  WebGpuOpticalEngine,
+} from './gpu/webgpuOpticalEngine';
 import { SensitivityPoint } from './metrics/metrics';
 import {
   computePixelsPerDegree,
@@ -145,6 +150,7 @@ export const App: React.FC = () => {
 
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const workerRef = useRef<ComputeWorkerClient | null>(null);
+  const gpuEngineRef = useRef<WebGpuOpticalEngine | null>(null);
   const [workerClient, setWorkerClient] = useState<ComputeWorkerClient | null>(null);
   const latestRunSeqRef = useRef(0);
   const benchSeqRef = useRef(0);
@@ -274,12 +280,18 @@ export const App: React.FC = () => {
     }
   }, [config, algorithmId, algoParams, calibrationMeta]);
 
-  // Initialize multi-worker optical compute client once
+  // Initialize multi-worker optical compute client + optional WebGPU compute engine once
   useEffect(() => {
     const client = new ComputeWorkerClient();
     workerRef.current = client;
     setWorkerClient(client);
+    let active = true;
+    void getSharedWebGpuOpticalEngine().then((eng) => {
+      if (!active || !eng) return;
+      gpuEngineRef.current = eng;
+    });
     return () => {
+      active = false;
       client.dispose();
       workerRef.current = null;
       setWorkerClient(null);
@@ -338,22 +350,46 @@ export const App: React.FC = () => {
     setSensitivityPoints(null);
     setSensitivityFingerprint(null);
 
+    const canUseGpuNow = Boolean(
+      gpuEngineRef.current && WEBGPU_SUPPORTED_ALGORITHMS.has(algorithmId)
+    );
     const timer = window.setTimeout(async () => {
       const worker = workerRef.current;
       const frame = getActiveStimulusRgba();
       if (!worker || !frame) return;
       try {
-        const res = await worker.processSingle({
-          rgba: frame.rgba,
-          width: frame.width,
-          height: frame.height,
-          renderScale: frame.renderScale,
-          maxDisplayRadiance: effectiveMaxDisplayRadiance,
-          config,
-          algorithmId,
-          params: algoParams,
-          simulateOtherEye,
-        });
+        let res: SingleProcessResponse | null = null;
+        const gpuEngine = gpuEngineRef.current ?? (await getSharedWebGpuOpticalEngine());
+        if (gpuEngine && !gpuEngineRef.current) {
+          gpuEngineRef.current = gpuEngine;
+        }
+        if (gpuEngine && WEBGPU_SUPPORTED_ALGORITHMS.has(algorithmId)) {
+          res = await gpuEngine.processSingle({
+            rgba: frame.rgba,
+            width: frame.width,
+            height: frame.height,
+            renderScale: frame.renderScale,
+            maxDisplayRadiance: effectiveMaxDisplayRadiance,
+            config,
+            algorithmId,
+            params: algoParams,
+            simulateOtherEye,
+          });
+        }
+        if (!res) {
+          if (runSeq !== latestRunSeqRef.current) return;
+          res = await worker.processSingle({
+            rgba: frame.rgba,
+            width: frame.width,
+            height: frame.height,
+            renderScale: frame.renderScale,
+            maxDisplayRadiance: effectiveMaxDisplayRadiance,
+            config,
+            algorithmId,
+            params: algoParams,
+            simulateOtherEye,
+          });
+        }
         if (runSeq === latestRunSeqRef.current) {
           setResult(res);
           setResultKey(targetPreviewKey);
@@ -374,7 +410,7 @@ export const App: React.FC = () => {
           setIsComputing(false);
         }
       }
-    }, 65);
+    }, canUseGpuNow ? 16 : 50);
 
     return () => window.clearTimeout(timer);
   }, [

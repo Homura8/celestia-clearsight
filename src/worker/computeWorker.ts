@@ -130,6 +130,8 @@ export interface SingleProcessResponse {
   primalResidual?: number;
   dualResidual?: number;
   converged?: boolean;
+  /** Execution backend that produced this frame ('webgpu' GPU compute vs 'cpu-worker'). */
+  computeBackend?: 'webgpu' | 'cpu-worker';
 }
 
 export interface BenchmarkRow {
@@ -305,6 +307,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         primalResidual: algOut.primalResidual,
         dualResidual: algOut.dualResidual,
         converged: algOut.converged,
+        computeBackend: 'cpu-worker',
       };
       const transferables: Transferable[] = [
         displayedRgba.buffer,

@@ -12,6 +12,10 @@ import {
   BrowserParityReport,
   runBrowserParityVerification,
 } from '../../gpu/verifyWebglParity';
+import {
+  runWebGpuParityVerification,
+  WebGpuParityReport,
+} from '../../gpu/webgpuOpticalEngine';
 import { OpticalConfig, PhysicalCalibrationStatus, PsfResult } from '../../optics';
 import {
   renderStimulusToCanvas,
@@ -114,6 +118,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const [webglStats, setWebglStats] = useState<WebGlRenderStats | null>(null);
   const [webgl1080Stats, setWebgl1080Stats] = useState<WebGlRenderStats | null>(null);
   const [parityReport, setParityReport] = useState<BrowserParityReport | null>(null);
+  const [webGpuParityReport, setWebGpuParityReport] = useState<WebGpuParityReport | null>(null);
 
   const origCopyRef = useRef<HTMLCanvasElement | null>(null);
   const displayedRef = useRef<HTMLCanvasElement | null>(null);
@@ -400,6 +405,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <span className="mono status-ready">
                   {activeAlgName} • {cm.computeTimeMs.toFixed(0)} ms
                   {result && result.iterationsUsed > 1 ? ` (${result.iterationsUsed} iters)` : ''}
+                  {result?.computeBackend === 'webgpu' ? ' · WebGPU' : ' · CPU'}
                 </span>
               )
             )}
@@ -839,7 +845,10 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
             <button
               type="button"
               className="btn-secondary btn-sm"
-              onClick={() => setParityReport(runBrowserParityVerification())}
+              onClick={() => {
+                setParityReport(runBrowserParityVerification());
+                void runWebGpuParityVerification().then(setWebGpuParityReport);
+              }}
             >
               Run GPU &amp; Canvas Parity Self-Test
             </button>
@@ -868,6 +877,27 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                   displayLimited={String(parityReport.landoltDisplayLimitedDetected)} (actual{' '}
                   {parityReport.landoltActualLogMarWhenClamped.toFixed(2)} logMAR)
                 </div>
+                {webGpuParityReport && (
+                  <div className="mono" style={{ fontSize: 11.5, marginTop: 6 }}>
+                    <strong>
+                      WebGPU Compute vs. CPU Reference ({webGpuParityReport.adapterLabel}):{' '}
+                      {!webGpuParityReport.supported
+                        ? 'Not available in this browser (CPU worker active)'
+                        : webGpuParityReport.allPassed
+                          ? 'ALL PASSED'
+                          : 'MISMATCH'}
+                    </strong>
+                    {webGpuParityReport.supported &&
+                      webGpuParityReport.rows.map((r) => (
+                        <div key={`${r.algorithmId}-${r.hdrMaxRadiance}`}>
+                          • {r.algorithmId} ({r.hdrMaxRadiance > 1 ? `HDR ${r.hdrMaxRadiance}×` : 'SDR'}):
+                          disp max err {r.maxDisplayedByteErr}/255, ret max err {r.maxRetinalByteErr}/255
+                          {r.hdrMaxRadiance > 1 ? `, lin max err ${r.maxLinearHdrErr.toExponential(2)}` : ''}{' '}
+                          ({r.gpuMs.toFixed(1)} ms GPU vs {r.cpuMs.toFixed(1)} ms CPU)
+                        </div>
+                      ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
