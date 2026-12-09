@@ -226,8 +226,8 @@ export const App: React.FC = () => {
       void detectHdrDisplayCapabilities().then((caps) => {
         if (!active) return;
         setHdrCaps(caps);
-        if (caps.detectedHeadroom && caps.detectedHeadroom > 1.05) {
-          setHdrHeadroomCap(clampHdrHeadroom(caps.detectedHeadroom));
+        if (caps.detectedHeadroom !== null && caps.detectedHeadroom >= 1.0) {
+          setHdrHeadroomCap(clampHdrHeadroom(caps.detectedHeadroom, 'floor'));
           setHdrUserModifiedCap(false);
         }
       });
@@ -248,12 +248,11 @@ export const App: React.FC = () => {
 
   const handleDetectScreenHeadroom = useCallback(async () => {
     const measured = await requestExactScreenHeadroom();
-    if (measured && measured >= 1.0) {
-      const clamped = clampHdrHeadroom(measured);
+    if (measured !== null && measured >= 1.0) {
+      const clamped = clampHdrHeadroom(measured, 'floor');
       setHdrCaps((prev) => ({
         ...prev,
         detectedHeadroom: clamped,
-        headroomSource: 'os-reported',
       }));
       setHdrHeadroomCap(clamped);
       setHdrUserModifiedCap(false);
@@ -270,6 +269,9 @@ export const App: React.FC = () => {
           colorSpace: 'srgb',
           summary: `Fell back to SDR 2D after ${failedBackend} failure (${reason})`,
         }));
+        // Clear both HDR presentation and SDR-screen HDR simulation so computed radiance truly resets to 1.0× SDR
+        setHdrSimulateOnSdr(false);
+        setHdrEnabled(false);
         setHdrFallbackNotice(
           `HDR presentation (${failedBackend}) fell back to SDR 2D (${reason}). Computed display radiance has been reset to 1.0× SDR so emitted light stays consistent with optimization bounds.`
         );

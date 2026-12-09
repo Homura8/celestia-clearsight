@@ -150,7 +150,34 @@ interface WgpuDevice {
     maxStorageBufferBindingSize?: number;
     maxBufferSize?: number;
   };
+  pushErrorScope?: (filter: 'validation' | 'out-of-memory' | 'internal') => void;
+  popErrorScope?: () => Promise<{ message?: string } | null>;
+  addEventListener?: (type: string, listener: (ev: { error?: { message?: string } }) => void) => void;
   lost?: Promise<unknown>;
+}
+
+function pushAllGpuErrorScopes(device: WgpuDevice): boolean {
+  if (
+    typeof device.pushErrorScope !== 'function' ||
+    typeof device.popErrorScope !== 'function'
+  ) {
+    return false;
+  }
+  device.pushErrorScope('validation');
+  device.pushErrorScope('out-of-memory');
+  device.pushErrorScope('internal');
+  return true;
+}
+
+async function popAllGpuErrorScopes(device: WgpuDevice, active: boolean): Promise<string | null> {
+  if (!active || typeof device.popErrorScope !== 'function') return null;
+  const [intErr, oomErr, valErr] = await Promise.all([
+    device.popErrorScope(),
+    device.popErrorScope(),
+    device.popErrorScope(),
+  ]);
+  const first = valErr ?? oomErr ?? intErr;
+  return first ? first.message || 'WebGPU async device error' : null;
 }
 
 const GPUBufferUsage = {
@@ -1373,6 +1400,7 @@ export class WebGpuOpticalEngine {
       const adapter = await navGpu.requestAdapter({ powerPreference: 'high-performance' });
       if (!adapter) return null;
       const device = await adapter.requestDevice();
+      const hasScopes = pushAllGpuErrorScopes(device);
       const mk = (code: string) =>
         device.createComputePipeline({
           layout: 'auto',
@@ -1398,11 +1426,28 @@ export class WebGpuOpticalEngine {
         admmResidualReduce: mk(WGSL_ADMM_RESIDUAL_REDUCE),
         admmObjReduce: mk(WGSL_ADMM_OBJ_REDUCE),
       };
+      const initErr = await popAllGpuErrorScopes(device, hasScopes);
+      if (initErr) {
+        console.warn('WebGPU pipeline creation error; falling back to CPU worker:', initErr);
+        return null;
+      }
+
       const info = adapter.info;
       const label =
         [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ').trim() ||
         'WebGPU Compute';
-      return new WebGpuOpticalEngine(device, pipes, label);
+      const engine = new WebGpuOpticalEngine(device, pipes, label);
+
+      // Justify automatic WebGPU selection with a fast live micro-parity self-check against CPU reference
+      const selfCheckOk = await verifyEngineOnStartup(engine);
+      if (!selfCheckOk) {
+        console.warn(
+          'WebGPU startup numerical self-check failed on this host; disabling automatic WebGPU selection in favor of CPU worker.'
+        );
+        engine.destroyWorkspace();
+        return null;
+      }
+      return engine;
     } catch {
       return null;
     }
@@ -1756,6 +1801,8 @@ export class WebGpuOpticalEngine {
     if (this.isLost) return null;
 
     const temps: WgpuBuffer[] = [];
+    let mainScopeActive = false;
+    let mainScopePopped = false;
     try {
       const t0 = performance.now();
       const { width, height, renderScale, config, algorithmId, params } = args;
@@ -1788,6 +1835,13 @@ export class WebGpuOpticalEngine {
 
       const wsBuf = this.ensureWorkspace(width, height, ws.fftW, ws.fftH);
       if (!wsBuf) return null;
+
+      mainScopeActive = pushAllGpuErrorScopes(this.device);
+      const popMainScope = async (): Promise<string | null> => {
+        if (mainScopePopped) return null;
+        mainScopePopped = true;
+        return popAllGpuErrorScopes(this.device, mainScopeActive);
+      };
 
       const n = width * height;
       const planeSize = ws.fftW * ws.fftH;
@@ -2428,6 +2482,13 @@ export class WebGpuOpticalEngine {
         wsBuf.stagingStats.unmap();
       }
 
+      const gpuScopeErr = await popMainScope();
+      if (gpuScopeErr) {
+        this.lastFallbackReason = `WebGPU async error: ${gpuScopeErr}`;
+        console.warn(this.lastFallbackReason);
+        return null;
+      }
+
       // Guard against non-finite GPU outputs (NaN/Inf) and cleanly fall back to CPU worker
       if (
         !isArrayAllFinite(dispFlat) ||
@@ -2563,7 +2624,10 @@ export class WebGpuOpticalEngine {
         gpuComputeMs
       );
 
-      // Optional fellow-eye retinal simulation (reuses GPU convolution if requested)
+      // Optional fellow-eye retinal simulation:
+      // - Fast path: reuse cached GPU workspace when padded FFT dimensions match.
+      // - Fallback path: when anisometropic fellow eye has different padded FFT size (or GPU error),
+      //   compute exact reflect-padded convolution via `simulateRetinalImage` so output is never omitted.
       let otherEyeRetinalRgba: Uint8ClampedArray | null = null;
       if (args.simulateOtherEye && previewConfig.otherEye) {
         const otherPsf = generatePsf(previewConfig, {
@@ -2572,6 +2636,7 @@ export class WebGpuOpticalEngine {
         });
         const otherWs = createPaddedWorkspace(width, height, otherPsf.size);
         if (otherWs.fftW === ws.fftW && otherWs.fftH === ws.fftH) {
+          const fellowScope = pushAllGpuErrorScopes(this.device);
           const okTotal = otherPsf.size * otherPsf.size;
           const okFlat = new Float32Array(3 * okTotal);
           okFlat.set(otherPsf.channels[0], 0);
@@ -2617,7 +2682,17 @@ export class WebGpuOpticalEngine {
           await wsBuf.stagingCompRet.mapAsync(GPUMapMode_READ);
           const otherFlat = new Float32Array(wsBuf.stagingCompRet.getMappedRange()).slice();
           wsBuf.stagingCompRet.unmap();
-          otherEyeRetinalRgba = linearRgbToRgba(splitPlanar3(otherFlat, width, height));
+          const fellowErr = await popAllGpuErrorScopes(this.device, fellowScope);
+          if (!fellowErr && isArrayAllFinite(otherFlat)) {
+            otherEyeRetinalRgba = linearRgbToRgba(splitPlanar3(otherFlat, width, height));
+          } else {
+            const otherRet = simulateRetinalImage(displayedImg, otherPsf, maxVal);
+            otherEyeRetinalRgba = linearRgbToRgba(otherRet);
+          }
+        } else {
+          // Different padded FFT dimensions (e.g., anisometropia): exact CPU reflect-padded convolution
+          const otherRet = simulateRetinalImage(displayedImg, otherPsf, maxVal);
+          otherEyeRetinalRgba = linearRgbToRgba(otherRet);
         }
       }
 
@@ -2662,6 +2737,9 @@ export class WebGpuOpticalEngine {
         computeBackend: 'webgpu',
       };
     } catch (err) {
+      if (mainScopeActive && !mainScopePopped) {
+        await popAllGpuErrorScopes(this.device, true).catch(() => null);
+      }
       this.lastFallbackReason = `WebGPU compute error: ${err instanceof Error ? err.message : String(err)}`;
       console.warn('WebGPU optical engine failed, falling back to CPU worker:', err);
       return null;
@@ -2710,37 +2788,338 @@ export interface WebGpuParityReport {
 }
 
 /**
+ * Pure, strictly enforced parity validator comparing a GPU `SingleProcessResponse`
+ * against the CPU reference output. Exported so both live browser parity verification
+ * and Node unit tests verify every required buffer and diagnostic invariant:
+ *   - Missing or wrong-length `displayedLinearRgba` or `compensatedRetinalLinearRgba`
+ *     when `hdrMaxRadiance > 1.001` strictly FAILS (never silently skipped).
+ *   - Missing or wrong-length `otherEyeRetinalRgba` when `simulateOtherEye` is true strictly FAILS.
+ *   - Missing or mismatched `objectiveInitial`, `objectiveSolverFinal`, `objectiveFinal`,
+ *     `primalResidual`, `dualResidual`, `converged`, or `preClipMin/Max` strictly FAILS.
+ *   - Non-finite values in any linear buffer or metric strictly FAIL.
+ */
+export function evaluateWebGpuParityResult(args: {
+  label: string;
+  algorithmId: AlgorithmId;
+  renderScale: number;
+  hdrMaxRadiance: number;
+  strength: number;
+  simulateOtherEye: boolean;
+  gpuRes: SingleProcessResponse | null;
+  cpuDisplayed: LinearRgbImage;
+  cpuRetinal: LinearRgbImage;
+  cpuOtherEyeRetinal: LinearRgbImage | null;
+  cpuMetrics: { ssim: number; psnrDb: number };
+  cpuOut: {
+    preClipMin: number;
+    preClipMax: number;
+    objectiveInitial?: number;
+    objectiveSolverFinal?: number;
+    objectiveFinal?: number;
+    primalResidual?: number;
+    dualResidual?: number;
+    converged?: boolean;
+  };
+  cpuMs: number;
+}): WebGpuParityCheckRow {
+  const {
+    label,
+    algorithmId,
+    renderScale,
+    hdrMaxRadiance,
+    strength,
+    simulateOtherEye,
+    gpuRes,
+    cpuDisplayed,
+    cpuRetinal,
+    cpuOtherEyeRetinal,
+    cpuMetrics,
+    cpuOut,
+    cpuMs,
+  } = args;
+
+  if (!gpuRes) {
+    return {
+      label,
+      algorithmId,
+      renderScale,
+      hdrMaxRadiance,
+      maxDisplayedByteErr: 255,
+      maxRetinalByteErr: 255,
+      maxLinearHdrErr: Infinity,
+      maxMetricSsimErr: 1,
+      diagnosticsMatch: false,
+      allFinite: false,
+      gpuMs: 0,
+      cpuMs,
+      passed: false,
+    };
+  }
+
+  const cpuDispRgba = linearRgbToRgba(cpuDisplayed);
+  const cpuRetRgba = linearRgbToRgba(cpuRetinal);
+  const expectedRgbaLen = cpuDispRgba.length;
+
+  let maxDispErr = 0;
+  let maxRetErr = 0;
+  if (
+    gpuRes.displayedRgba.length !== expectedRgbaLen ||
+    gpuRes.compensatedRetinalRgba.length !== expectedRgbaLen
+  ) {
+    maxDispErr = 255;
+    maxRetErr = 255;
+  } else {
+    for (let i = 0; i < expectedRgbaLen; i++) {
+      const de = Math.abs(gpuRes.displayedRgba[i] - cpuDispRgba[i]);
+      const re = Math.abs(gpuRes.compensatedRetinalRgba[i] - cpuRetRgba[i]);
+      if (de > maxDispErr) maxDispErr = de;
+      if (re > maxRetErr) maxRetErr = re;
+    }
+  }
+
+  let otherEyeOk = true;
+  if (simulateOtherEye && cpuOtherEyeRetinal) {
+    const cpuOtherRgba = linearRgbToRgba(cpuOtherEyeRetinal);
+    if (!gpuRes.otherEyeRetinalRgba || gpuRes.otherEyeRetinalRgba.length !== cpuOtherRgba.length) {
+      otherEyeOk = false;
+      maxRetErr = 255;
+    } else {
+      for (let i = 0; i < cpuOtherRgba.length; i++) {
+        const oe = Math.abs(gpuRes.otherEyeRetinalRgba[i] - cpuOtherRgba[i]);
+        if (oe > maxRetErr) maxRetErr = oe;
+      }
+    }
+  }
+
+  let maxLinErr = 0;
+  let allFinite =
+    Number.isFinite(gpuRes.preClipMin) &&
+    Number.isFinite(gpuRes.preClipMax) &&
+    Number.isFinite(gpuRes.compensatedMetrics.psnrDb) &&
+    Number.isFinite(gpuRes.compensatedMetrics.ssim);
+
+  // Strictly REQUIRE both displayed & compensated retinal linear HDR float32 buffers when HDR > 1.0
+  if (hdrMaxRadiance > 1.001) {
+    const cpuDispLin = linearRgbToFloat32Rgba(cpuDisplayed, hdrMaxRadiance);
+    const cpuRetLin = linearRgbToFloat32Rgba(cpuRetinal, hdrMaxRadiance);
+    if (
+      !gpuRes.displayedLinearRgba ||
+      gpuRes.displayedLinearRgba.length !== cpuDispLin.length ||
+      !gpuRes.compensatedRetinalLinearRgba ||
+      gpuRes.compensatedRetinalLinearRgba.length !== cpuRetLin.length
+    ) {
+      maxLinErr = Infinity;
+      allFinite = false;
+    } else {
+      for (let i = 0; i < cpuDispLin.length; i++) {
+        const gd = gpuRes.displayedLinearRgba[i];
+        const gr = gpuRes.compensatedRetinalLinearRgba[i];
+        if (!Number.isFinite(gd) || !Number.isFinite(gr)) {
+          allFinite = false;
+        }
+        const le = Math.max(Math.abs(gd - cpuDispLin[i]), Math.abs(gr - cpuRetLin[i]));
+        if (le > maxLinErr) maxLinErr = le;
+      }
+    }
+  }
+
+  const maxMetricSsimErr = Math.abs(gpuRes.compensatedMetrics.ssim - cpuMetrics.ssim);
+  const psnrErr = Math.abs(gpuRes.compensatedMetrics.psnrDb - cpuMetrics.psnrDb);
+
+  // Check solver diagnostics parity (preClip range, all 3 ADMM objectives & complete residuals)
+  let diagnosticsMatch =
+    Math.abs(gpuRes.preClipMin - cpuOut.preClipMin) <= 0.02 &&
+    Math.abs(gpuRes.preClipMax - cpuOut.preClipMax) <= 0.02 &&
+    psnrErr <= 0.15;
+
+  const isAdmm = algorithmId === 'csf-perceptual-admm' || algorithmId === 'bounded-tv-admm';
+  if (isAdmm && strength > 1e-4) {
+    const relErr = (a: number | undefined, b: number | undefined): number => {
+      if (a === undefined || b === undefined || !Number.isFinite(a) || !Number.isFinite(b)) {
+        return Infinity;
+      }
+      return Math.abs(a - b) / Math.max(1e-6, Math.abs(b));
+    };
+    const objInitRelErr = relErr(gpuRes.objectiveInitial, cpuOut.objectiveInitial);
+    const objSolverRelErr = relErr(gpuRes.objectiveSolverFinal, cpuOut.objectiveSolverFinal);
+    const objFinRelErr = relErr(gpuRes.objectiveFinal, cpuOut.objectiveFinal);
+    const primErr =
+      cpuOut.primalResidual !== undefined && gpuRes.primalResidual !== undefined
+        ? Math.abs(gpuRes.primalResidual - cpuOut.primalResidual)
+        : Infinity;
+    const dualErr =
+      cpuOut.dualResidual !== undefined && gpuRes.dualResidual !== undefined
+        ? Math.abs(gpuRes.dualResidual - cpuOut.dualResidual)
+        : Infinity;
+    diagnosticsMatch =
+      diagnosticsMatch &&
+      gpuRes.converged === cpuOut.converged &&
+      objInitRelErr <= 0.01 &&
+      objSolverRelErr <= 0.01 &&
+      objFinRelErr <= 0.01 &&
+      primErr <= 0.005 &&
+      dualErr <= 0.005;
+  }
+
+  const identityStrict = strength === 0 ? maxDispErr === 0 : maxDispErr <= 2;
+  const passed =
+    allFinite &&
+    otherEyeOk &&
+    identityStrict &&
+    maxRetErr <= 2 &&
+    maxLinErr <= 0.01 &&
+    maxMetricSsimErr <= 0.005 &&
+    diagnosticsMatch;
+
+  return {
+    label,
+    algorithmId,
+    renderScale,
+    hdrMaxRadiance,
+    maxDisplayedByteErr: maxDispErr,
+    maxRetinalByteErr: maxRetErr,
+    maxLinearHdrErr: maxLinErr,
+    maxMetricSsimErr,
+    diagnosticsMatch,
+    allFinite,
+    gpuMs: gpuRes.compensatedMetrics.computeTimeMs,
+    cpuMs,
+    passed,
+  };
+}
+
+function makeParityTestPattern(w: number, h: number, scale: number): Uint8ClampedArray {
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  const px = Math.max(1, Math.round(scale));
+  for (let y = 0; y < h; y++) {
+    const cy = Math.floor(y / px);
+    for (let x = 0; x < w; x++) {
+      const cx = Math.floor(x / px);
+      const idx = (y * w + x) * 4;
+      const isStroke = (cx % 14 < 3 && cy % 20 < 14) || (cy % 20 === 6 && cx % 14 < 8);
+      const val = isStroke ? 20 : 242;
+      rgba[idx] = val;
+      rgba[idx + 1] = val;
+      rgba[idx + 2] = val;
+      rgba[idx + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
+/**
+ * Fast (~10-25 ms) live hardware self-check run once before automatic WebGPU selection.
+ * Refuses to enable WebGPU automatically if the host GPU/driver fails HDR ADMM or asymmetric FIR parity.
+ */
+async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boolean> {
+  const w = 32;
+  const h = 32;
+  const rgba = makeParityTestPattern(w, h, 1);
+  const linearSrc = rgbaToLinearRgb(rgba, w, h);
+  const params: AlgorithmParams = {
+    strength: 0.78,
+    contrastHeadroom: 0.12,
+    wienerReg: 0.025,
+    tvWeight: 0.007,
+    admmIterations: 6,
+    jiBalance: 0.55,
+    unsharpAmount: 1.4,
+    unsharpSigmaPx: 2.2,
+    highContrastGain: 1.35,
+  };
+  const comaCfg: OpticalConfig = {
+    ...DEFAULT_OPTICAL_CONFIG,
+    psfModel: 'wave-monochromatic',
+    hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
+  };
+  const checks: Array<{
+    label: string;
+    algorithmId: AlgorithmId;
+    hdrMaxRadiance: number;
+    config: OpticalConfig;
+  }> = [
+    {
+      label: 'Startup CSF-ADMM HDR 2×',
+      algorithmId: 'csf-perceptual-admm',
+      hdrMaxRadiance: 2.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+    },
+    {
+      label: 'Startup RT-FIR Coma',
+      algorithmId: 'realtime-fir',
+      hdrMaxRadiance: 1.0,
+      config: comaCfg,
+    },
+  ];
+  for (const tc of checks) {
+    const gpuRes = await engine.processSingle({
+      rgba,
+      width: w,
+      height: h,
+      renderScale: 1,
+      maxDisplayRadiance: tc.hdrMaxRadiance,
+      config: tc.config,
+      algorithmId: tc.algorithmId,
+      params,
+      simulateOtherEye: false,
+    });
+    const cpuPsf = generatePsf(tc.config, { maxKernelSize: 65 });
+    const cpuOut = runAlgorithm(
+      tc.algorithmId,
+      linearSrc,
+      {
+        psf: cpuPsf,
+        luminanceCdM2: tc.config.displayLuminanceCdM2,
+        maxDisplayRadiance: tc.hdrMaxRadiance,
+        pixelScale: 1,
+      },
+      params
+    );
+    const cpuRet = simulateRetinalImage(cpuOut.displayed, cpuPsf, tc.hdrMaxRadiance);
+    const cpuMetrics = evaluateCanonicalRetinalMetrics(
+      linearSrc,
+      cpuRet,
+      cpuPsf,
+      cpuPsf,
+      1,
+      tc.config.displayLuminanceCdM2,
+      cpuOut.clippedFraction,
+      0
+    );
+    const row = evaluateWebGpuParityResult({
+      label: tc.label,
+      algorithmId: tc.algorithmId,
+      renderScale: 1,
+      hdrMaxRadiance: tc.hdrMaxRadiance,
+      strength: params.strength,
+      simulateOtherEye: false,
+      gpuRes,
+      cpuDisplayed: cpuOut.displayed,
+      cpuRetinal: cpuRet,
+      cpuOtherEyeRetinal: null,
+      cpuMetrics,
+      cpuOut,
+      cpuMs: 0,
+    });
+    if (!row.passed) return false;
+  }
+  return true;
+}
+
+/**
  * Independently verify WebGPU compute engine outputs pixel-for-pixel and metric-for-metric
  * against the CPU TypeScript reference across:
  *   - CSF-ADMM (SDR 1x, HDR 4x, HiDPI 2x, and strength=0 exact identity)
  *   - TV-ADMM (SDR 1x + objective, residual, pre-clip, and convergence parity)
  *   - RT-FIR with asymmetric vertical coma (1x 15x15 and 2x HiDPI 29x29)
  *   - Wiener Clipped (SDR 1x + pre-clip parity)
+ *   - Fellow-Eye Anisometropia (primary eye vs mismatched-FFT fellow eye)
  */
 export async function runWebGpuParityVerification(): Promise<WebGpuParityReport> {
   const engine = await getSharedWebGpuOpticalEngine();
   if (!engine) {
     return { supported: false, adapterLabel: 'WebGPU unavailable', rows: [], allPassed: false };
   }
-
-  const makePattern = (w: number, h: number, scale: number): Uint8ClampedArray => {
-    const rgba = new Uint8ClampedArray(w * h * 4);
-    const px = Math.max(1, Math.round(scale));
-    for (let y = 0; y < h; y++) {
-      const cy = Math.floor(y / px);
-      for (let x = 0; x < w; x++) {
-        const cx = Math.floor(x / px);
-        const idx = (y * w + x) * 4;
-        const isStroke = (cx % 14 < 3 && cy % 20 < 14) || (cy % 20 === 6 && cx % 14 < 8);
-        const val = isStroke ? 20 : 242;
-        rgba[idx] = val;
-        rgba[idx + 1] = val;
-        rgba[idx + 2] = val;
-        rgba[idx + 3] = 255;
-      }
-    }
-    return rgba;
-  };
 
   const baseParams: AlgorithmParams = {
     strength: 0.78,
@@ -2760,13 +3139,24 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
   };
 
+  // Anisometropic binocular config at 224x224 where primary eye (-1.50 D -> small PSF -> 256 FFT)
+  // and fellow eye (-4.50 D / -1.00 D -> 65px PSF -> 512 FFT) strictly have mismatched padded FFT sizes!
+  const anisoConfig: OpticalConfig = {
+    ...DEFAULT_OPTICAL_CONFIG,
+    viewingDistanceCm: 70,
+    eye: { ...DEFAULT_OPTICAL_CONFIG.eye, sphereD: -1.5, cylinderD: 0 },
+    otherEye: { ...DEFAULT_OPTICAL_CONFIG.eye, sphereD: -4.5, cylinderD: -1.0, axisDeg: 90 },
+  };
+
   const testCases: Array<{
     label: string;
     algorithmId: AlgorithmId;
     renderScale: number;
+    baseSize?: number;
     hdrMaxRadiance: number;
     config: OpticalConfig;
     params: AlgorithmParams;
+    simulateOtherEye?: boolean;
   }> = [
     {
       label: 'CSF-ADMM SDR 1×',
@@ -2832,14 +3222,26 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       config: DEFAULT_OPTICAL_CONFIG,
       params: baseParams,
     },
+    {
+      label: 'Fellow-Eye Anisometropia (Mismatched FFT)',
+      algorithmId: 'csf-perceptual-admm',
+      renderScale: 1,
+      baseSize: 224,
+      hdrMaxRadiance: 1.0,
+      config: anisoConfig,
+      params: baseParams,
+      simulateOtherEye: true,
+    },
   ];
 
   const rows: WebGpuParityCheckRow[] = [];
   for (const tc of testCases) {
-    const w = Math.round(128 * tc.renderScale);
-    const h = Math.round(128 * tc.renderScale);
-    const rgba = makePattern(w, h, tc.renderScale);
+    const base = tc.baseSize ?? 128;
+    const w = Math.round(base * tc.renderScale);
+    const h = Math.round(base * tc.renderScale);
+    const rgba = makeParityTestPattern(w, h, tc.renderScale);
     const linearSrc = rgbaToLinearRgb(rgba, w, h);
+    const simOther = Boolean(tc.simulateOtherEye);
 
     const gpuRes = await engine.processSingle({
       rgba,
@@ -2850,26 +3252,8 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       config: tc.config,
       algorithmId: tc.algorithmId,
       params: tc.params,
-      simulateOtherEye: false,
+      simulateOtherEye: simOther,
     });
-    if (!gpuRes) {
-      rows.push({
-        label: tc.label,
-        algorithmId: tc.algorithmId,
-        renderScale: tc.renderScale,
-        hdrMaxRadiance: tc.hdrMaxRadiance,
-        maxDisplayedByteErr: 255,
-        maxRetinalByteErr: 255,
-        maxLinearHdrErr: Infinity,
-        maxMetricSsimErr: 1,
-        diagnosticsMatch: false,
-        allFinite: false,
-        gpuMs: 0,
-        cpuMs: 0,
-        passed: false,
-      });
-      continue;
-    }
 
     const tCpu0 = performance.now();
     const previewConfig: OpticalConfig =
@@ -2893,6 +3277,14 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       tc.params
     );
     const cpuRet = simulateRetinalImage(cpuOut.displayed, cpuPreviewPsf, tc.hdrMaxRadiance);
+    let cpuOtherRet: LinearRgbImage | null = null;
+    if (simOther && previewConfig.otherEye) {
+      const otherPsf = generatePsf(previewConfig, {
+        maxKernelSize: previewMaxKernel,
+        eyeOverride: previewConfig.otherEye,
+      });
+      cpuOtherRet = simulateRetinalImage(cpuOut.displayed, otherPsf, tc.hdrMaxRadiance);
+    }
     const cpuMetrics = evaluateCanonicalRetinalMetrics(
       linearSrc,
       cpuRet,
@@ -2905,96 +3297,23 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     );
     const cpuMs = performance.now() - tCpu0;
 
-    const cpuDispRgba = linearRgbToRgba(cpuOut.displayed);
-    const cpuRetRgba = linearRgbToRgba(cpuRet);
-    let maxDispErr = 0;
-    let maxRetErr = 0;
-    for (let i = 0; i < cpuDispRgba.length; i++) {
-      const de = Math.abs(gpuRes.displayedRgba[i] - cpuDispRgba[i]);
-      const re = Math.abs(gpuRes.compensatedRetinalRgba[i] - cpuRetRgba[i]);
-      if (de > maxDispErr) maxDispErr = de;
-      if (re > maxRetErr) maxRetErr = re;
-    }
-
-    let maxLinErr = 0;
-    let allFinite =
-      Number.isFinite(gpuRes.preClipMin) &&
-      Number.isFinite(gpuRes.preClipMax) &&
-      Number.isFinite(gpuRes.compensatedMetrics.psnrDb) &&
-      Number.isFinite(gpuRes.compensatedMetrics.ssim);
-    if (tc.hdrMaxRadiance > 1.001 && gpuRes.displayedLinearRgba) {
-      const cpuLin = linearRgbToFloat32Rgba(cpuOut.displayed, tc.hdrMaxRadiance);
-      for (let i = 0; i < cpuLin.length; i++) {
-        if (!Number.isFinite(gpuRes.displayedLinearRgba[i])) allFinite = false;
-        const le = Math.abs(gpuRes.displayedLinearRgba[i] - cpuLin[i]);
-        if (le > maxLinErr) maxLinErr = le;
-      }
-    }
-
-    const maxMetricSsimErr = Math.abs(gpuRes.compensatedMetrics.ssim - cpuMetrics.ssim);
-
-    // Check solver diagnostics parity (preClip range, ADMM objective & residuals)
-    let diagnosticsMatch =
-      Math.abs(gpuRes.preClipMin - cpuOut.preClipMin) <= 0.02 &&
-      Math.abs(gpuRes.preClipMax - cpuOut.preClipMax) <= 0.02;
-    if (
-      (tc.algorithmId === 'csf-perceptual-admm' || tc.algorithmId === 'bounded-tv-admm') &&
-      tc.params.strength > 1e-4
-    ) {
-      const objInitRelErr =
-        cpuOut.objectiveInitial && cpuOut.objectiveInitial > 1e-6 && gpuRes.objectiveInitial !== undefined
-          ? Math.abs(gpuRes.objectiveInitial - cpuOut.objectiveInitial) / cpuOut.objectiveInitial
-          : 0;
-      const objFinRelErr =
-        cpuOut.objectiveFinal && cpuOut.objectiveFinal > 1e-6 && gpuRes.objectiveFinal !== undefined
-          ? Math.abs(gpuRes.objectiveFinal - cpuOut.objectiveFinal) / cpuOut.objectiveFinal
-          : 0;
-      const primErr =
-        cpuOut.primalResidual !== undefined && gpuRes.primalResidual !== undefined
-          ? Math.abs(gpuRes.primalResidual - cpuOut.primalResidual)
-          : 1;
-      const dualErr =
-        cpuOut.dualResidual !== undefined && gpuRes.dualResidual !== undefined
-          ? Math.abs(gpuRes.dualResidual - cpuOut.dualResidual)
-          : 1;
-      diagnosticsMatch =
-        diagnosticsMatch &&
-        gpuRes.objectiveInitial !== undefined &&
-        gpuRes.objectiveSolverFinal !== undefined &&
-        gpuRes.objectiveFinal !== undefined &&
-        gpuRes.primalResidual !== undefined &&
-        gpuRes.dualResidual !== undefined &&
-        gpuRes.converged === cpuOut.converged &&
-        objInitRelErr <= 0.01 &&
-        objFinRelErr <= 0.01 &&
-        primErr <= 0.005 &&
-        dualErr <= 0.005;
-    }
-
-    const identityStrict = tc.params.strength === 0 ? maxDispErr === 0 : maxDispErr <= 2;
-    const passed =
-      allFinite &&
-      identityStrict &&
-      maxRetErr <= 2 &&
-      maxLinErr <= 0.01 &&
-      maxMetricSsimErr <= 0.005 &&
-      diagnosticsMatch;
-
-    rows.push({
-      label: tc.label,
-      algorithmId: tc.algorithmId,
-      renderScale: tc.renderScale,
-      hdrMaxRadiance: tc.hdrMaxRadiance,
-      maxDisplayedByteErr: maxDispErr,
-      maxRetinalByteErr: maxRetErr,
-      maxLinearHdrErr: maxLinErr,
-      maxMetricSsimErr,
-      diagnosticsMatch,
-      allFinite,
-      gpuMs: gpuRes.compensatedMetrics.computeTimeMs,
-      cpuMs,
-      passed,
-    });
+    rows.push(
+      evaluateWebGpuParityResult({
+        label: tc.label,
+        algorithmId: tc.algorithmId,
+        renderScale: tc.renderScale,
+        hdrMaxRadiance: tc.hdrMaxRadiance,
+        strength: tc.params.strength,
+        simulateOtherEye: simOther,
+        gpuRes,
+        cpuDisplayed: cpuOut.displayed,
+        cpuRetinal: cpuRet,
+        cpuOtherEyeRetinal: cpuOtherRet,
+        cpuMetrics,
+        cpuOut,
+        cpuMs,
+      })
+    );
   }
 
   return {

@@ -18,11 +18,15 @@ import {
   type AlgorithmId,
 } from '../src/algorithms';
 import {
+  clampHdrHeadroom,
   DEFAULT_CONSERVATIVE_HDR_HEADROOM,
   readLinearScreenHeadroom,
   resolveEffectiveHdrState,
 } from '../src/gpu/hdrDisplay';
-import { LatestWinsAsyncQueue } from '../src/gpu/webgpuOpticalEngine';
+import {
+  evaluateWebGpuParityResult,
+  LatestWinsAsyncQueue,
+} from '../src/gpu/webgpuOpticalEngine';
 import {
   computeMnreadMetrics,
   evaluateCanonicalRetinalMetrics,
@@ -46,6 +50,7 @@ import {
   DEFAULT_OPTICAL_CONFIG,
   generatePsf,
   linearRgbToFloat32Rgba,
+  linearRgbToRgba,
   linearToExtendedSrgb,
   linearToSrgb,
   type LinearRgbImage,
@@ -982,6 +987,152 @@ describe('HiDPI, HDR & WebGPU Audit Remediation Regression Tests', () => {
     expect(simulated.provenance).toBe('simulated-on-sdr');
     expect(simulated.usesHdrPresentation).toBe(false);
     expect(simulated.shortLabel).toContain('simulated');
+
+    // 6. Explicitly OS-reported 1.0x headroom MUST stay at 1.0x SDR (NEVER fall back to 2.0x estimate!)
+    const osReportedOne = resolveEffectiveHdrState({
+      canPresentHdr: true,
+      detectedHeadroom: 1.0,
+      hdrEnabled: true,
+      userRequestedHeadroom: 2.0,
+      userModifiedHeadroom: false,
+      simulateOnSdr: false,
+    });
+    expect(osReportedOne.effectiveMaxRadiance).toBe(1.0);
+    expect(osReportedOne.usesHdrPresentation).toBe(false);
+    expect(osReportedOne.provenance).toBe('os-reported');
+    expect(osReportedOne.shortLabel).toContain('1.0×');
+
+    // Even if user previously moved slider to 4.0x, an OS-reported 1.0x ceiling caps strictly at 1.0x
+    const osReportedOneUserHigh = resolveEffectiveHdrState({
+      canPresentHdr: true,
+      detectedHeadroom: 1.0,
+      hdrEnabled: true,
+      userRequestedHeadroom: 4.0,
+      userModifiedHeadroom: true,
+      simulateOnSdr: false,
+    });
+    expect(osReportedOneUserHigh.effectiveMaxRadiance).toBe(1.0);
+    expect(osReportedOneUserHigh.usesHdrPresentation).toBe(false);
+    expect(osReportedOneUserHigh.provenance).toBe('os-reported');
+
+    // 7. OS-reported headroom floors conservatively (never rounds UP past reported ceiling!)
+    expect(readLinearScreenHeadroom({ highDynamicRangeHeadroom: 1.03 })).toBe(1.0);
+    expect(readLinearScreenHeadroom({ highDynamicRangeHeadroom: 2.48 })).toBe(2.45);
+    expect(clampHdrHeadroom(2.48, 'floor')).toBe(2.45);
+    const osFloored = resolveEffectiveHdrState({
+      canPresentHdr: true,
+      detectedHeadroom: 2.48,
+      hdrEnabled: true,
+      userRequestedHeadroom: 4.0,
+      userModifiedHeadroom: true,
+      simulateOnSdr: false,
+    });
+    expect(osFloored.effectiveMaxRadiance).toBeLessThanOrEqual(2.48);
+    expect(osFloored.effectiveMaxRadiance).toBe(2.45);
+  });
+
+  it('strictly fails WebGPU parity evaluation if required HDR linear buffers, fellow-eye output, or solver objectives are missing', () => {
+    const img = createSyntheticTextPattern(32, 32);
+    const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 31 });
+    const cpuOut = runAlgorithm(
+      'csf-perceptual-admm',
+      img,
+      { psf, luminanceCdM2: 180, maxDisplayRadiance: 4.0 },
+      DEFAULT_ALGORITHM_PARAMS
+    );
+    const cpuRet = simulateRetinalImage(cpuOut.displayed, psf, 4.0);
+    const cpuMetrics = evaluateCanonicalRetinalMetrics(
+      img,
+      cpuRet,
+      psf,
+      psf,
+      1,
+      180,
+      cpuOut.clippedFraction,
+      0
+    );
+
+    const makeValidResponse = () => ({
+      type: 'single-result' as const,
+      requestId: 0,
+      width: 32,
+      height: 32,
+      renderScale: 1,
+      maxDisplayRadiance: 4.0,
+      peakRadiance: 2.0,
+      hdrPixelFraction: 0.2,
+      psf,
+      previewPsf: psf,
+      displayedRgba: linearRgbToRgba(cpuOut.displayed),
+      displayedLinearRgba: linearRgbToFloat32Rgba(cpuOut.displayed, 4.0),
+      unmodifiedRetinalRgba: linearRgbToRgba(cpuRet),
+      compensatedRetinalRgba: linearRgbToRgba(cpuRet),
+      compensatedRetinalLinearRgba: linearRgbToFloat32Rgba(cpuRet, 4.0),
+      otherEyeRetinalRgba: linearRgbToRgba(cpuRet),
+      unmodifiedMetrics: cpuMetrics,
+      compensatedMetrics: cpuMetrics,
+      preClipMin: cpuOut.preClipMin,
+      preClipMax: cpuOut.preClipMax,
+      iterationsUsed: cpuOut.iterationsUsed,
+      objectiveInitial: cpuOut.objectiveInitial,
+      objectiveSolverFinal: cpuOut.objectiveSolverFinal,
+      objectiveFinal: cpuOut.objectiveFinal,
+      primalResidual: cpuOut.primalResidual,
+      dualResidual: cpuOut.dualResidual,
+      converged: cpuOut.converged,
+      computeBackend: 'webgpu' as const,
+    });
+
+    const baseArgs = {
+      label: 'Strict Check',
+      algorithmId: 'csf-perceptual-admm' as const,
+      renderScale: 1,
+      hdrMaxRadiance: 4.0,
+      strength: DEFAULT_ALGORITHM_PARAMS.strength,
+      simulateOtherEye: true,
+      cpuDisplayed: cpuOut.displayed,
+      cpuRetinal: cpuRet,
+      cpuOtherEyeRetinal: cpuRet,
+      cpuMetrics,
+      cpuOut,
+      cpuMs: 1,
+    };
+
+    // Valid complete response passes
+    expect(evaluateWebGpuParityResult({ ...baseArgs, gpuRes: makeValidResponse() }).passed).toBe(true);
+
+    // Missing displayedLinearRgba in HDR mode MUST FAIL (never silently skipped!)
+    const missingDispLin = evaluateWebGpuParityResult({
+      ...baseArgs,
+      gpuRes: { ...makeValidResponse(), displayedLinearRgba: null },
+    });
+    expect(missingDispLin.passed).toBe(false);
+    expect(missingDispLin.maxLinearHdrErr).toBe(Infinity);
+
+    // Missing compensatedRetinalLinearRgba in HDR mode MUST FAIL
+    const missingRetLin = evaluateWebGpuParityResult({
+      ...baseArgs,
+      gpuRes: { ...makeValidResponse(), compensatedRetinalLinearRgba: null },
+    });
+    expect(missingRetLin.passed).toBe(false);
+
+    // Missing otherEyeRetinalRgba when simulateOtherEye is true MUST FAIL
+    const missingOther = evaluateWebGpuParityResult({
+      ...baseArgs,
+      gpuRes: { ...makeValidResponse(), otherEyeRetinalRgba: null },
+    });
+    expect(missingOther.passed).toBe(false);
+
+    // Mismatched objectiveSolverFinal MUST FAIL
+    const badObjSolver = evaluateWebGpuParityResult({
+      ...baseArgs,
+      gpuRes: {
+        ...makeValidResponse(),
+        objectiveSolverFinal: (cpuOut.objectiveSolverFinal ?? 1) * 1.5,
+      },
+    });
+    expect(badObjSolver.passed).toBe(false);
+    expect(badObjSolver.diagnosticsMatch).toBe(false);
   });
 
   it('enforces bounded single-slot latest-wins scheduling in LatestWinsAsyncQueue', async () => {

@@ -86,10 +86,20 @@ export const HdrCanvas: React.FC<HdrCanvasProps> = ({
   const webgl2Ref = useRef<WebGl2HdrCanvasPresenter | null>(null);
   const fallbackCbRef = useRef(onPresentationFallback);
   fallbackCbRef.current = onPresentationFallback;
+  const webgl2FallbackAvailRef = useRef(webgl2HdrFallbackAvailable);
+  webgl2FallbackAvailRef.current = webgl2HdrFallbackAvailable;
+  // Monotonic backend lifecycle generation (changes ONLY when effectiveBackend changes or unmounts,
+  // never on per-frame linearRgba updates) so async context/device-loss callbacks stay valid across frames.
+  const backendGenRef = useRef(0);
+  const fallbackTriggeredGenRef = useRef(-1);
 
-  // Dispose GPU presenter whenever backend changes or component unmounts
+  // Dispose GPU presenter and advance lifecycle generation whenever backend changes or component unmounts
   useEffect(() => {
+    const gen = ++backendGenRef.current;
     return () => {
+      if (backendGenRef.current === gen) {
+        backendGenRef.current++;
+      }
       webgpuRef.current?.dispose();
       webgpuRef.current = null;
       webgl2Ref.current?.dispose();
@@ -99,14 +109,17 @@ export const HdrCanvas: React.FC<HdrCanvasProps> = ({
 
   // Present latest linear HDR or 8-bit SDR frame with checked error/loss fallback cascade
   useEffect(() => {
-    let cancelled = false;
+    let frameSuperseded = false;
+    const activeGen = backendGenRef.current;
     const canvas = canvasRef.current;
     if (!canvas || frameWidth <= 0 || frameHeight <= 0) return undefined;
 
     const triggerFallback = (failed: HdrBackend, reason: string) => {
-      if (cancelled) return;
+      if (backendGenRef.current !== activeGen) return;
+      if (fallbackTriggeredGenRef.current === activeGen) return;
+      fallbackTriggeredGenRef.current = activeGen;
       const next: HdrBackend =
-        failed === 'webgpu-hdr' && webgl2HdrFallbackAvailable ? 'webgl2-hdr' : 'sdr-2d';
+        failed === 'webgpu-hdr' && webgl2FallbackAvailRef.current ? 'webgl2-hdr' : 'sdr-2d';
       setFallbackOverride(next);
       fallbackCbRef.current?.(failed, next, reason);
     };
@@ -120,12 +133,12 @@ export const HdrCanvas: React.FC<HdrCanvasProps> = ({
       webgpuRef.current
         .renderLinearRgba(linearRgba, frameWidth, frameHeight)
         .then((ok) => {
-          if (!ok && !cancelled) {
-            triggerFallback('webgpu-hdr', 'WebGPU extended HDR presentation returned false');
+          if (!ok && !frameSuperseded) {
+            triggerFallback('webgpu-hdr', 'WebGPU extended HDR presentation failed');
           }
         })
         .catch((err) => {
-          if (!cancelled) {
+          if (!frameSuperseded) {
             triggerFallback(
               'webgpu-hdr',
               err instanceof Error ? err.message : 'WebGPU HDR presentation rejected'
@@ -133,7 +146,7 @@ export const HdrCanvas: React.FC<HdrCanvasProps> = ({
           }
         });
       return () => {
-        cancelled = true;
+        frameSuperseded = true;
       };
     }
 
@@ -148,7 +161,7 @@ export const HdrCanvas: React.FC<HdrCanvasProps> = ({
         triggerFallback('webgl2-hdr', 'WebGL2 RGBA16F HDR presentation failed');
       }
       return () => {
-        cancelled = true;
+        frameSuperseded = true;
       };
     }
 
@@ -166,7 +179,7 @@ export const HdrCanvas: React.FC<HdrCanvasProps> = ({
       );
     }
     return () => {
-      cancelled = true;
+      frameSuperseded = true;
     };
   }, [
     effectiveBackend,

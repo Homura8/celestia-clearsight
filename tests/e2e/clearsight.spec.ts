@@ -509,36 +509,39 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     expect(pageOverflow.scrollWidth).toBeLessThanOrEqual(pageOverflow.innerWidth);
   });
 
-  test('passes live WebGL2 GPU, WebGL2 HDR row-mapping & WebGPU parity self-tests including exact strength = 0 identity', async ({
+  test('enforces live WebGL2 GPU, WebGL2 HDR row-mapping & 9-case WebGPU parity self-tests including HDR, HiDPI, identity & fellow-eye', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'networkidle' });
 
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
-    await expect(page.locator('.status-ready')).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('.status-ready')).toBeVisible({ timeout: 25_000 });
 
     await page.getByRole('button', { name: /Live WebGL2 GPU/i }).click();
     await page.getByRole('button', { name: /Run GPU & Canvas Parity Self-Test/i }).click();
 
     await expect(page.locator('.callout-ok')).toContainText('ALL PASSED', { timeout: 25_000 });
     await expect(page.locator('.callout-ok')).toContainText('Strength=0 max err: 0/255');
-    await expect(page.locator('.callout-ok')).toContainText(/WebGL2 HDR row-map:\s*(PASS|N\/A)/);
+    await expect(page.locator('.callout-ok')).toContainText(/WebGL2 HDR row-map:\s*PASS/);
 
-    // Wait for async WebGPU parity check to render either ALL PASSED (on WebGPU hosts) or honest CPU fallback
+    // Strictly enforce WebGPU parity verification (NO silent skip when WebGPU is unavailable!)
     await expect(page.locator('.callout-ok')).toContainText('WebGPU Compute vs. CPU Reference', {
-      timeout: 30_000,
+      timeout: 60_000,
     });
     const parityText = (await page.locator('.callout-ok').textContent()) ?? '';
-    if (!parityText.includes('Not available in this browser')) {
-      expect(parityText).toContain('WebGPU Compute vs. CPU Reference');
-      expect(parityText).not.toContain('MISMATCH');
-      expect(parityText).toContain('CSF-ADMM HiDPI 2×');
-      expect(parityText).toContain('CSF-ADMM Strength 0 Identity: disp err 0/255');
-      expect(parityText).toContain('TV-ADMM SDR 1× + Diagnostics');
-      expect(parityText).toContain('diag OK');
-    }
+    expect(parityText).not.toContain('Not available in this browser');
+    expect(parityText).not.toContain('MISMATCH');
+    expect(parityText).toContain('ALL PASSED');
+    expect(parityText).toContain('CSF-ADMM HDR 4×');
+    expect(parityText).toContain('CSF-ADMM HiDPI 2×');
+    expect(parityText).toContain('CSF-ADMM Strength 0 Identity: disp err 0/255');
+    expect(parityText).toContain('TV-ADMM SDR 1× + Diagnostics');
+    expect(parityText).toContain('RT-FIR Asymmetric Coma HiDPI 2×');
+    expect(parityText).toContain('Fellow-Eye Anisometropia (Mismatched FFT)');
+    expect(parityText).toContain('diag OK');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -823,6 +826,121 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
       return nonZero > 50;
     });
     expect(hasInk).toBe(true);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('recovers cleanly on async WebGPU validation error and late device.lost after multiple frames', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
+
+    await page.addInitScript(() => {
+      const origMatchMedia = window.matchMedia.bind(window);
+      window.matchMedia = ((q: string) => {
+        if (q === '(dynamic-range: high)') {
+          return {
+            matches: true,
+            media: q,
+            onchange: null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            addListener: () => {},
+            removeListener: () => {},
+            dispatchEvent: () => false,
+          } as unknown as MediaQueryList;
+        }
+        return origMatchMedia(q);
+      }) as typeof window.matchMedia;
+
+      let triggerDeviceLost!: () => void;
+      const lostPromise = new Promise<{ reason: string }>((resolve) => {
+        triggerDeviceLost = () => resolve({ reason: 'destroyed' });
+      });
+      (window as unknown as { __triggerWebGpuLost: () => void }).__triggerWebGpuLost =
+        triggerDeviceLost;
+
+      let webgl2Count = 0;
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (
+        this: HTMLCanvasElement,
+        type: string,
+        opts?: unknown
+      ) {
+        if (type === 'webgpu') {
+          return {
+            configure: () => {},
+            getConfiguration: () => ({ toneMapping: { mode: 'extended' }, colorSpace: 'srgb-linear' }),
+            getCurrentTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+            unconfigure: () => {},
+          } as unknown as RenderingContext;
+        }
+        if (type === 'webgl2') {
+          webgl2Count++;
+          if (webgl2Count > 1) return null;
+        }
+        return origGetContext.call(this, type as '2d', opts as CanvasRenderingContext2DSettings);
+      } as typeof HTMLCanvasElement.prototype.getContext;
+
+      const scopes: string[] = [];
+      const fakeDevice = {
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+        createBuffer: () => ({ destroy: () => {} }),
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createBindGroup: () => ({}),
+        createCommandEncoder: () => ({
+          beginRenderPass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+          finish: () => ({}),
+        }),
+        queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+        pushErrorScope: (f: string) => {
+          scopes.push(f);
+        },
+        popErrorScope: async () => {
+          scopes.pop();
+          return null;
+        },
+        lost: lostPromise,
+      };
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            requestDevice: async () => fakeDevice,
+          }),
+        },
+      });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+
+    const compCanvas = page.locator('.home-direct-pair canvas.physical-canvas-exact').nth(1);
+    await expect(compCanvas).toHaveAttribute('data-hdr-backend', 'webgpu-hdr', { timeout: 20_000 });
+
+    // Trigger a second frame (switching preset) so Frame 1's effect has already cleaned up!
+    await page.locator('.feel-card', { hasText: 'Blurry phone up close' }).click();
+    await expect(compCanvas).toHaveAttribute('data-hdr-backend', 'webgpu-hdr');
+    await page.waitForTimeout(400);
+
+    // Fire late device.lost AFTER Frame 1 cleanup -> MUST NOT be dropped by stale effect closure!
+    await page.evaluate(() => {
+      (window as unknown as { __triggerWebGpuLost: () => void }).__triggerWebGpuLost();
+    });
+
+    await expect(page.locator('.global-notice-wrap .callout-warn')).toContainText(
+      'HDR fallback:',
+      { timeout: 15_000 }
+    );
+    await expect(page.locator('.studio-hdr-sdr-note')).toContainText('SDR (1.0×)');
+    await expect(compCanvas).toHaveAttribute('data-hdr-backend', 'sdr-2d');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

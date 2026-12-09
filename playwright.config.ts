@@ -20,7 +20,18 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     launchOptions: {
       executablePath: useLocalMacChrome ? macChromePath : undefined,
-      args: ['--use-gl=angle', '--use-angle=swiftshader'],
+      // Enable real WebGPU compute on macOS Metal locally and SwiftShader Vulkan on Linux CI
+      // so automated Playwright parity tests actually execute and enforce WebGPU vs. CPU verification.
+      args: useLocalMacChrome
+        ? ['--use-gl=angle', '--use-angle=metal', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist']
+        : [
+            '--enable-unsafe-webgpu',
+            '--use-gl=angle',
+            '--use-angle=swiftshader',
+            '--enable-features=Vulkan',
+            '--use-vulkan=swiftshader',
+            '--ignore-gpu-blocklist',
+          ],
     },
   },
   webServer: {

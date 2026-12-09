@@ -82,6 +82,8 @@ interface GpuDeviceLike {
     ): void;
     submit(commands: unknown[]): void;
   };
+  pushErrorScope?: (filter: 'validation' | 'out-of-memory' | 'internal') => void;
+  popErrorScope?: () => Promise<{ message?: string } | null>;
   lost?: Promise<unknown>;
 }
 interface GpuTextureLike {
@@ -208,23 +210,28 @@ export function readLinearScreenHeadroom(screenObj: unknown): number | null {
     Number.isFinite(s.highDynamicRangeHeadroom) &&
     s.highDynamicRangeHeadroom >= 1.0
   ) {
-    return clampHdrHeadroom(s.highDynamicRangeHeadroom);
+    return clampHdrHeadroom(s.highDynamicRangeHeadroom, 'floor');
   }
   return null;
 }
 
 /**
  * Normalize an OS-reported or user-configured HDR headroom multiplier into [1.0, 12.0].
+ * Use `mode = 'floor'` for OS-reported ceilings so rounding never exceeds what the OS reported.
  */
-export function clampHdrHeadroom(headroom: number): number {
+export function clampHdrHeadroom(headroom: number, mode: 'round' | 'floor' = 'round'): number {
   if (!Number.isFinite(headroom)) return 1.0;
-  return Math.max(1.0, Math.min(12.0, Math.round(headroom * 20) / 20));
+  const stepped =
+    mode === 'floor'
+      ? Math.floor(headroom * 20 + 1e-9) / 20
+      : Math.round(headroom * 20) / 20;
+  return Math.max(1.0, Math.min(12.0, stepped));
 }
 
 /**
  * Resolve the effective linear-light upper radiance ceiling and honest provenance label.
- * Distinguishes SDR, OS-reported linear headroom, conservative unverified estimates,
- * explicit user-requested targets, and SDR-screen mathematical simulations.
+ * Distinguishes SDR, OS-reported linear headroom (including explicit 1.0×), conservative
+ * unverified estimates, explicit user-requested targets, and SDR-screen mathematical simulations.
  */
 export function resolveEffectiveHdrState(args: {
   canPresentHdr: boolean;
@@ -234,12 +241,26 @@ export function resolveEffectiveHdrState(args: {
   userModifiedHeadroom: boolean;
   simulateOnSdr: boolean;
 }): EffectiveHdrState {
-  const requested = clampHdrHeadroom(args.userRequestedHeadroom);
+  const requested = clampHdrHeadroom(args.userRequestedHeadroom, 'round');
 
   if (args.canPresentHdr && args.hdrEnabled) {
-    if (args.detectedHeadroom !== null && args.detectedHeadroom > 1.001) {
-      const osMax = clampHdrHeadroom(args.detectedHeadroom);
-      const eff = clampHdrHeadroom(Math.min(requested, osMax));
+    if (
+      args.detectedHeadroom !== null &&
+      Number.isFinite(args.detectedHeadroom) &&
+      args.detectedHeadroom >= 1.0
+    ) {
+      const osMax = clampHdrHeadroom(args.detectedHeadroom, 'floor');
+      if (osMax <= 1.001) {
+        return {
+          effectiveMaxRadiance: 1.0,
+          usesHdrPresentation: false,
+          provenance: 'os-reported',
+          shortLabel: 'SDR 1.0× (OS reports 1.0× headroom)',
+          detail:
+            'OS explicitly reported 1.0× HDR headroom (no extended luminance above SDR white is currently available). Optimization stays strictly in [0, 1] SDR.',
+        };
+      }
+      const eff = clampHdrHeadroom(Math.min(requested, osMax), 'floor');
       const isCappedByUser = args.userModifiedHeadroom && requested < osMax - 0.01;
       return {
         effectiveMaxRadiance: eff,
@@ -249,7 +270,7 @@ export function resolveEffectiveHdrState(args: {
           ? `HDR ${eff.toFixed(1)}× requested (OS reports ${osMax.toFixed(1)}×)`
           : `HDR ${eff.toFixed(1)}× OS-reported`,
         detail:
-          'Upper radiance bound uses OS-reported ScreenDetailed.highDynamicRangeHeadroom. Physical panel emission still depends on display brightness and OS tone mapping.',
+          'Upper radiance bound uses OS-reported ScreenDetailed.highDynamicRangeHeadroom (floored to 0.05× steps so it never exceeds the OS ceiling). Physical panel emission still depends on display brightness and OS tone mapping.',
       };
     }
 
@@ -264,7 +285,7 @@ export function resolveEffectiveHdrState(args: {
       };
     }
 
-    const est = clampHdrHeadroom(Math.min(requested, DEFAULT_CONSERVATIVE_HDR_HEADROOM));
+    const est = clampHdrHeadroom(Math.min(requested, DEFAULT_CONSERVATIVE_HDR_HEADROOM), 'floor');
     return {
       effectiveMaxRadiance: est,
       usesHdrPresentation: est > 1.001,
@@ -547,77 +568,102 @@ export class WebGpuHdrCanvasPresenter {
         });
       }
 
-      if (!this.ctx) {
-        const ctx = this.canvas.getContext('webgpu') as GpuCanvasContextLike | null;
-        if (!ctx) return false;
-        this.ctx = ctx;
-        ctx.configure({
-          device: state.device,
-          format: 'rgba16float',
-          colorSpace: state.colorSpace,
-          alphaMode: 'opaque',
-          toneMapping: { mode: 'extended' },
-        });
-        const cfg = typeof ctx.getConfiguration === 'function' ? ctx.getConfiguration() : null;
-        if (cfg && cfg.toneMapping?.mode !== 'extended') {
-          return false;
+      const hasErrorScopes =
+        typeof state.device.pushErrorScope === 'function' &&
+        typeof state.device.popErrorScope === 'function';
+      if (hasErrorScopes) {
+        state.device.pushErrorScope!('validation');
+        state.device.pushErrorScope!('out-of-memory');
+        state.device.pushErrorScope!('internal');
+      }
+
+      let renderedOk = false;
+      let scopeError = false;
+      try {
+        if (!this.ctx) {
+          const ctx = this.canvas.getContext('webgpu') as GpuCanvasContextLike | null;
+          if (!ctx) return false;
+          this.ctx = ctx;
+          ctx.configure({
+            device: state.device,
+            format: 'rgba16float',
+            colorSpace: state.colorSpace,
+            alphaMode: 'opaque',
+            toneMapping: { mode: 'extended' },
+          });
+          const cfg = typeof ctx.getConfiguration === 'function' ? ctx.getConfiguration() : null;
+          if (cfg && cfg.toneMapping?.mode !== 'extended') {
+            return false;
+          }
+          this.paramBuf = state.device.createBuffer({
+            size: 16,
+            usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST,
+          });
+          const encodeFlag = state.colorSpace === 'srgb-linear' ? 0 : 1;
+          state.device.queue.writeBuffer(this.paramBuf, 0, new Uint32Array([encodeFlag, 0, 0, 0]));
         }
-        this.paramBuf = state.device.createBuffer({
-          size: 16,
-          usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST,
-        });
-        const encodeFlag = state.colorSpace === 'srgb-linear' ? 0 : 1;
-        state.device.queue.writeBuffer(this.paramBuf, 0, new Uint32Array([encodeFlag, 0, 0, 0]));
-      }
 
-      if (this.canvas.width !== width || this.canvas.height !== height) {
-        this.canvas.width = width;
-        this.canvas.height = height;
-      }
+        if (this.canvas.width !== width || this.canvas.height !== height) {
+          this.canvas.width = width;
+          this.canvas.height = height;
+        }
 
-      if (!this.srcTex || this.texW !== width || this.texH !== height) {
-        this.srcTex?.destroy();
-        this.srcTex = state.device.createTexture({
-          size: [width, height],
-          format: 'rgba32float',
-          usage: GPU_TEXTURE_USAGE_TEXTURE_BINDING | GPU_TEXTURE_USAGE_COPY_DST,
-        });
-        this.texW = width;
-        this.texH = height;
-        this.bindGroup = state.device.createBindGroup({
-          layout: state.bindGroupLayout,
-          entries: [
-            { binding: 0, resource: this.srcTex.createView() },
-            { binding: 1, resource: { buffer: this.paramBuf } },
+        if (!this.srcTex || this.texW !== width || this.texH !== height) {
+          this.srcTex?.destroy();
+          this.srcTex = state.device.createTexture({
+            size: [width, height],
+            format: 'rgba32float',
+            usage: GPU_TEXTURE_USAGE_TEXTURE_BINDING | GPU_TEXTURE_USAGE_COPY_DST,
+          });
+          this.texW = width;
+          this.texH = height;
+          this.bindGroup = state.device.createBindGroup({
+            layout: state.bindGroupLayout,
+            entries: [
+              { binding: 0, resource: this.srcTex.createView() },
+              { binding: 1, resource: { buffer: this.paramBuf } },
+            ],
+          });
+        }
+
+        state.device.queue.writeTexture(
+          { texture: this.srcTex },
+          linearRgba,
+          { bytesPerRow: width * 16, rowsPerImage: height },
+          [width, height]
+        );
+
+        const view = this.ctx.getCurrentTexture().createView();
+        const encoder = state.device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view,
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
           ],
         });
+        pass.setPipeline(this.state.pipeline);
+        pass.setBindGroup(0, this.bindGroup);
+        pass.draw(3);
+        pass.end();
+        state.device.queue.submit([encoder.finish()]);
+        renderedOk = true;
+      } finally {
+        if (hasErrorScopes) {
+          const [intErr, oomErr, valErr] = await Promise.all([
+            state.device.popErrorScope!(),
+            state.device.popErrorScope!(),
+            state.device.popErrorScope!(),
+          ]);
+          if (intErr || oomErr || valErr) {
+            scopeError = true;
+          }
+        }
       }
-
-      state.device.queue.writeTexture(
-        { texture: this.srcTex },
-        linearRgba,
-        { bytesPerRow: width * 16, rowsPerImage: height },
-        [width, height]
-      );
-
-      const view = this.ctx.getCurrentTexture().createView();
-      const encoder = state.device.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view,
-            loadOp: 'clear',
-            storeOp: 'store',
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-          },
-        ],
-      });
-      pass.setPipeline(this.state.pipeline);
-      pass.setBindGroup(0, this.bindGroup);
-      pass.draw(3);
-      pass.end();
-      state.device.queue.submit([encoder.finish()]);
-      return true;
+      return renderedOk && !scopeError;
     } catch {
       return false;
     }
