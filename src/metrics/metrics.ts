@@ -1,4 +1,9 @@
-import { LinearRgbImage, linearRgbToLuminance, linearToSrgb } from '../optics/chromatic';
+import {
+  computeLinearHdrStats,
+  LinearRgbImage,
+  linearRgbToLuminance,
+  linearToExtendedSrgb,
+} from '../optics/chromatic';
 import { normalizedCsfWeight } from '../optics/csf';
 import { fft2d, nextPowerOfTwo } from '../optics/fft';
 import { OpticalConfig, OpticalModelReliability, PsfResult } from '../optics/types';
@@ -6,26 +11,99 @@ import { generatePsf } from '../optics/psf';
 import { simulateRetinalImage } from '../algorithms/linearConvolve';
 
 export interface RetinalQualityMetrics {
-  psnrDb: number; // Perceptual sRGB-domain retinal PSNR (dB)
+  psnrDb: number; // Perceptual extended-sRGB retinal PSNR (dB; bit-identical to sRGB on [0,1], penalizes >1.0 HDR overshoots)
   ssim: number; // Windowed luminance SSIM (Wang et al. 2004, [0..1])
   csfWeightedError: number; // Barten CSF-weighted spectral RMSE (lower is better)
   csfFidelityScore: number; // 1 / (1 + 12 * csfWeightedError) in [0..1] (higher is better)
   edgeSharpnessRatio: number; // Retinal Sobel gradient energy / Ground-truth gradient energy
   contrastRetentionRatio: number; // Retinal RMS contrast / Ground-truth RMS contrast
-  ringingOvershootIndex: number; // Mean overshoot outside local 5x5 ground-truth min/max envelope
-  clippedDisplayedFraction: number; // Fraction of displayed pixels pinned at 0 or 1
+  ringingOvershootIndex: number; // Mean overshoot outside local 5x5 ground-truth min/max envelope (unclamped extended-sRGB)
+  clippedDisplayedFraction: number; // Fraction of displayed pixels pinned at 0 or maxDisplayRadiance
   computeTimeMs: number;
+  retinalPeakRadiance?: number; // Peak simulated linear retinal radiance (>1.0 indicates HDR retinal overshoot)
+  retinalHdrFraction?: number; // Fraction of simulated retinal pixels exceeding 1.0 SDR white
 }
 
 /**
- * Convert a LinearRgbImage to perceptual sRGB luminance plane [0, 1].
+ * Resample a LinearRgbImage in linear light to canonical target dimensions (e.g. CSS grid)
+ * so CPU and WebGPU backends evaluate retinal metrics at identical physical resolution.
+ * Uses exact 2x2 area averaging for integer 2x HiDPI and bilinear interpolation otherwise.
+ */
+export function resampleLinearToSize(
+  img: LinearRgbImage,
+  targetWidth: number,
+  targetHeight: number
+): LinearRgbImage {
+  if (img.width === targetWidth && img.height === targetHeight) return img;
+  const dw = Math.max(1, Math.round(targetWidth));
+  const dh = Math.max(1, Math.round(targetHeight));
+  const r = new Float32Array(dw * dh);
+  const g = new Float32Array(dw * dh);
+  const b = new Float32Array(dw * dh);
+
+  if (img.width === dw * 2 && img.height === dh * 2) {
+    const w = img.width;
+    for (let y = 0; y < dh; y++) {
+      const r0 = y * 2 * w;
+      const r1 = r0 + w;
+      const dst = y * dw;
+      for (let x = 0; x < dw; x++) {
+        const x0 = x * 2;
+        r[dst + x] =
+          0.25 * (img.r[r0 + x0] + img.r[r0 + x0 + 1] + img.r[r1 + x0] + img.r[r1 + x0 + 1]);
+        g[dst + x] =
+          0.25 * (img.g[r0 + x0] + img.g[r0 + x0 + 1] + img.g[r1 + x0] + img.g[r1 + x0 + 1]);
+        b[dst + x] =
+          0.25 * (img.b[r0 + x0] + img.b[r0 + x0 + 1] + img.b[r1 + x0] + img.b[r1 + x0 + 1]);
+      }
+    }
+    return { width: dw, height: dh, r, g, b };
+  }
+
+  const scaleX = img.width / dw;
+  const scaleY = img.height / dh;
+  const maxX = img.width - 1;
+  const maxY = img.height - 1;
+  for (let y = 0; y < dh; y++) {
+    const sy = Math.max(0, Math.min(maxY, (y + 0.5) * scaleY - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(maxY, y0 + 1);
+    const fy = sy - y0;
+    const row0 = y0 * img.width;
+    const row1 = y1 * img.width;
+    const dst = y * dw;
+    for (let x = 0; x < dw; x++) {
+      const sx = Math.max(0, Math.min(maxX, (x + 0.5) * scaleX - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(maxX, x0 + 1);
+      const fx = sx - x0;
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+      const i00 = row0 + x0;
+      const i10 = row0 + x1;
+      const i01 = row1 + x0;
+      const i11 = row1 + x1;
+      r[dst + x] = w00 * img.r[i00] + w10 * img.r[i10] + w01 * img.r[i01] + w11 * img.r[i11];
+      g[dst + x] = w00 * img.g[i00] + w10 * img.g[i10] + w01 * img.g[i01] + w11 * img.g[i11];
+      b[dst + x] = w00 * img.b[i00] + w10 * img.b[i10] + w01 * img.b[i01] + w11 * img.b[i11];
+    }
+  }
+  return { width: dw, height: dh, r, g, b };
+}
+
+/**
+ * Convert a LinearRgbImage to unclamped extended-sRGB perceptual luminance plane (>= 0).
+ * Bit-identical to standard sRGB on [0, 1], while preserving HDR retinal overshoots (> 1.0)
+ * so perceptual metrics cannot hide over-bright retinal ringing behind SDR clamping.
  */
 function toPerceptualLuminance(img: LinearRgbImage): Float32Array {
   const n = img.width * img.height;
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const linY = linearRgbToLuminance(img.r[i], img.g[i], img.b[i]);
-    out[i] = linearToSrgb(linY);
+    out[i] = linearToExtendedSrgb(linY);
   }
   return out;
 }
@@ -90,15 +168,17 @@ export function computeSsim(
 }
 
 /**
- * Perceptual sRGB-space PSNR across R, G, B channels (dB).
+ * Perceptual extended-sRGB PSNR across R, G, B channels (dB).
+ * Uses unclamped extended-sRGB OETF so HDR retinal overshoots (> 1.0) are penalized honestly
+ * rather than silently clipped away at 1.0.
  */
 export function computePerceptualPsnr(ref: LinearRgbImage, test: LinearRgbImage): number {
   const n = ref.width * ref.height;
   let mse = 0;
   for (let i = 0; i < n; i++) {
-    const dr = linearToSrgb(ref.r[i]) - linearToSrgb(test.r[i]);
-    const dg = linearToSrgb(ref.g[i]) - linearToSrgb(test.g[i]);
-    const db = linearToSrgb(ref.b[i]) - linearToSrgb(test.b[i]);
+    const dr = linearToExtendedSrgb(ref.r[i]) - linearToExtendedSrgb(test.r[i]);
+    const dg = linearToExtendedSrgb(ref.g[i]) - linearToExtendedSrgb(test.g[i]);
+    const db = linearToExtendedSrgb(ref.b[i]) - linearToExtendedSrgb(test.b[i]);
     mse += dr * dr + dg * dg + db * db;
   }
   mse /= 3 * n;
@@ -296,6 +376,7 @@ export function evaluateRetinalMetrics(
     luminanceCdM2
   );
   const csfFidelityScore = 1 / (1 + 12 * csfWeightedError);
+  const retinalHdr = computeLinearHdrStats(simulatedRetinalLinear);
 
   return {
     psnrDb,
@@ -307,7 +388,48 @@ export function evaluateRetinalMetrics(
     ringingOvershootIndex,
     clippedDisplayedFraction,
     computeTimeMs,
+    retinalPeakRadiance: retinalHdr.peakRadiance,
+    retinalHdrFraction: retinalHdr.hdrPixelFraction,
   };
+}
+
+/**
+ * Evaluate retinal quality metrics on a shared canonical CSS-pixel grid so CPU and WebGPU
+ * backends always report identical, resolution-consistent quality metrics regardless of DPR.
+ */
+export function evaluateCanonicalRetinalMetrics(
+  referenceLinear: LinearRgbImage,
+  simulatedRetinalLinear: LinearRgbImage,
+  previewPsf: PsfResult,
+  cssPsf: PsfResult,
+  renderScale: number,
+  luminanceCdM2: number,
+  clippedDisplayedFraction: number,
+  computeTimeMs: number
+): RetinalQualityMetrics {
+  const scale = Math.max(1, renderScale);
+  if (scale > 1.001) {
+    const cssW = Math.max(1, Math.round(referenceLinear.width / scale));
+    const cssH = Math.max(1, Math.round(referenceLinear.height / scale));
+    const mRef = resampleLinearToSize(referenceLinear, cssW, cssH);
+    const mRet = resampleLinearToSize(simulatedRetinalLinear, cssW, cssH);
+    return evaluateRetinalMetrics(
+      mRef,
+      mRet,
+      cssPsf,
+      luminanceCdM2,
+      clippedDisplayedFraction,
+      computeTimeMs
+    );
+  }
+  return evaluateRetinalMetrics(
+    referenceLinear,
+    simulatedRetinalLinear,
+    previewPsf,
+    luminanceCdM2,
+    clippedDisplayedFraction,
+    computeTimeMs
+  );
 }
 
 export interface SensitivityPoint {
@@ -333,8 +455,10 @@ export function runMismatchSensitivitySweep(
   referenceLinear: LinearRgbImage,
   displayedPrecompLinear: LinearRgbImage,
   assumedConfig: OpticalConfig,
-  axis: 'defocusD' | 'distanceCm' | 'pupilMm'
+  axis: 'defocusD' | 'distanceCm' | 'pupilMm',
+  maxDisplayRadiance: number = 1.0
 ): SensitivityPoint[] {
+  const maxRad = Math.max(1.0, maxDisplayRadiance);
   const deltas =
     axis === 'defocusD'
       ? [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75]
@@ -368,8 +492,8 @@ export function runMismatchSensitivitySweep(
     }
 
     const truePsf = generatePsf(perturbed, { maxKernelSize: 45 });
-    const unmodRet = simulateRetinalImage(referenceLinear, truePsf);
-    const compRet = simulateRetinalImage(displayedPrecompLinear, truePsf);
+    const unmodRet = simulateRetinalImage(referenceLinear, truePsf, 1.0);
+    const compRet = simulateRetinalImage(displayedPrecompLinear, truePsf, maxRad);
 
     const mUnmod = evaluateRetinalMetrics(
       referenceLinear,

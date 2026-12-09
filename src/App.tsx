@@ -6,10 +6,13 @@ import {
 } from './algorithms';
 import {
   clampHdrHeadroom,
+  DEFAULT_CONSERVATIVE_HDR_HEADROOM,
   detectHdrDisplayCapabilities,
+  HdrBackend,
   HdrDisplayCapabilities,
   readSyncHdrMediaState,
   requestExactScreenHeadroom,
+  resolveEffectiveHdrState,
 } from './gpu/hdrDisplay';
 import {
   getSharedWebGpuOpticalEngine,
@@ -113,14 +116,18 @@ export const App: React.FC = () => {
   const [hdrCaps, setHdrCaps] = useState<HdrDisplayCapabilities>(() => ({
     ...readSyncHdrMediaState(),
     backend: 'sdr-2d',
+    webgl2HdrFallbackAvailable: false,
     colorSpace: 'srgb',
     canPresentHdr: false,
     summary: 'Probing HDR display capabilities…',
   }));
-  // Enable maximum HDR headroom automatically on HDR displays; stays strictly SDR (1.0x) on SDR screens.
+  // Enable conservative HDR headroom (2.0× unless OS explicitly reports higher) on HDR displays;
+  // stays strictly SDR (1.0×) on SDR screens unless the user opts into Lab simulation.
   const [hdrEnabled, setHdrEnabled] = useState(true);
-  const [hdrHeadroomCap, setHdrHeadroomCap] = useState(8.0);
+  const [hdrHeadroomCap, setHdrHeadroomCap] = useState(DEFAULT_CONSERVATIVE_HDR_HEADROOM);
+  const [hdrUserModifiedCap, setHdrUserModifiedCap] = useState(false);
   const [hdrSimulateOnSdr, setHdrSimulateOnSdr] = useState(false);
+  const [hdrFallbackNotice, setHdrFallbackNotice] = useState<string | null>(null);
 
   const [stimulusId, setStimulusId] = useState<StimulusId>('reading-safety');
   const [customText, setCustomText] = useState(
@@ -221,6 +228,7 @@ export const App: React.FC = () => {
         setHdrCaps(caps);
         if (caps.detectedHeadroom && caps.detectedHeadroom > 1.05) {
           setHdrHeadroomCap(clampHdrHeadroom(caps.detectedHeadroom));
+          setHdrUserModifiedCap(false);
         }
       });
     };
@@ -233,14 +241,48 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const handleChangeHdrHeadroomCap = useCallback((nextCap: number) => {
+    setHdrHeadroomCap(clampHdrHeadroom(nextCap));
+    setHdrUserModifiedCap(true);
+  }, []);
+
   const handleDetectScreenHeadroom = useCallback(async () => {
     const measured = await requestExactScreenHeadroom();
     if (measured && measured >= 1.0) {
       const clamped = clampHdrHeadroom(measured);
-      setHdrCaps((prev) => ({ ...prev, detectedHeadroom: clamped }));
+      setHdrCaps((prev) => ({
+        ...prev,
+        detectedHeadroom: clamped,
+        headroomSource: 'os-reported',
+      }));
       setHdrHeadroomCap(clamped);
+      setHdrUserModifiedCap(false);
     }
   }, []);
+
+  const handleHdrPresentationFallback = useCallback(
+    (failedBackend: HdrBackend, nextBackend: HdrBackend, reason: string) => {
+      if (nextBackend === 'sdr-2d') {
+        setHdrCaps((prev) => ({
+          ...prev,
+          backend: 'sdr-2d',
+          canPresentHdr: false,
+          colorSpace: 'srgb',
+          summary: `Fell back to SDR 2D after ${failedBackend} failure (${reason})`,
+        }));
+        setHdrFallbackNotice(
+          `HDR presentation (${failedBackend}) fell back to SDR 2D (${reason}). Computed display radiance has been reset to 1.0× SDR so emitted light stays consistent with optimization bounds.`
+        );
+      } else if (nextBackend === 'webgl2-hdr') {
+        setHdrCaps((prev) => ({
+          ...prev,
+          backend: 'webgl2-hdr',
+          summary: `Switched HDR presenter to WebGL2 RGBA16F after ${failedBackend} failure (${reason})`,
+        }));
+      }
+    },
+    []
+  );
 
   // Snap HiDPI preview backing scale to quarter-steps in [1, 2] so 448×336 * scale are exact integers.
   const previewRenderScale = useMemo(() => {
@@ -248,17 +290,27 @@ export const App: React.FC = () => {
     return Math.min(2, Math.max(1, Math.round(raw * 4) / 4));
   }, [calEnv.dpr]);
 
-  // Effective linear upper display radiance bound (>= 1.0). Strictly 1.0 on SDR unless explicitly simulated in Lab.
-  const effectiveMaxDisplayRadiance = useMemo(() => {
-    if (hdrCaps.canPresentHdr && hdrEnabled) {
-      const osMax = hdrCaps.detectedHeadroom ? clampHdrHeadroom(hdrCaps.detectedHeadroom) : hdrHeadroomCap;
-      return clampHdrHeadroom(Math.min(hdrHeadroomCap, osMax));
-    }
-    if (!hdrCaps.canPresentHdr && hdrSimulateOnSdr) {
-      return clampHdrHeadroom(hdrHeadroomCap);
-    }
-    return 1.0;
-  }, [hdrCaps.canPresentHdr, hdrCaps.detectedHeadroom, hdrEnabled, hdrHeadroomCap, hdrSimulateOnSdr]);
+  // Resolved HDR state with explicit provenance (never silently assumes 8× when OS headroom is unknown)
+  const effectiveHdrState = useMemo(
+    () =>
+      resolveEffectiveHdrState({
+        canPresentHdr: hdrCaps.canPresentHdr,
+        detectedHeadroom: hdrCaps.detectedHeadroom,
+        hdrEnabled,
+        userRequestedHeadroom: hdrHeadroomCap,
+        userModifiedHeadroom: hdrUserModifiedCap,
+        simulateOnSdr: hdrSimulateOnSdr,
+      }),
+    [
+      hdrCaps.canPresentHdr,
+      hdrCaps.detectedHeadroom,
+      hdrEnabled,
+      hdrHeadroomCap,
+      hdrUserModifiedCap,
+      hdrSimulateOnSdr,
+    ]
+  );
+  const effectiveMaxDisplayRadiance = effectiveHdrState.effectiveMaxRadiance;
 
   const calibrationStatus = useMemo(
     () => evaluatePhysicalCalibrationStatus(config.displayPpi, calibrationMeta, calEnv),
@@ -363,6 +415,7 @@ export const App: React.FC = () => {
         if (gpuEngine && !gpuEngineRef.current) {
           gpuEngineRef.current = gpuEngine;
         }
+        let gpuFallbackReason: string | undefined;
         if (gpuEngine && WEBGPU_SUPPORTED_ALGORITHMS.has(algorithmId)) {
           res = await gpuEngine.processSingle({
             rgba: frame.rgba,
@@ -375,6 +428,9 @@ export const App: React.FC = () => {
             params: algoParams,
             simulateOtherEye,
           });
+          if (!res && gpuEngine.lastFallbackReason) {
+            gpuFallbackReason = gpuEngine.lastFallbackReason;
+          }
         }
         if (!res) {
           if (runSeq !== latestRunSeqRef.current) return;
@@ -389,6 +445,9 @@ export const App: React.FC = () => {
             params: algoParams,
             simulateOtherEye,
           });
+          if (gpuFallbackReason) {
+            res = { ...res, computeFallbackReason: gpuFallbackReason };
+          }
         }
         if (runSeq === latestRunSeqRef.current) {
           setResult(res);
@@ -491,6 +550,7 @@ export const App: React.FC = () => {
           rgba: small.data,
           width: BENCH_CANVAS_W,
           height: BENCH_CANVAS_H,
+          maxDisplayRadiance: effectiveMaxDisplayRadiance,
           config: { ...config, displayPpi: config.displayPpi * exactScale },
           algorithmId,
           params: algoParams,
@@ -580,6 +640,24 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {hdrFallbackNotice && (
+          <div className="global-notice-wrap">
+            <div className="callout-warn" role="status">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>
+                <strong>HDR fallback:</strong> {hdrFallbackNotice}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => setHdrFallbackNotice(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* ROUTE 1: CONSUMER EXPERIENCE HOME */}
         {activeRoute === 'home' && (
           <ExperienceHome
@@ -599,9 +677,10 @@ export const App: React.FC = () => {
             hdrEnabled={hdrEnabled}
             onToggleHdr={setHdrEnabled}
             hdrHeadroomCap={hdrHeadroomCap}
-            onChangeHdrHeadroomCap={setHdrHeadroomCap}
-            effectiveMaxDisplayRadiance={effectiveMaxDisplayRadiance}
+            onChangeHdrHeadroomCap={handleChangeHdrHeadroomCap}
+            effectiveHdrState={effectiveHdrState}
             onDetectScreenHeadroom={handleDetectScreenHeadroom}
+            onHdrPresentationFallback={handleHdrPresentationFallback}
             result={result}
             psf={psf}
             isComputing={isComputing}
@@ -641,6 +720,7 @@ export const App: React.FC = () => {
               calibrationMeta={calibrationMeta}
               calibrationStatus={calibrationStatus}
               onSaveCalibrationMeta={setCalibrationMeta}
+              effectiveHdrState={effectiveHdrState}
               workerClient={workerClient}
             />
           </div>
@@ -668,6 +748,7 @@ export const App: React.FC = () => {
               psfFingerprint={psfOpticalFingerprint}
               algoParams={algoParams}
               calibrationStatus={calibrationStatus}
+              effectiveHdrState={effectiveHdrState}
               onOpenCalibration={() => handleNavigate('tune')}
               workerClient={workerClient}
             />
@@ -818,11 +899,12 @@ export const App: React.FC = () => {
                     hdrEnabled={hdrEnabled}
                     onToggleHdr={setHdrEnabled}
                     hdrHeadroomCap={hdrHeadroomCap}
-                    onChangeHdrHeadroomCap={setHdrHeadroomCap}
+                    onChangeHdrHeadroomCap={handleChangeHdrHeadroomCap}
                     hdrSimulateOnSdr={hdrSimulateOnSdr}
                     onToggleHdrSimulateOnSdr={setHdrSimulateOnSdr}
-                    effectiveMaxDisplayRadiance={effectiveMaxDisplayRadiance}
+                    effectiveHdrState={effectiveHdrState}
                     onDetectScreenHeadroom={handleDetectScreenHeadroom}
+                    onHdrPresentationFallback={handleHdrPresentationFallback}
                     result={result}
                     psf={psf}
                     isComputing={isComputing}
@@ -840,6 +922,7 @@ export const App: React.FC = () => {
                     psf={psf}
                     algorithmId={algorithmId}
                     algoParams={algoParams}
+                    effectiveHdrState={effectiveHdrState}
                     benchmarkRows={benchmarkRows}
                     benchmarkMeta={benchmarkMeta}
                     benchmarkStale={

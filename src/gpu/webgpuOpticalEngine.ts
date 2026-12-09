@@ -25,10 +25,11 @@ import {
   AlgorithmParams,
   createPaddedWorkspace,
   designCompactInverseKernel,
+  resolveScaledFirSize,
   runAlgorithm,
   simulateRetinalImage,
 } from '../algorithms';
-import { evaluateRetinalMetrics } from '../metrics/metrics';
+import { evaluateCanonicalRetinalMetrics } from '../metrics/metrics';
 import {
   computeLinearHdrStats,
   DEFAULT_OPTICAL_CONFIG,
@@ -41,7 +42,63 @@ import {
   rgbaToLinearRgb,
 } from '../optics';
 import { computeOpticalFingerprint } from '../optics/profileValidation';
+import { SupersededRequestError } from '../worker/client';
 import type { SingleProcessResponse } from '../worker/computeWorker';
+
+/**
+ * Bounded single-slot latest-wins async queue (at most 1 in-flight + 1 waiting job).
+ * Any intermediate job displaced while a prior job is in flight is immediately rejected
+ * with `SupersededRequestError`, preserving the same bounded scheduling invariant as
+ * `ComputeWorkerClient`'s preview worker.
+ */
+export class LatestWinsAsyncQueue {
+  private inFlight = false;
+  private queued: {
+    fn: () => Promise<unknown>;
+    resolve: (v: unknown) => void;
+    reject: (e: unknown) => void;
+  } | null = null;
+
+  public enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.queued) {
+      this.queued.reject(new SupersededRequestError());
+      this.queued = null;
+    }
+    return new Promise<T>((resolve, reject) => {
+      this.queued = {
+        fn,
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      };
+      void this.drain();
+    });
+  }
+
+  public get hasQueued(): boolean {
+    return this.queued !== null;
+  }
+
+  public get isBusy(): boolean {
+    return this.inFlight;
+  }
+
+  private async drain(): Promise<void> {
+    if (this.inFlight) return;
+    while (this.queued) {
+      const next = this.queued;
+      this.queued = null;
+      this.inFlight = true;
+      try {
+        const res = await next.fn();
+        next.resolve(res);
+      } catch (err) {
+        next.reject(err);
+      } finally {
+        this.inFlight = false;
+      }
+    }
+  }
+}
 
 // Minimal WebGPU compute typings (no external @webgpu/types dependency needed)
 interface WgpuBuffer {
@@ -88,6 +145,10 @@ interface WgpuDevice {
   queue: {
     writeBuffer(buffer: WgpuBuffer, offset: number, data: ArrayBufferView): void;
     submit(commands: unknown[]): void;
+  };
+  limits?: {
+    maxStorageBufferBindingSize?: number;
+    maxBufferSize?: number;
   };
   lost?: Promise<unknown>;
 }
@@ -763,7 +824,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-// 12. Crop padded complex buffer real part into planar [0, maxVal] (with optional headroom/blend for Wiener clipped)
+// 12. Crop padded complex buffer real part into planar [0, maxVal] (with optional headroom/blend & raw capture)
 const WGSL_CROP_PLANAR = /* wgsl */ `
 struct CropParams {
   width: u32,
@@ -776,14 +837,15 @@ struct CropParams {
   scale: f32,
   strengthBlend: f32,
   maxVal: f32,
-  _p0: f32,
-  _p1: f32,
+  saveRaw: u32,
+  _p1: u32,
 };
 
 @group(0) @binding(0) var<storage, read> fftWorkBuf: array<vec2<f32>>;
 @group(0) @binding(1) var<storage, read> srcBuf: array<f32>;
 @group(0) @binding(2) var<storage, read_write> outPlanar: array<f32>;
 @group(0) @binding(3) var<uniform> p: CropParams;
+@group(0) @binding(4) var<storage, read_write> rawOut: array<f32>;
 
 @compute @workgroup_size(256, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -795,6 +857,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let x = i % p.width;
   let padIdx = ch * (p.fftW * p.fftH) + (y + p.pad) * p.fftW + (x + p.pad);
   var v = fftWorkBuf[padIdx].x;
+  if (p.saveRaw == 1u) {
+    rawOut[ch * n + i] = v;
+  }
   if (p.applyHeadroom == 1u) {
     v = p.head + p.scale * v;
   }
@@ -825,6 +890,7 @@ struct FirParams {
 @group(0) @binding(1) var<storage, read> firKernelBuf: array<f32>;
 @group(0) @binding(2) var<storage, read_write> outPlanar: array<f32>;
 @group(0) @binding(3) var<uniform> p: FirParams;
+@group(0) @binding(4) var<storage, read_write> preClipOut: array<f32>;
 
 @compute @workgroup_size(256, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -835,7 +901,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let chOff = ch * n;
   if (p.isIdentity == 1u) {
-    outPlanar[chOff + i] = srcBuf[chOff + i];
+    let s = srcBuf[chOff + i];
+    preClipOut[chOff + i] = s;
+    outPlanar[chOff + i] = s;
     return;
   }
 
@@ -858,7 +926,300 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   let sumVal = p.cLow + p.cSpan * conv;
+  preClipOut[chOff + i] = sumVal;
   outPlanar[chOff + i] = softKneeRange(sumVal, p.maxVal, 0.04);
+}
+`;
+
+// 14. Copy real f32 buffer into complex vec2<f32>(v, 0) buffer
+const WGSL_REAL_TO_COMPLEX = /* wgsl */ `
+struct CountParams { total3: u32, _p0: u32, _p1: u32, _p2: u32 };
+@group(0) @binding(0) var<storage, read> inReal: array<f32>;
+@group(0) @binding(1) var<storage, read_write> outComplex: array<vec2<f32>>;
+@group(0) @binding(2) var<uniform> p: CountParams;
+
+@compute @workgroup_size(256, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= p.total3) { return; }
+  outComplex[i] = vec2<f32>(inReal[i], 0.0);
+}
+`;
+
+// 15. Workgroup min/max reduction over interior [0..width)x[0..height) region (uniform barriers)
+const WGSL_MINMAX_INTERIOR = /* wgsl */ `
+struct MinMaxParams {
+  width: u32,
+  height: u32,
+  pad: u32,
+  stride: u32,
+  planeSize: u32,
+  slotOffset: u32,
+  wgPerCh: u32,
+  _p0: u32,
+};
+
+@group(0) @binding(0) var<storage, read> inBuf: array<f32>;
+@group(0) @binding(1) var<storage, read_write> statsBuf: array<vec2<f32>>;
+@group(0) @binding(2) var<uniform> p: MinMaxParams;
+
+var<workgroup> smMin: array<f32, 256>;
+var<workgroup> smMax: array<f32, 256>;
+
+@compute @workgroup_size(256, 1, 1)
+fn main(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let tid = lid.x;
+  let ch = wid.y;
+  let i = wid.x * 256u + tid;
+  let n = p.width * p.height;
+
+  var lo: f32 = 1e30;
+  var hi: f32 = -1e30;
+  if (i < n && ch < 3u) {
+    let y = i / p.width;
+    let x = i % p.width;
+    let idx = ch * p.planeSize + (y + p.pad) * p.stride + (x + p.pad);
+    let v = inBuf[idx];
+    lo = v;
+    hi = v;
+  }
+  smMin[tid] = lo;
+  smMax[tid] = hi;
+  workgroupBarrier();
+
+  for (var s: u32 = 128u; s > 0u; s >>= 1u) {
+    if (tid < s) {
+      smMin[tid] = min(smMin[tid], smMin[tid + s]);
+      smMax[tid] = max(smMax[tid], smMax[tid + s]);
+    }
+    workgroupBarrier();
+  }
+
+  if (tid == 0u && ch < 3u) {
+    statsBuf[p.slotOffset + ch * p.wgPerCh + wid.x] = vec2<f32>(smMin[0], smMax[0]);
+  }
+}
+`;
+
+// 16. Save previous dual-residual term sPrev = rhoZ * Z^{k-1} + rhoW * div(W^{k-1}) into dead invDenomBuf
+const WGSL_ADMM_SAVE_SPREV = /* wgsl */ `
+struct RhsParams {
+  fftW: u32,
+  fftH: u32,
+  _p0: u32,
+  _p1: u32,
+  rhoZ: f32,
+  rhoWR: f32,
+  rhoWG: f32,
+  rhoWB: f32,
+};
+
+@group(0) @binding(0) var<storage, read> zCurBuf: array<f32>;
+@group(0) @binding(1) var<storage, read> wBuf: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read_write> sPrevBuf: array<f32>;
+@group(0) @binding(3) var<uniform> p: RhsParams;
+
+@compute @workgroup_size(256, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let planeSize = p.fftW * p.fftH;
+  let idx = gid.x;
+  let ch = gid.y;
+  if (idx >= planeSize || ch >= 3u) { return; }
+
+  let y = idx / p.fftW;
+  let x = idx % p.fftW;
+  let xPrev = select(x - 1u, p.fftW - 1u, x == 0u);
+  let yPrev = select(y - 1u, p.fftH - 1u, y == 0u);
+
+  let chOff = ch * planeSize;
+  let gIdx = chOff + idx;
+  let curW = wBuf[gIdx];
+  let leftW = wBuf[chOff + y * p.fftW + xPrev];
+  let upW = wBuf[chOff + yPrev * p.fftW + x];
+
+  var rhoW = p.rhoWG;
+  if (ch == 0u) { rhoW = p.rhoWR; }
+  else if (ch == 2u) { rhoW = p.rhoWB; }
+
+  let divX = leftW.x - curW.x;
+  let divY = upW.y - curW.y;
+  sPrevBuf[gIdx] = p.rhoZ * zCurBuf[gIdx] + rhoW * (divX + divY);
+}
+`;
+
+// 17. Workgroup reduction of complete 2-block ADMM primal & dual residual squared norms
+const WGSL_ADMM_RESIDUAL_REDUCE = /* wgsl */ `
+struct ResParams {
+  fftW: u32,
+  fftH: u32,
+  slotOffset: u32,
+  wgPerCh: u32,
+  rhoZ: f32,
+  rhoWR: f32,
+  rhoWG: f32,
+  rhoWB: f32,
+};
+
+@group(0) @binding(0) var<storage, read> xCurBuf: array<f32>;
+@group(0) @binding(1) var<storage, read> zCurBuf: array<f32>;
+@group(0) @binding(2) var<storage, read> wBuf: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read> sPrevBuf: array<f32>;
+@group(0) @binding(4) var<storage, read_write> statsBuf: array<vec2<f32>>;
+@group(0) @binding(5) var<uniform> p: ResParams;
+
+var<workgroup> smP: array<f32, 256>;
+var<workgroup> smD: array<f32, 256>;
+
+@compute @workgroup_size(256, 1, 1)
+fn main(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let tid = lid.x;
+  let ch = wid.y;
+  let idx = wid.x * 256u + tid;
+  let planeSize = p.fftW * p.fftH;
+
+  var p2: f32 = 0.0;
+  var d2: f32 = 0.0;
+  if (idx < planeSize && ch < 3u) {
+    let y = idx / p.fftW;
+    let x = idx % p.fftW;
+    let xNext = select(x + 1u, 0u, x + 1u == p.fftW);
+    let yNext = select(y + 1u, 0u, y + 1u == p.fftH);
+    let xPrev = select(x - 1u, p.fftW - 1u, x == 0u);
+    let yPrev = select(y - 1u, p.fftH - 1u, y == 0u);
+
+    let chOff = ch * planeSize;
+    let gIdx = chOff + idx;
+    let xc = xCurBuf[gIdx];
+    let zc = zCurBuf[gIdx];
+    let wc = wBuf[gIdx];
+
+    let diffXZ = xc - zc;
+    let gx = xCurBuf[chOff + y * p.fftW + xNext] - xc;
+    let gy = xCurBuf[chOff + yNext * p.fftW + x] - xc;
+    let rx = gx - wc.x;
+    let ry = gy - wc.y;
+    p2 = diffXZ * diffXZ + rx * rx + ry * ry;
+
+    let leftW = wBuf[chOff + y * p.fftW + xPrev];
+    let upW = wBuf[chOff + yPrev * p.fftW + x];
+    var rhoW = p.rhoWG;
+    if (ch == 0u) { rhoW = p.rhoWR; }
+    else if (ch == 2u) { rhoW = p.rhoWB; }
+    let sCur = p.rhoZ * zc + rhoW * ((leftW.x - wc.x) + (upW.y - wc.y));
+    let sDiff = sCur - sPrevBuf[gIdx];
+    d2 = sDiff * sDiff;
+  }
+
+  smP[tid] = p2;
+  smD[tid] = d2;
+  workgroupBarrier();
+
+  for (var s: u32 = 128u; s > 0u; s >>= 1u) {
+    if (tid < s) {
+      smP[tid] += smP[tid + s];
+      smD[tid] += smD[tid + s];
+    }
+    workgroupBarrier();
+  }
+
+  if (tid == 0u && ch < 3u) {
+    statsBuf[p.slotOffset + ch * p.wgPerCh + wid.x] = vec2<f32>(smP[0], smD[0]);
+  }
+}
+`;
+
+// 18. Workgroup reduction of exact convex ADMM objective terms (dataTermFreq, tvSum) per channel
+const WGSL_ADMM_OBJ_REDUCE = /* wgsl */ `
+${WGSL_HELPERS}
+struct ObjParams {
+  fftW: u32,
+  fftH: u32,
+  useCsf: u32,
+  slotOffset: u32,
+  wgPerCh: u32,
+  _p0: u32,
+  pixelsPerDegree: f32,
+  luminanceCdM2: f32,
+};
+
+@group(0) @binding(0) var<storage, read> kHatBuf: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read> tHatBuf: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> zHatBuf: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read> zSpatialBuf: array<f32>;
+@group(0) @binding(4) var<storage, read_write> statsBuf: array<vec2<f32>>;
+@group(0) @binding(5) var<uniform> p: ObjParams;
+
+var<workgroup> smData: array<f32, 256>;
+var<workgroup> smTv: array<f32, 256>;
+
+@compute @workgroup_size(256, 1, 1)
+fn main(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let tid = lid.x;
+  let ch = wid.y;
+  let idx = wid.x * 256u + tid;
+  let planeSize = p.fftW * p.fftH;
+
+  var dVal: f32 = 0.0;
+  var tvVal: f32 = 0.0;
+  if (idx < planeSize && ch < 3u) {
+    let y = idx / p.fftW;
+    let x = idx % p.fftW;
+    let halfW = p.fftW >> 1u;
+    let halfH = p.fftH >> 1u;
+    let sx = select(i32(x) - i32(p.fftW), i32(x), x <= halfW);
+    let sy = select(i32(y) - i32(p.fftH), i32(y), y <= halfH);
+
+    var w2: f32 = 1.0;
+    if (p.useCsf == 1u) {
+      let fx = f32(sx) * (p.pixelsPerDegree / f32(p.fftW));
+      let fy = f32(sy) * (p.pixelsPerDegree / f32(p.fftH));
+      let w = normalizedCsfWeight(length(vec2<f32>(fx, fy)), p.luminanceCdM2, 0.12);
+      w2 = w * w;
+    }
+
+    let chOff = ch * planeSize;
+    let gIdx = chOff + idx;
+    let k = kHatBuf[gIdx];
+    let z = zHatBuf[gIdx];
+    let t = tHatBuf[gIdx];
+    let kzRe = k.x * z.x - k.y * z.y;
+    let kzIm = k.x * z.y + k.y * z.x;
+    let er = kzRe - t.x;
+    let ei = kzIm - t.y;
+    dVal = w2 * (er * er + ei * ei);
+
+    let xNext = select(x + 1u, 0u, x + 1u == p.fftW);
+    let yNext = select(y + 1u, 0u, y + 1u == p.fftH);
+    let zc = zSpatialBuf[gIdx];
+    let gx = zSpatialBuf[chOff + y * p.fftW + xNext] - zc;
+    let gy = zSpatialBuf[chOff + yNext * p.fftW + x] - zc;
+    tvVal = length(vec2<f32>(gx, gy));
+  }
+
+  smData[tid] = dVal;
+  smTv[tid] = tvVal;
+  workgroupBarrier();
+
+  for (var s: u32 = 128u; s > 0u; s >>= 1u) {
+    if (tid < s) {
+      smData[tid] += smData[tid + s];
+      smTv[tid] += smTv[tid + s];
+    }
+    workgroupBarrier();
+  }
+
+  if (tid == 0u && ch < 3u) {
+    statsBuf[p.slotOffset + ch * p.wgPerCh + wid.x] = vec2<f32>(smData[0], smTv[0]);
+  }
 }
 `;
 
@@ -884,6 +1245,11 @@ interface Pipelines {
   complexMul: WgpuComputePipeline;
   cropPlanar: WgpuComputePipeline;
   realtimeFir: WgpuComputePipeline;
+  realToComplex: WgpuComputePipeline;
+  minMaxInterior: WgpuComputePipeline;
+  admmSaveSPrev: WgpuComputePipeline;
+  admmResidualReduce: WgpuComputePipeline;
+  admmObjReduce: WgpuComputePipeline;
 }
 
 interface WorkspaceBuffers {
@@ -891,6 +1257,8 @@ interface WorkspaceBuffers {
   height: number;
   fftW: number;
   fftH: number;
+  wgPlane: number;
+  slotStride: number;
   srcBuf: WgpuBuffer;
   displayedBuf: WgpuBuffer;
   unmodRetBuf: WgpuBuffer;
@@ -906,34 +1274,15 @@ interface WorkspaceBuffers {
   wBuf: WgpuBuffer;
   uWBuf: WgpuBuffer;
   xStarBuf: WgpuBuffer;
+  statsBuf: WgpuBuffer;
   stagingDisplayed: WgpuBuffer;
   stagingUnmodRet: WgpuBuffer;
   stagingCompRet: WgpuBuffer;
+  stagingStats: WgpuBuffer;
   fftRowFwdU: WgpuBuffer;
   fftColFwdU: WgpuBuffer;
   fftRowInvU: WgpuBuffer;
   fftColInvU: WgpuBuffer;
-}
-
-function downsampleLinear2x(img: LinearRgbImage): LinearRgbImage {
-  const dw = img.width >> 1;
-  const dh = img.height >> 1;
-  const r = new Float32Array(dw * dh);
-  const g = new Float32Array(dw * dh);
-  const b = new Float32Array(dw * dh);
-  const w = img.width;
-  for (let y = 0; y < dh; y++) {
-    const r0 = (y * 2) * w;
-    const r1 = r0 + w;
-    const dst = y * dw;
-    for (let x = 0; x < dw; x++) {
-      const x0 = x * 2;
-      r[dst + x] = 0.25 * (img.r[r0 + x0] + img.r[r0 + x0 + 1] + img.r[r1 + x0] + img.r[r1 + x0 + 1]);
-      g[dst + x] = 0.25 * (img.g[r0 + x0] + img.g[r0 + x0 + 1] + img.g[r1 + x0] + img.g[r1 + x0 + 1]);
-      b[dst + x] = 0.25 * (img.b[r0 + x0] + img.b[r0 + x0 + 1] + img.b[r1 + x0] + img.b[r1 + x0 + 1]);
-    }
-  }
-  return { width: dw, height: dh, r, g, b };
 }
 
 function splitPlanar3(flat: Float32Array, width: number, height: number): LinearRgbImage {
@@ -947,6 +1296,13 @@ function splitPlanar3(flat: Float32Array, width: number, height: number): Linear
   };
 }
 
+function isArrayAllFinite(arr: Float32Array): boolean {
+  for (let i = 0; i < arr.length; i++) {
+    if (!Number.isFinite(arr[i])) return false;
+  }
+  return true;
+}
+
 export class WebGpuOpticalEngine {
   private device: WgpuDevice;
   private pipes: Pipelines;
@@ -954,13 +1310,49 @@ export class WebGpuOpticalEngine {
   private cachedPsfKey: string | null = null;
   private cachedPreviewPsf: PsfResult | null = null;
   private cachedCssPsf: PsfResult | null = null;
-  private busyQueue: Promise<void> = Promise.resolve();
+  private workQueue = new LatestWinsAsyncQueue();
+  private isLost = false;
+  private maxStorageBufferBindingSize: number;
+  private maxBufferSize: number;
+  public lastFallbackReason: string | null = null;
   public readonly adapterLabel: string;
 
   private constructor(device: WgpuDevice, pipes: Pipelines, adapterLabel: string) {
     this.device = device;
     this.pipes = pipes;
     this.adapterLabel = adapterLabel;
+    this.maxStorageBufferBindingSize =
+      device.limits?.maxStorageBufferBindingSize ?? 128 * 1024 * 1024;
+    this.maxBufferSize = device.limits?.maxBufferSize ?? 256 * 1024 * 1024;
+
+    if (device.lost && typeof device.lost.then === 'function') {
+      void device.lost.then(() => {
+        this.handleDeviceLost('WebGPU device lost');
+      });
+    }
+  }
+
+  private handleDeviceLost(reason: string): void {
+    this.isLost = true;
+    this.lastFallbackReason = reason;
+    this.destroyWorkspace();
+    if (sharedEnginePromise) {
+      sharedEnginePromise = null;
+    }
+  }
+
+  public destroyWorkspace(): void {
+    if (!this.wsBuf) return;
+    for (const b of Object.values(this.wsBuf)) {
+      if (b && typeof b === 'object' && 'destroy' in b) {
+        try {
+          (b as WgpuBuffer).destroy();
+        } catch {
+          // ignore cleanup errors on lost device
+        }
+      }
+    }
+    this.wsBuf = null;
   }
 
   public static async create(): Promise<WebGpuOpticalEngine | null> {
@@ -1000,19 +1392,29 @@ export class WebGpuOpticalEngine {
         complexMul: mk(WGSL_COMPLEX_MUL),
         cropPlanar: mk(WGSL_CROP_PLANAR),
         realtimeFir: mk(WGSL_REALTIME_FIR),
+        realToComplex: mk(WGSL_REAL_TO_COMPLEX),
+        minMaxInterior: mk(WGSL_MINMAX_INTERIOR),
+        admmSaveSPrev: mk(WGSL_ADMM_SAVE_SPREV),
+        admmResidualReduce: mk(WGSL_ADMM_RESIDUAL_REDUCE),
+        admmObjReduce: mk(WGSL_ADMM_OBJ_REDUCE),
       };
       const info = adapter.info;
-      const label = [info?.vendor, info?.architecture, info?.description]
-        .filter(Boolean)
-        .join(' ')
-        .trim() || 'WebGPU Compute';
+      const label =
+        [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ').trim() ||
+        'WebGPU Compute';
       return new WebGpuOpticalEngine(device, pipes, label);
     } catch {
       return null;
     }
   }
 
-  private ensureWorkspace(width: number, height: number, fftW: number, fftH: number): WorkspaceBuffers {
+  private ensureWorkspace(
+    width: number,
+    height: number,
+    fftW: number,
+    fftH: number
+  ): WorkspaceBuffers | null {
+    if (this.isLost) return null;
     if (
       this.wsBuf &&
       this.wsBuf.width === width &&
@@ -1022,18 +1424,23 @@ export class WebGpuOpticalEngine {
     ) {
       return this.wsBuf;
     }
-    if (this.wsBuf) {
-      for (const b of Object.values(this.wsBuf)) {
-        if (b && typeof b === 'object' && 'destroy' in b) {
-          (b as WgpuBuffer).destroy();
-        }
-      }
-      this.wsBuf = null;
+
+    const total3Vec2Bytes = 3 * fftW * fftH * 8;
+    if (
+      total3Vec2Bytes > this.maxStorageBufferBindingSize ||
+      total3Vec2Bytes > this.maxBufferSize
+    ) {
+      this.lastFallbackReason = `FFT buffer ${(total3Vec2Bytes / (1024 * 1024)).toFixed(1)} MB exceeds GPU binding limit`;
+      return null;
     }
+
+    this.destroyWorkspace();
 
     const n3Bytes = 3 * width * height * 4;
     const total3F32Bytes = 3 * fftW * fftH * 4;
-    const total3Vec2Bytes = 3 * fftW * fftH * 8;
+    const wgPlane = Math.ceil((fftW * fftH) / 256);
+    const slotStride = 3 * wgPlane;
+    const statsBytes = 5 * slotStride * 8; // 5 vec2<f32> diagnostic slots
     const storageRW = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     const readback = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
 
@@ -1048,6 +1455,8 @@ export class WebGpuOpticalEngine {
       height,
       fftW,
       fftH,
+      wgPlane,
+      slotStride,
       srcBuf: mkBuf(n3Bytes, storageRW),
       displayedBuf: mkBuf(n3Bytes, storageRW),
       unmodRetBuf: mkBuf(n3Bytes, storageRW),
@@ -1063,9 +1472,11 @@ export class WebGpuOpticalEngine {
       wBuf: mkBuf(total3Vec2Bytes, storageRW),
       uWBuf: mkBuf(total3Vec2Bytes, storageRW),
       xStarBuf: mkBuf(n3Bytes, storageRW),
+      statsBuf: mkBuf(statsBytes, storageRW),
       stagingDisplayed: mkBuf(n3Bytes, readback),
       stagingUnmodRet: mkBuf(n3Bytes, readback),
       stagingCompRet: mkBuf(n3Bytes, readback),
+      stagingStats: mkBuf(statsBytes, readback),
       fftRowFwdU: this.makeUniform(new Uint32Array([fftW, fftH, 0, 0, log2W, 0, 0, 0])),
       fftColFwdU: this.makeUniform(new Uint32Array([fftW, fftH, 1, 0, log2H, 0, 0, 0])),
       fftRowInvU: this.makeUniform(new Uint32Array([fftW, fftH, 0, 1, log2W, 0, 0, 0])),
@@ -1119,6 +1530,80 @@ export class WebGpuOpticalEngine {
     p2.setBindGroup(0, bgCol);
     p2.dispatchWorkgroups(wsBuf.fftW, 3, 1);
     p2.end();
+  }
+
+  private encodeMinMaxInterior(
+    encoder: WgpuCommandEncoder,
+    inBuf: WgpuBuffer,
+    wsBuf: WorkspaceBuffers,
+    pad: number,
+    stride: number,
+    planeSize: number,
+    slotOffset: number,
+    temps: WgpuBuffer[]
+  ): void {
+    const { width, height, wgPlane } = wsBuf;
+    const wgInterior = Math.ceil((width * height) / 256);
+    const uBuf = this.makeUniform(
+      new Uint32Array([width, height, pad, stride, planeSize, slotOffset, wgPlane, 0])
+    );
+    temps.push(uBuf);
+    const bg = this.device.createBindGroup({
+      layout: this.pipes.minMaxInterior.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: inBuf } },
+        { binding: 1, resource: { buffer: wsBuf.statsBuf } },
+        { binding: 2, resource: { buffer: uBuf } },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.pipes.minMaxInterior);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(wgInterior, 3, 1);
+    pass.end();
+  }
+
+  private encodeAdmmObjReduce(
+    encoder: WgpuCommandEncoder,
+    wsBuf: WorkspaceBuffers,
+    zHatBuf: WgpuBuffer,
+    zSpatialBuf: WgpuBuffer,
+    useCsf: boolean,
+    pixelsPerDegree: number,
+    luminanceCdM2: number,
+    slotOffset: number,
+    temps: WgpuBuffer[]
+  ): void {
+    const data = new ArrayBuffer(32);
+    const u32 = new Uint32Array(data);
+    const f32 = new Float32Array(data);
+    u32[0] = wsBuf.fftW;
+    u32[1] = wsBuf.fftH;
+    u32[2] = useCsf ? 1 : 0;
+    u32[3] = slotOffset;
+    u32[4] = wsBuf.wgPlane;
+    u32[5] = 0;
+    f32[6] = pixelsPerDegree;
+    f32[7] = luminanceCdM2;
+    const uBuf = this.makeUniform(new Uint8Array(data));
+    temps.push(uBuf);
+
+    const bg = this.device.createBindGroup({
+      layout: this.pipes.admmObjReduce.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: wsBuf.kHatBuf } },
+        { binding: 1, resource: { buffer: wsBuf.tHatBuf } },
+        { binding: 2, resource: { buffer: zHatBuf } },
+        { binding: 3, resource: { buffer: zSpatialBuf } },
+        { binding: 4, resource: { buffer: wsBuf.statsBuf } },
+        { binding: 5, resource: { buffer: uBuf } },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.pipes.admmObjReduce);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(wsBuf.wgPlane, 3, 1);
+    pass.end();
   }
 
   private encodeConvolveToPlanar(
@@ -1206,6 +1691,8 @@ export class WebGpuOpticalEngine {
     cF32[7] = 1;
     cF32[8] = 1;
     cF32[9] = clampOutMax;
+    cU32[10] = 0; // saveRaw = 0
+    cU32[11] = 0;
     const cropU = this.makeUniform(new Uint8Array(cropData));
     temps.push(cropU);
 
@@ -1216,6 +1703,7 @@ export class WebGpuOpticalEngine {
         { binding: 1, resource: { buffer: srcPlanarBuf } },
         { binding: 2, resource: { buffer: outPlanarBuf } },
         { binding: 3, resource: { buffer: cropU } },
+        { binding: 4, resource: { buffer: wsBuf.xStarBuf } },
       ],
     });
     const pCrop = encoder.beginComputePass();
@@ -1226,10 +1714,12 @@ export class WebGpuOpticalEngine {
   }
 
   /**
-   * Run full optical pre-compensation + identical-PSF retinal simulation on WebGPU.
-   * Returns null if this algorithm/size should fall back to the CPU worker.
+   * Run full optical pre-compensation + identical-PSF retinal simulation on WebGPU
+   * using strict bounded latest-wins scheduling.
+   * Returns null if this algorithm/size/device should fall back to the CPU worker.
+   * Rejects with `SupersededRequestError` if displaced by a newer preview request while queued.
    */
-  public async processSingle(args: {
+  public processSingle(args: {
     rgba: Uint8ClampedArray;
     width: number;
     height: number;
@@ -1240,27 +1730,43 @@ export class WebGpuOpticalEngine {
     params: AlgorithmParams;
     simulateOtherEye: boolean;
   }): Promise<SingleProcessResponse | null> {
-    if (!WEBGPU_SUPPORTED_ALGORITHMS.has(args.algorithmId)) return null;
+    if (!WEBGPU_SUPPORTED_ALGORITHMS.has(args.algorithmId)) {
+      this.lastFallbackReason = `Algorithm "${args.algorithmId}" runs on CPU worker`;
+      return Promise.resolve(null);
+    }
+    if (this.isLost) {
+      this.lastFallbackReason = 'WebGPU device lost (fell back to CPU worker)';
+      return Promise.resolve(null);
+    }
 
-    // Serialize GPU workspace access cleanly across overlapping calls
-    let release!: () => void;
-    const prev = this.busyQueue;
-    this.busyQueue = new Promise<void>((res) => {
-      release = res;
-    });
-    await prev;
+    return this.workQueue.enqueue(() => this.executeSingle(args));
+  }
+
+  private async executeSingle(args: {
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    renderScale: number;
+    maxDisplayRadiance: number;
+    config: OpticalConfig;
+    algorithmId: AlgorithmId;
+    params: AlgorithmParams;
+    simulateOtherEye: boolean;
+  }): Promise<SingleProcessResponse | null> {
+    if (this.isLost) return null;
 
     const temps: WgpuBuffer[] = [];
     try {
       const t0 = performance.now();
       const { width, height, renderScale, config, algorithmId, params } = args;
+      const scale = Math.max(1.0, renderScale);
       const maxVal = Math.max(1.0, args.maxDisplayRadiance);
       const previewConfig: OpticalConfig =
-        renderScale > 1 ? { ...config, displayPpi: config.displayPpi * renderScale } : config;
-      const previewMaxKernel = renderScale > 1 ? Math.min(129, Math.round(65 * renderScale) | 1) : 65;
+        scale > 1 ? { ...config, displayPpi: config.displayPpi * scale } : config;
+      const previewMaxKernel = scale > 1 ? Math.min(129, Math.round(65 * scale) | 1) : 65;
 
-      // Reuse cached PSFs across strength/algorithm/polarity/HDR drags (saves ~55 ms CPU per update!)
-      const psfKey = `${computeOpticalFingerprint(config)}|${renderScale}`;
+      // Reuse cached PSFs across strength/algorithm/polarity/HDR drags
+      const psfKey = `${computeOpticalFingerprint(config)}|${scale}`;
       let previewPsf: PsfResult;
       let cssPsf: PsfResult;
       if (this.cachedPsfKey === psfKey && this.cachedPreviewPsf && this.cachedCssPsf) {
@@ -1268,7 +1774,7 @@ export class WebGpuOpticalEngine {
         cssPsf = this.cachedCssPsf;
       } else {
         previewPsf = generatePsf(previewConfig, { maxKernelSize: previewMaxKernel });
-        cssPsf = renderScale > 1 ? generatePsf(config, { maxKernelSize: 65 }) : previewPsf;
+        cssPsf = scale > 1 ? generatePsf(config, { maxKernelSize: 65 }) : previewPsf;
         this.cachedPsfKey = psfKey;
         this.cachedPreviewPsf = previewPsf;
         this.cachedCssPsf = cssPsf;
@@ -1276,13 +1782,20 @@ export class WebGpuOpticalEngine {
 
       const ws = createPaddedWorkspace(width, height, previewPsf.size);
       if (ws.fftW > 1024 || ws.fftH > 1024) {
-        return null; // Fall back to CPU worker for extreme FFT sizes > 1024
+        this.lastFallbackReason = `Padded FFT ${ws.fftW}×${ws.fftH} exceeds 1024 shared-memory FFT limit`;
+        return null;
       }
 
       const wsBuf = this.ensureWorkspace(width, height, ws.fftW, ws.fftH);
+      if (!wsBuf) return null;
+
       const n = width * height;
       const planeSize = ws.fftW * ws.fftH;
       const total3 = 3 * planeSize;
+      const wgPlane = wsBuf.wgPlane;
+      const wgTotal3 = Math.ceil(total3 / 256);
+      const wgInterior = Math.ceil(n / 256);
+      const slotStride = wsBuf.slotStride;
 
       // Upload linear source RGB (3 contiguous planes)
       const linearSrc = rgbaToLinearRgb(args.rgba, width, height);
@@ -1329,6 +1842,10 @@ export class WebGpuOpticalEngine {
 
       let iterationsUsed = 1;
       const strength = Math.max(0, Math.min(1.0, params.strength));
+      let hasPreClipStats = false;
+      let hasAdmmStats = false;
+      let admmHasPostProc = false;
+      let admmLambdas: [number, number, number] = [0, 0, 0];
 
       // 2. Run selected algorithm on GPU -> wsBuf.displayedBuf
       if (algorithmId === 'unmodified' || strength <= 1e-4) {
@@ -1342,14 +1859,25 @@ export class WebGpuOpticalEngine {
         const cSpan = Math.max(0.05, 1.0 - topReserve - cLow);
 
         const effStrength = Math.max(0.05, strength);
-        const baseLambda = params.tvWeight * (1.5 - 0.8 * effStrength);
-        const lambdaR = Math.max(1e-4, baseLambda * (useCsf ? 1.05 : 1.0));
-        const lambdaG = Math.max(1e-4, baseLambda);
-        const lambdaB = Math.max(1e-4, baseLambda * (useCsf ? 1.35 : 1.0));
+        const baseLambdaR1x = Math.max(
+          1e-4,
+          params.tvWeight * (useCsf ? 1.05 : 1.0) * (1.5 - 0.8 * effStrength)
+        );
+        const baseLambdaG1x = Math.max(1e-4, params.tvWeight * (1.5 - 0.8 * effStrength));
+        const baseLambdaB1x = Math.max(
+          1e-4,
+          params.tvWeight * (useCsf ? 1.35 : 1.0) * (1.5 - 0.8 * effStrength)
+        );
+        // Physical-scale invariance matching boundedAdmm.ts
+        const lambdaR = baseLambdaR1x * scale;
+        const lambdaG = baseLambdaG1x * scale;
+        const lambdaB = baseLambdaB1x * scale;
+        admmLambdas = [lambdaR, lambdaG, lambdaB];
+
         const rhoZ = 0.08 + 0.35 * (1 - effStrength);
-        const rhoWR = Math.max(0.04, lambdaR * 14);
-        const rhoWG = Math.max(0.04, lambdaG * 14);
-        const rhoWB = Math.max(0.04, lambdaB * 14);
+        const rhoWR = Math.max(0.04, baseLambdaR1x * 14 * scale * scale);
+        const rhoWG = Math.max(0.04, baseLambdaG1x * 14 * scale * scale);
+        const rhoWB = Math.max(0.04, baseLambdaB1x * 14 * scale * scale);
 
         // Reflect-pad targetSmall into tHatBuf & zCurBuf
         const padData = new ArrayBuffer(48);
@@ -1379,10 +1907,23 @@ export class WebGpuOpticalEngine {
         const pTarget = encoder.beginComputePass();
         pTarget.setPipeline(this.pipes.reflectPad);
         pTarget.setBindGroup(0, bgTarget);
-        pTarget.dispatchWorkgroups(Math.ceil(planeSize / 256), 3, 1);
+        pTarget.dispatchWorkgroups(wgPlane, 3, 1);
         pTarget.end();
 
         this.encodeFft2d(encoder, wsBuf.tHatBuf, wsBuf, false);
+
+        // Slot 1: initial objective F(R * target) where zHat = tHatBuf, zSpatial = zCurBuf
+        this.encodeAdmmObjReduce(
+          encoder,
+          wsBuf,
+          wsBuf.tHatBuf,
+          wsBuf.zCurBuf,
+          useCsf,
+          previewPsf.residual.pixelsPerDegree,
+          previewConfig.displayLuminanceCdM2,
+          1 * slotStride,
+          temps
+        );
 
         // Precompute spectral rhsData & invDenom
         const specData = new ArrayBuffer(48);
@@ -1413,7 +1954,7 @@ export class WebGpuOpticalEngine {
         const pSpec = encoder.beginComputePass();
         pSpec.setPipeline(this.pipes.admmPrecompute);
         pSpec.setBindGroup(0, bgSpec);
-        pSpec.dispatchWorkgroups(Math.ceil(planeSize / 256), 3, 1);
+        pSpec.dispatchWorkgroups(wgPlane, 3, 1);
         pSpec.end();
 
         // Zero dual & auxiliary variables
@@ -1431,7 +1972,9 @@ export class WebGpuOpticalEngine {
         new Uint32Array(projData).set([width, height, ws.pad, ws.fftW, ws.fftH, 0, 0]);
         new Float32Array(projData)[7] = maxVal;
         const projU = this.makeUniform(new Uint8Array(projData));
-        const scatU = this.makeUniform(new Uint32Array([width, height, ws.pad, ws.fftW, ws.fftH, 0, 0, 0]));
+        const scatU = this.makeUniform(
+          new Uint32Array([width, height, ws.pad, ws.fftW, ws.fftH, 0, 0, 0])
+        );
         const wData = new ArrayBuffer(32);
         new Uint32Array(wData).set([ws.fftW, ws.fftH, 0, 0]);
         new Float32Array(wData, 16).set([lambdaR / rhoWR, lambdaG / rhoWG, lambdaB / rhoWB, 0]);
@@ -1489,11 +2032,10 @@ export class WebGpuOpticalEngine {
         });
 
         iterationsUsed = Math.max(3, Math.min(80, Math.round(params.admmIterations)));
-        const wgPlane = Math.ceil(planeSize / 256);
-        const wgTotal3 = Math.ceil(total3 / 256);
-        const wgInterior = Math.ceil(n / 256);
 
         for (let iter = 0; iter < iterationsUsed; iter++) {
+          const isLast = iter === iterationsUsed - 1;
+
           const pRhs = encoder.beginComputePass();
           pRhs.setPipeline(this.pipes.admmBuildRhs);
           pRhs.setBindGroup(0, bgBuildRhs);
@@ -1510,6 +2052,25 @@ export class WebGpuOpticalEngine {
 
           this.encodeFft2d(encoder, wsBuf.fftWorkBuf, wsBuf, true);
 
+          // On the final iteration, invDenomBuf is no longer needed; repurpose it to save
+          // sPrev = rhoZ * Z^{k-1} + rhoW * div(W^{k-1}) before Z and W are overwritten.
+          if (isLast) {
+            const bgSave = this.device.createBindGroup({
+              layout: this.pipes.admmSaveSPrev.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: wsBuf.zCurBuf } },
+                { binding: 1, resource: { buffer: wsBuf.wBuf } },
+                { binding: 2, resource: { buffer: wsBuf.invDenomBuf } },
+                { binding: 3, resource: { buffer: rhsU } },
+              ],
+            });
+            const pSave = encoder.beginComputePass();
+            pSave.setPipeline(this.pipes.admmSaveSPrev);
+            pSave.setBindGroup(0, bgSave);
+            pSave.dispatchWorkgroups(wgPlane, 3, 1);
+            pSave.end();
+          }
+
           const pPrj = encoder.beginComputePass();
           pPrj.setPipeline(this.pipes.admmProjectInterior);
           pPrj.setBindGroup(0, bgProj);
@@ -1522,12 +2083,79 @@ export class WebGpuOpticalEngine {
           pSct.dispatchWorkgroups(wgPlane, 3, 1);
           pSct.end();
 
+          // Slot 0: capture true unconstrained pre-clip min/max from iter 0 interior xCur
+          if (iter === 0) {
+            this.encodeMinMaxInterior(
+              encoder,
+              wsBuf.xCurBuf,
+              wsBuf,
+              ws.pad,
+              ws.fftW,
+              planeSize,
+              0,
+              temps
+            );
+            hasPreClipStats = true;
+          }
+
           const pW = encoder.beginComputePass();
           pW.setPipeline(this.pipes.admmUpdateW);
           pW.setBindGroup(0, bgW);
           pW.dispatchWorkgroups(wgPlane, 3, 1);
           pW.end();
+
+          // Slot 4: complete 2-block primal & dual residual squared norms on final iteration
+          if (isLast) {
+            const resData = new ArrayBuffer(32);
+            new Uint32Array(resData).set([ws.fftW, ws.fftH, 4 * slotStride, wgPlane]);
+            new Float32Array(resData, 16).set([rhoZ, rhoWR, rhoWG, rhoWB]);
+            const resU = this.makeUniform(new Uint8Array(resData));
+            temps.push(resU);
+            const bgRes = this.device.createBindGroup({
+              layout: this.pipes.admmResidualReduce.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: wsBuf.xCurBuf } },
+                { binding: 1, resource: { buffer: wsBuf.zCurBuf } },
+                { binding: 2, resource: { buffer: wsBuf.wBuf } },
+                { binding: 3, resource: { buffer: wsBuf.invDenomBuf } },
+                { binding: 4, resource: { buffer: wsBuf.statsBuf } },
+                { binding: 5, resource: { buffer: resU } },
+              ],
+            });
+            const pRes = encoder.beginComputePass();
+            pRes.setPipeline(this.pipes.admmResidualReduce);
+            pRes.setBindGroup(0, bgRes);
+            pRes.dispatchWorkgroups(wgPlane, 3, 1);
+            pRes.end();
+          }
         }
+
+        // Slot 2: solver-final objective F(Z^K)
+        const bgR2C = this.device.createBindGroup({
+          layout: this.pipes.realToComplex.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: wsBuf.zCurBuf } },
+            { binding: 1, resource: { buffer: wsBuf.fftWorkBuf } },
+            { binding: 2, resource: { buffer: cntU } },
+          ],
+        });
+        const pR2C = encoder.beginComputePass();
+        pR2C.setPipeline(this.pipes.realToComplex);
+        pR2C.setBindGroup(0, bgR2C);
+        pR2C.dispatchWorkgroups(wgTotal3, 1, 1);
+        pR2C.end();
+        this.encodeFft2d(encoder, wsBuf.fftWorkBuf, wsBuf, false);
+        this.encodeAdmmObjReduce(
+          encoder,
+          wsBuf,
+          wsBuf.fftWorkBuf,
+          wsBuf.zCurBuf,
+          useCsf,
+          previewPsf.residual.pixelsPerDegree,
+          previewConfig.displayLuminanceCdM2,
+          2 * slotStride,
+          temps
+        );
 
         // Finalize (crop + strength<0.2 ramp + CSF achromatic chroma damping)
         const finData = new ArrayBuffer(32);
@@ -1558,13 +2186,61 @@ export class WebGpuOpticalEngine {
         pFin.setBindGroup(0, bgFin);
         pFin.dispatchWorkgroups(wgInterior, 1, 1);
         pFin.end();
+
+        // Slot 3: post-processed final objective F(R * displayed) when chroma damping / low-strength blend ran
+        admmHasPostProc = useCsf || strength < 0.2;
+        if (admmHasPostProc) {
+          const padFinData = new ArrayBuffer(48);
+          const pfU32 = new Uint32Array(padFinData);
+          const pfF32 = new Float32Array(padFinData);
+          pfU32[0] = width;
+          pfU32[1] = height;
+          pfU32[2] = ws.pad;
+          pfU32[3] = ws.fftW;
+          pfU32[4] = ws.fftH;
+          pfU32[5] = 1; // write real spatial copy to xCurBuf
+          pfF32[6] = 0.0;
+          pfF32[7] = 1.0;
+          pfF32[8] = maxVal;
+          const padFinU = this.makeUniform(new Uint8Array(padFinData));
+          temps.push(padFinU);
+          const bgPadFin = this.device.createBindGroup({
+            layout: this.pipes.reflectPad.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: wsBuf.displayedBuf } },
+              { binding: 1, resource: { buffer: wsBuf.fftWorkBuf } },
+              { binding: 2, resource: { buffer: wsBuf.xCurBuf } },
+              { binding: 3, resource: { buffer: padFinU } },
+            ],
+          });
+          const pPadFin = encoder.beginComputePass();
+          pPadFin.setPipeline(this.pipes.reflectPad);
+          pPadFin.setBindGroup(0, bgPadFin);
+          pPadFin.dispatchWorkgroups(wgPlane, 3, 1);
+          pPadFin.end();
+          this.encodeFft2d(encoder, wsBuf.fftWorkBuf, wsBuf, false);
+          this.encodeAdmmObjReduce(
+            encoder,
+            wsBuf,
+            wsBuf.fftWorkBuf,
+            wsBuf.xCurBuf,
+            useCsf,
+            previewPsf.residual.pixelsPerDegree,
+            previewConfig.displayLuminanceCdM2,
+            3 * slotStride,
+            temps
+          );
+        }
+        hasAdmmStats = true;
       } else if (algorithmId === 'realtime-fir') {
+        const firSize = resolveScaledFirSize(15, scale);
         const compact = designCompactInverseKernel(
           previewPsf,
           params,
           previewConfig.displayLuminanceCdM2,
-          15,
-          maxVal
+          firSize,
+          maxVal,
+          scale
         );
         const fkTotal = compact.size * compact.size;
         const fkFlat = new Float32Array(3 * fkTotal);
@@ -1594,16 +2270,20 @@ export class WebGpuOpticalEngine {
             { binding: 1, resource: { buffer: fkBuf } },
             { binding: 2, resource: { buffer: wsBuf.displayedBuf } },
             { binding: 3, resource: { buffer: firU } },
+            { binding: 4, resource: { buffer: wsBuf.xStarBuf } },
           ],
         });
         const pFir = encoder.beginComputePass();
         pFir.setPipeline(this.pipes.realtimeFir);
         pFir.setBindGroup(0, bgFir);
-        pFir.dispatchWorkgroups(Math.ceil(n / 256), 3, 1);
+        pFir.dispatchWorkgroups(wgInterior, 3, 1);
         pFir.end();
+
+        this.encodeMinMaxInterior(encoder, wsBuf.xStarBuf, wsBuf, 0, width, n, 0, temps);
+        hasPreClipStats = true;
       } else if (algorithmId === 'wiener-clipped') {
         const effectiveK = Math.max(0.002, params.wienerReg * Math.pow(1.4 - strength, 2.2));
-        const smoothGamma = params.tvWeight * 2.5;
+        const smoothGamma = params.tvWeight * 2.5 * scale * scale;
         const padData = new ArrayBuffer(48);
         new Uint32Array(padData).set([width, height, ws.pad, ws.fftW, ws.fftH, 0]);
         new Float32Array(padData, 24).set([0.0, 1.0, 1.0]);
@@ -1621,7 +2301,7 @@ export class WebGpuOpticalEngine {
         const pPad = encoder.beginComputePass();
         pPad.setPipeline(this.pipes.reflectPad);
         pPad.setBindGroup(0, bgPad);
-        pPad.dispatchWorkgroups(Math.ceil(planeSize / 256), 3, 1);
+        pPad.dispatchWorkgroups(wgPlane, 3, 1);
         pPad.end();
 
         this.encodeFft2d(encoder, wsBuf.fftWorkBuf, wsBuf, false);
@@ -1642,14 +2322,14 @@ export class WebGpuOpticalEngine {
         const pMul = encoder.beginComputePass();
         pMul.setPipeline(this.pipes.complexMul);
         pMul.setBindGroup(0, bgMul);
-        pMul.dispatchWorkgroups(Math.ceil(total3 / 256), 1, 1);
+        pMul.dispatchWorkgroups(wgTotal3, 1, 1);
         pMul.end();
 
         this.encodeFft2d(encoder, wsBuf.fftWorkBuf, wsBuf, true);
 
         const head = params.contrastHeadroom * strength;
         const topReserve = Math.max(0, head - (maxVal - 1.0));
-        const scale = 1 - head - topReserve;
+        const headScale = 1 - head - topReserve;
         const cropData = new ArrayBuffer(48);
         const cU32 = new Uint32Array(cropData);
         const cF32 = new Float32Array(cropData);
@@ -1660,9 +2340,11 @@ export class WebGpuOpticalEngine {
         cU32[4] = ws.fftH;
         cU32[5] = 1;
         cF32[6] = head;
-        cF32[7] = scale;
+        cF32[7] = headScale;
         cF32[8] = strength < 0.25 ? strength / 0.25 : 1.0;
         cF32[9] = maxVal;
+        cU32[10] = 1; // saveRaw = 1 into xStarBuf
+        cU32[11] = 0;
         const cropU = this.makeUniform(new Uint8Array(cropData));
         temps.push(cropU);
         const bgCrop = this.device.createBindGroup({
@@ -1672,17 +2354,30 @@ export class WebGpuOpticalEngine {
             { binding: 1, resource: { buffer: wsBuf.srcBuf } },
             { binding: 2, resource: { buffer: wsBuf.displayedBuf } },
             { binding: 3, resource: { buffer: cropU } },
+            { binding: 4, resource: { buffer: wsBuf.xStarBuf } },
           ],
         });
         const pCrop = encoder.beginComputePass();
         pCrop.setPipeline(this.pipes.cropPlanar);
         pCrop.setBindGroup(0, bgCrop);
-        pCrop.dispatchWorkgroups(Math.ceil(n / 256), 3, 1);
+        pCrop.dispatchWorkgroups(wgInterior, 3, 1);
         pCrop.end();
+
+        this.encodeMinMaxInterior(encoder, wsBuf.xStarBuf, wsBuf, 0, width, n, 0, temps);
+        hasPreClipStats = true;
       }
 
       // 3. Identical-PSF retinal simulation on GPU for BOTH unmodified & compensated
-      this.encodeConvolveToPlanar(encoder, wsBuf.srcBuf, wsBuf.unmodRetBuf, wsBuf, ws.pad, 1.0, 1.0, temps);
+      this.encodeConvolveToPlanar(
+        encoder,
+        wsBuf.srcBuf,
+        wsBuf.unmodRetBuf,
+        wsBuf,
+        ws.pad,
+        1.0,
+        1.0,
+        temps
+      );
       if (algorithmId === 'unmodified' || strength <= 1e-4) {
         encoder.copyBufferToBuffer(wsBuf.unmodRetBuf, 0, wsBuf.compRetBuf, 0, 3 * n * 4);
       } else {
@@ -1698,19 +2393,27 @@ export class WebGpuOpticalEngine {
         );
       }
 
-      // Copy GPU outputs to staging readback buffers
+      // Copy GPU outputs + compact diagnostic reductions to staging buffers
       const n3Bytes = 3 * n * 4;
+      const statsBytes = 5 * slotStride * 8;
       encoder.copyBufferToBuffer(wsBuf.displayedBuf, 0, wsBuf.stagingDisplayed, 0, n3Bytes);
       encoder.copyBufferToBuffer(wsBuf.unmodRetBuf, 0, wsBuf.stagingUnmodRet, 0, n3Bytes);
       encoder.copyBufferToBuffer(wsBuf.compRetBuf, 0, wsBuf.stagingCompRet, 0, n3Bytes);
+      if (hasPreClipStats || hasAdmmStats) {
+        encoder.copyBufferToBuffer(wsBuf.statsBuf, 0, wsBuf.stagingStats, 0, statsBytes);
+      }
 
       this.device.queue.submit([encoder.finish()]);
 
-      await Promise.all([
+      const mapPromises: Array<Promise<void>> = [
         wsBuf.stagingDisplayed.mapAsync(GPUMapMode_READ),
         wsBuf.stagingUnmodRet.mapAsync(GPUMapMode_READ),
         wsBuf.stagingCompRet.mapAsync(GPUMapMode_READ),
-      ]);
+      ];
+      if (hasPreClipStats || hasAdmmStats) {
+        mapPromises.push(wsBuf.stagingStats.mapAsync(GPUMapMode_READ));
+      }
+      await Promise.all(mapPromises);
 
       const dispFlat = new Float32Array(wsBuf.stagingDisplayed.getMappedRange()).slice();
       const unmodRetFlat = new Float32Array(wsBuf.stagingUnmodRet.getMappedRange()).slice();
@@ -1718,6 +2421,23 @@ export class WebGpuOpticalEngine {
       wsBuf.stagingDisplayed.unmap();
       wsBuf.stagingUnmodRet.unmap();
       wsBuf.stagingCompRet.unmap();
+
+      let statsFlat: Float32Array | null = null;
+      if (hasPreClipStats || hasAdmmStats) {
+        statsFlat = new Float32Array(wsBuf.stagingStats.getMappedRange()).slice();
+        wsBuf.stagingStats.unmap();
+      }
+
+      // Guard against non-finite GPU outputs (NaN/Inf) and cleanly fall back to CPU worker
+      if (
+        !isArrayAllFinite(dispFlat) ||
+        !isArrayAllFinite(unmodRetFlat) ||
+        !isArrayAllFinite(compRetFlat)
+      ) {
+        this.lastFallbackReason = 'WebGPU produced non-finite output (fell back to CPU worker)';
+        console.warn(this.lastFallbackReason);
+        return null;
+      }
 
       const gpuComputeMs = performance.now() - t0;
 
@@ -1735,26 +2455,109 @@ export class WebGpuOpticalEngine {
       const clippedFraction = clippedCount / dispFlat.length;
       const hdrStats = computeLinearHdrStats(displayedImg);
 
-      // Evaluate simulated retinal metrics on canonical CSS resolution when HiDPI 2x
-      // (avoids 250ms scalar JS 1024x1024 CSF FFT while keeping metrics scale-invariant!)
-      const useDown2x = renderScale === 2 && width % 2 === 0 && height % 2 === 0;
-      const mSrc = useDown2x ? downsampleLinear2x(linearSrc) : linearSrc;
-      const mUnmod = useDown2x ? downsampleLinear2x(unmodRetImg) : unmodRetImg;
-      const mComp = useDown2x ? downsampleLinear2x(compRetImg) : compRetImg;
-      const mPsf = useDown2x ? cssPsf : previewPsf;
+      // Aggregate compact GPU solver diagnostics matching boundedAdmm.ts / realtimeKernel.ts / wiener.ts
+      let preClipMin = 0;
+      let preClipMax = 1;
+      let objectiveInitial: number | undefined;
+      let objectiveSolverFinal: number | undefined;
+      let objectiveFinal: number | undefined;
+      let primalResidual: number | undefined;
+      let dualResidual: number | undefined;
+      let converged: boolean | undefined;
 
-      const unmodMetrics = evaluateRetinalMetrics(
-        mSrc,
-        mUnmod,
-        mPsf,
+      if (
+        (algorithmId === 'csf-perceptual-admm' || algorithmId === 'bounded-tv-admm') &&
+        strength <= 1e-4
+      ) {
+        objectiveInitial = 0;
+        objectiveSolverFinal = 0;
+        objectiveFinal = 0;
+        primalResidual = 0;
+        dualResidual = 0;
+        converged = true;
+      }
+
+      if (statsFlat && hasPreClipStats) {
+        let mn = Infinity;
+        let mx = -Infinity;
+        for (let ch = 0; ch < 3; ch++) {
+          const base = ch * wgPlane;
+          for (let wg = 0; wg < wgInterior; wg++) {
+            const o = (base + wg) * 2;
+            if (statsFlat[o] < mn) mn = statsFlat[o];
+            if (statsFlat[o + 1] > mx) mx = statsFlat[o + 1];
+          }
+        }
+        if (Number.isFinite(mn) && Number.isFinite(mx)) {
+          preClipMin = mn;
+          preClipMax = mx;
+        }
+      }
+
+      if (statsFlat && hasAdmmStats) {
+        const sumObjectiveSlot = (slotIdx: number): number => {
+          const slotBase = slotIdx * slotStride;
+          let objSum = 0;
+          for (let ch = 0; ch < 3; ch++) {
+            let dataFreq = 0;
+            let tvSum = 0;
+            const chBase = slotBase + ch * wgPlane;
+            for (let wg = 0; wg < wgPlane; wg++) {
+              const o = (chBase + wg) * 2;
+              dataFreq += statsFlat![o];
+              tvSum += statsFlat![o + 1];
+            }
+            objSum += 0.5 * (dataFreq / planeSize) + admmLambdas[ch] * tvSum;
+          }
+          return objSum / 3;
+        };
+
+        objectiveInitial = sumObjectiveSlot(1);
+        objectiveSolverFinal = sumObjectiveSlot(2);
+        objectiveFinal = admmHasPostProc ? sumObjectiveSlot(3) : objectiveSolverFinal;
+
+        const resSlotBase = 4 * slotStride;
+        let maxPrimal = 0;
+        let maxDual = 0;
+        for (let ch = 0; ch < 3; ch++) {
+          let pNorm2 = 0;
+          let dNorm2 = 0;
+          const chBase = resSlotBase + ch * wgPlane;
+          for (let wg = 0; wg < wgPlane; wg++) {
+            const o = (chBase + wg) * 2;
+            pNorm2 += statsFlat[o];
+            dNorm2 += statsFlat[o + 1];
+          }
+          const pRms = Math.sqrt(Math.max(0, pNorm2) / (3 * planeSize));
+          const dRms = Math.sqrt(Math.max(0, dNorm2) / planeSize);
+          if (pRms > maxPrimal) maxPrimal = pRms;
+          if (dRms > maxDual) maxDual = dRms;
+        }
+        primalResidual = maxPrimal;
+        dualResidual = maxDual;
+        converged =
+          objectiveSolverFinal <= objectiveInitial * 1.0001 &&
+          primalResidual < 0.03 &&
+          dualResidual < 0.03;
+      }
+
+      // Unified canonical CSS-grid metric evaluation (identical to computeWorker.ts)
+      const unmodMetrics = evaluateCanonicalRetinalMetrics(
+        linearSrc,
+        unmodRetImg,
+        previewPsf,
+        cssPsf,
+        scale,
         config.displayLuminanceCdM2,
         0,
         0
       );
-      const compMetrics = evaluateRetinalMetrics(
-        mSrc,
-        mComp,
-        mPsf,
+      const compMetrics = evaluateCanonicalRetinalMetrics(
+        linearSrc,
+        compRetImg,
+        previewPsf,
+        cssPsf,
+        scale,
         config.displayLuminanceCdM2,
         clippedFraction,
         gpuComputeMs
@@ -1823,13 +2626,17 @@ export class WebGpuOpticalEngine {
         maxVal > 1.001 ? linearRgbToFloat32Rgba(displayedImg, maxVal) : null;
       const unmodifiedRetinalRgba = linearRgbToRgba(unmodRetImg);
       const compensatedRetinalRgba = linearRgbToRgba(compRetImg);
+      const compensatedRetinalLinearRgba =
+        maxVal > 1.001 ? linearRgbToFloat32Rgba(compRetImg, maxVal) : null;
+
+      this.lastFallbackReason = null;
 
       return {
         type: 'single-result',
         requestId: 0,
         width,
         height,
-        renderScale,
+        renderScale: scale,
         maxDisplayRadiance: maxVal,
         peakRadiance: hdrStats.peakRadiance,
         hdrPixelFraction: hdrStats.hdrPixelFraction,
@@ -1839,20 +2646,33 @@ export class WebGpuOpticalEngine {
         displayedLinearRgba,
         unmodifiedRetinalRgba,
         compensatedRetinalRgba,
+        compensatedRetinalLinearRgba,
         otherEyeRetinalRgba,
         unmodifiedMetrics: unmodMetrics,
         compensatedMetrics: compMetrics,
-        preClipMin: 0,
-        preClipMax: hdrStats.peakRadiance,
+        preClipMin,
+        preClipMax,
         iterationsUsed,
+        objectiveInitial,
+        objectiveSolverFinal,
+        objectiveFinal,
+        primalResidual,
+        dualResidual,
+        converged,
         computeBackend: 'webgpu',
       };
     } catch (err) {
+      this.lastFallbackReason = `WebGPU compute error: ${err instanceof Error ? err.message : String(err)}`;
       console.warn('WebGPU optical engine failed, falling back to CPU worker:', err);
       return null;
     } finally {
-      for (const b of temps) b.destroy();
-      release();
+      for (const b of temps) {
+        try {
+          b.destroy();
+        } catch {
+          // ignore cleanup errors on lost device
+        }
+      }
     }
   }
 }
@@ -1867,11 +2687,16 @@ export function getSharedWebGpuOpticalEngine(): Promise<WebGpuOpticalEngine | nu
 }
 
 export interface WebGpuParityCheckRow {
+  label: string;
   algorithmId: AlgorithmId;
+  renderScale: number;
   hdrMaxRadiance: number;
   maxDisplayedByteErr: number;
   maxRetinalByteErr: number;
   maxLinearHdrErr: number;
+  maxMetricSsimErr: number;
+  diagnosticsMatch: boolean;
+  allFinite: boolean;
   gpuMs: number;
   cpuMs: number;
   passed: boolean;
@@ -1885,8 +2710,12 @@ export interface WebGpuParityReport {
 }
 
 /**
- * Independently verify WebGPU compute engine outputs pixel-for-pixel against the CPU TypeScript
- * reference across CSF-ADMM, TV-ADMM, RT-FIR (with asymmetric coma), and Wiener Clipped (SDR + HDR).
+ * Independently verify WebGPU compute engine outputs pixel-for-pixel and metric-for-metric
+ * against the CPU TypeScript reference across:
+ *   - CSF-ADMM (SDR 1x, HDR 4x, HiDPI 2x, and strength=0 exact identity)
+ *   - TV-ADMM (SDR 1x + objective, residual, pre-clip, and convergence parity)
+ *   - RT-FIR with asymmetric vertical coma (1x 15x15 and 2x HiDPI 29x29)
+ *   - Wiener Clipped (SDR 1x + pre-clip parity)
  */
 export async function runWebGpuParityVerification(): Promise<WebGpuParityReport> {
   const engine = await getSharedWebGpuOpticalEngine();
@@ -1894,43 +2723,26 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     return { supported: false, adapterLabel: 'WebGPU unavailable', rows: [], allPassed: false };
   }
 
-  const w = 128;
-  const h = 128;
-  const rgba = new Uint8ClampedArray(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
-      const isStroke = (x % 14 < 3 && y % 20 < 14) || (y % 20 === 6 && x % 14 < 8);
-      const val = isStroke ? 20 : 242;
-      rgba[idx] = val;
-      rgba[idx + 1] = val;
-      rgba[idx + 2] = val;
-      rgba[idx + 3] = 255;
+  const makePattern = (w: number, h: number, scale: number): Uint8ClampedArray => {
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const px = Math.max(1, Math.round(scale));
+    for (let y = 0; y < h; y++) {
+      const cy = Math.floor(y / px);
+      for (let x = 0; x < w; x++) {
+        const cx = Math.floor(x / px);
+        const idx = (y * w + x) * 4;
+        const isStroke = (cx % 14 < 3 && cy % 20 < 14) || (cy % 20 === 6 && cx % 14 < 8);
+        const val = isStroke ? 20 : 242;
+        rgba[idx] = val;
+        rgba[idx + 1] = val;
+        rgba[idx + 2] = val;
+        rgba[idx + 3] = 255;
+      }
     }
-  }
-  const linearSrc = rgbaToLinearRgb(rgba, w, h);
+    return rgba;
+  };
 
-  const testCases: Array<{
-    algorithmId: AlgorithmId;
-    hdrMaxRadiance: number;
-    config: OpticalConfig;
-  }> = [
-    { algorithmId: 'csf-perceptual-admm', hdrMaxRadiance: 1.0, config: DEFAULT_OPTICAL_CONFIG },
-    { algorithmId: 'csf-perceptual-admm', hdrMaxRadiance: 4.0, config: DEFAULT_OPTICAL_CONFIG },
-    { algorithmId: 'bounded-tv-admm', hdrMaxRadiance: 1.0, config: DEFAULT_OPTICAL_CONFIG },
-    {
-      algorithmId: 'realtime-fir',
-      hdrMaxRadiance: 1.0,
-      config: {
-        ...DEFAULT_OPTICAL_CONFIG,
-        psfModel: 'wave-monochromatic',
-        hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
-      },
-    },
-    { algorithmId: 'wiener-clipped', hdrMaxRadiance: 1.0, config: DEFAULT_OPTICAL_CONFIG },
-  ];
-
-  const params: AlgorithmParams = {
+  const baseParams: AlgorithmParams = {
     strength: 0.78,
     contrastHeadroom: 0.12,
     wienerReg: 0.025,
@@ -1942,26 +2754,116 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     highContrastGain: 1.35,
   };
 
+  const comaConfig: OpticalConfig = {
+    ...DEFAULT_OPTICAL_CONFIG,
+    psfModel: 'wave-monochromatic',
+    hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
+  };
+
+  const testCases: Array<{
+    label: string;
+    algorithmId: AlgorithmId;
+    renderScale: number;
+    hdrMaxRadiance: number;
+    config: OpticalConfig;
+    params: AlgorithmParams;
+  }> = [
+    {
+      label: 'CSF-ADMM SDR 1×',
+      algorithmId: 'csf-perceptual-admm',
+      renderScale: 1,
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+    },
+    {
+      label: 'CSF-ADMM HDR 4×',
+      algorithmId: 'csf-perceptual-admm',
+      renderScale: 1,
+      hdrMaxRadiance: 4.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+    },
+    {
+      label: 'CSF-ADMM HiDPI 2×',
+      algorithmId: 'csf-perceptual-admm',
+      renderScale: 2,
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+    },
+    {
+      label: 'CSF-ADMM Strength 0 Identity',
+      algorithmId: 'csf-perceptual-admm',
+      renderScale: 1,
+      hdrMaxRadiance: 2.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: { ...baseParams, strength: 0 },
+    },
+    {
+      label: 'TV-ADMM SDR 1× + Diagnostics',
+      algorithmId: 'bounded-tv-admm',
+      renderScale: 1,
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+    },
+    {
+      label: 'RT-FIR Asymmetric Coma 1×',
+      algorithmId: 'realtime-fir',
+      renderScale: 1,
+      hdrMaxRadiance: 1.0,
+      config: comaConfig,
+      params: baseParams,
+    },
+    {
+      label: 'RT-FIR Asymmetric Coma HiDPI 2×',
+      algorithmId: 'realtime-fir',
+      renderScale: 2,
+      hdrMaxRadiance: 1.0,
+      config: comaConfig,
+      params: baseParams,
+    },
+    {
+      label: 'Wiener-Clipped SDR 1×',
+      algorithmId: 'wiener-clipped',
+      renderScale: 1,
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+    },
+  ];
+
   const rows: WebGpuParityCheckRow[] = [];
   for (const tc of testCases) {
+    const w = Math.round(128 * tc.renderScale);
+    const h = Math.round(128 * tc.renderScale);
+    const rgba = makePattern(w, h, tc.renderScale);
+    const linearSrc = rgbaToLinearRgb(rgba, w, h);
+
     const gpuRes = await engine.processSingle({
       rgba,
       width: w,
       height: h,
-      renderScale: 1,
+      renderScale: tc.renderScale,
       maxDisplayRadiance: tc.hdrMaxRadiance,
       config: tc.config,
       algorithmId: tc.algorithmId,
-      params,
+      params: tc.params,
       simulateOtherEye: false,
     });
     if (!gpuRes) {
       rows.push({
+        label: tc.label,
         algorithmId: tc.algorithmId,
+        renderScale: tc.renderScale,
         hdrMaxRadiance: tc.hdrMaxRadiance,
         maxDisplayedByteErr: 255,
         maxRetinalByteErr: 255,
         maxLinearHdrErr: Infinity,
+        maxMetricSsimErr: 1,
+        diagnosticsMatch: false,
+        allFinite: false,
         gpuMs: 0,
         cpuMs: 0,
         passed: false,
@@ -1970,18 +2872,37 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     }
 
     const tCpu0 = performance.now();
-    const cpuPsf = generatePsf(tc.config, { maxKernelSize: 65 });
+    const previewConfig: OpticalConfig =
+      tc.renderScale > 1
+        ? { ...tc.config, displayPpi: tc.config.displayPpi * tc.renderScale }
+        : tc.config;
+    const previewMaxKernel =
+      tc.renderScale > 1 ? Math.min(129, Math.round(65 * tc.renderScale) | 1) : 65;
+    const cpuPreviewPsf = generatePsf(previewConfig, { maxKernelSize: previewMaxKernel });
+    const cpuCssPsf =
+      tc.renderScale > 1 ? generatePsf(tc.config, { maxKernelSize: 65 }) : cpuPreviewPsf;
     const cpuOut = runAlgorithm(
       tc.algorithmId,
       linearSrc,
       {
-        psf: cpuPsf,
-        luminanceCdM2: tc.config.displayLuminanceCdM2,
+        psf: cpuPreviewPsf,
+        luminanceCdM2: previewConfig.displayLuminanceCdM2,
         maxDisplayRadiance: tc.hdrMaxRadiance,
+        pixelScale: tc.renderScale,
       },
-      params
+      tc.params
     );
-    const cpuRet = simulateRetinalImage(cpuOut.displayed, cpuPsf, tc.hdrMaxRadiance);
+    const cpuRet = simulateRetinalImage(cpuOut.displayed, cpuPreviewPsf, tc.hdrMaxRadiance);
+    const cpuMetrics = evaluateCanonicalRetinalMetrics(
+      linearSrc,
+      cpuRet,
+      cpuPreviewPsf,
+      cpuCssPsf,
+      tc.renderScale,
+      previewConfig.displayLuminanceCdM2,
+      cpuOut.clippedFraction,
+      0
+    );
     const cpuMs = performance.now() - tCpu0;
 
     const cpuDispRgba = linearRgbToRgba(cpuOut.displayed);
@@ -1996,21 +2917,80 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     }
 
     let maxLinErr = 0;
+    let allFinite =
+      Number.isFinite(gpuRes.preClipMin) &&
+      Number.isFinite(gpuRes.preClipMax) &&
+      Number.isFinite(gpuRes.compensatedMetrics.psnrDb) &&
+      Number.isFinite(gpuRes.compensatedMetrics.ssim);
     if (tc.hdrMaxRadiance > 1.001 && gpuRes.displayedLinearRgba) {
       const cpuLin = linearRgbToFloat32Rgba(cpuOut.displayed, tc.hdrMaxRadiance);
       for (let i = 0; i < cpuLin.length; i++) {
+        if (!Number.isFinite(gpuRes.displayedLinearRgba[i])) allFinite = false;
         const le = Math.abs(gpuRes.displayedLinearRgba[i] - cpuLin[i]);
         if (le > maxLinErr) maxLinErr = le;
       }
     }
 
-    const passed = maxDispErr <= 2 && maxRetErr <= 2 && maxLinErr <= 0.01;
+    const maxMetricSsimErr = Math.abs(gpuRes.compensatedMetrics.ssim - cpuMetrics.ssim);
+
+    // Check solver diagnostics parity (preClip range, ADMM objective & residuals)
+    let diagnosticsMatch =
+      Math.abs(gpuRes.preClipMin - cpuOut.preClipMin) <= 0.02 &&
+      Math.abs(gpuRes.preClipMax - cpuOut.preClipMax) <= 0.02;
+    if (
+      (tc.algorithmId === 'csf-perceptual-admm' || tc.algorithmId === 'bounded-tv-admm') &&
+      tc.params.strength > 1e-4
+    ) {
+      const objInitRelErr =
+        cpuOut.objectiveInitial && cpuOut.objectiveInitial > 1e-6 && gpuRes.objectiveInitial !== undefined
+          ? Math.abs(gpuRes.objectiveInitial - cpuOut.objectiveInitial) / cpuOut.objectiveInitial
+          : 0;
+      const objFinRelErr =
+        cpuOut.objectiveFinal && cpuOut.objectiveFinal > 1e-6 && gpuRes.objectiveFinal !== undefined
+          ? Math.abs(gpuRes.objectiveFinal - cpuOut.objectiveFinal) / cpuOut.objectiveFinal
+          : 0;
+      const primErr =
+        cpuOut.primalResidual !== undefined && gpuRes.primalResidual !== undefined
+          ? Math.abs(gpuRes.primalResidual - cpuOut.primalResidual)
+          : 1;
+      const dualErr =
+        cpuOut.dualResidual !== undefined && gpuRes.dualResidual !== undefined
+          ? Math.abs(gpuRes.dualResidual - cpuOut.dualResidual)
+          : 1;
+      diagnosticsMatch =
+        diagnosticsMatch &&
+        gpuRes.objectiveInitial !== undefined &&
+        gpuRes.objectiveSolverFinal !== undefined &&
+        gpuRes.objectiveFinal !== undefined &&
+        gpuRes.primalResidual !== undefined &&
+        gpuRes.dualResidual !== undefined &&
+        gpuRes.converged === cpuOut.converged &&
+        objInitRelErr <= 0.01 &&
+        objFinRelErr <= 0.01 &&
+        primErr <= 0.005 &&
+        dualErr <= 0.005;
+    }
+
+    const identityStrict = tc.params.strength === 0 ? maxDispErr === 0 : maxDispErr <= 2;
+    const passed =
+      allFinite &&
+      identityStrict &&
+      maxRetErr <= 2 &&
+      maxLinErr <= 0.01 &&
+      maxMetricSsimErr <= 0.005 &&
+      diagnosticsMatch;
+
     rows.push({
+      label: tc.label,
       algorithmId: tc.algorithmId,
+      renderScale: tc.renderScale,
       hdrMaxRadiance: tc.hdrMaxRadiance,
       maxDisplayedByteErr: maxDispErr,
       maxRetinalByteErr: maxRetErr,
       maxLinearHdrErr: maxLinErr,
+      maxMetricSsimErr,
+      diagnosticsMatch,
+      allFinite,
       gpuMs: gpuRes.compensatedMetrics.computeTimeMs,
       cpuMs,
       passed,

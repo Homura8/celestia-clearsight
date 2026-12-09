@@ -13,6 +13,28 @@
 
 export type HdrBackend = 'webgpu-hdr' | 'webgl2-hdr' | 'sdr-2d';
 
+/**
+ * Explicit provenance for the active upper linear-light radiance bound (1.0 = SDR diffuse white).
+ * Never conflates an unverified estimate or user request with OS-reported or physically measured panel emission.
+ */
+export type HdrHeadroomProvenance =
+  | 'sdr'
+  | 'os-reported'
+  | 'unverified-estimate'
+  | 'user-requested'
+  | 'simulated-on-sdr';
+
+/** Conservative default HDR headroom (1 stop = 2.0× SDR white) when OS does not expose exact headroom. */
+export const DEFAULT_CONSERVATIVE_HDR_HEADROOM = 2.0;
+
+export interface EffectiveHdrState {
+  effectiveMaxRadiance: number;
+  usesHdrPresentation: boolean;
+  provenance: HdrHeadroomProvenance;
+  shortLabel: string;
+  detail: string;
+}
+
 export interface HdrDisplayCapabilities {
   /** True when the OS and active monitor report `(dynamic-range: high)`. */
   dynamicRangeHigh: boolean;
@@ -20,11 +42,13 @@ export interface HdrDisplayCapabilities {
   colorGamut: 'rec2020' | 'p3' | 'srgb';
   /** Best supported HDR canvas presentation backend on this browser. */
   backend: HdrBackend;
+  /** True if Tier-2 WebGL2 RGBA16F drawingBufferStorage fallback is available. */
+  webgl2HdrFallbackAvailable: boolean;
   /** Color space used by the active HDR backend. */
   colorSpace: 'srgb-linear' | 'srgb';
-  /** True if both the display is HDR-capable AND a true HDR canvas surface is available. */
+  /** True if both the display reports `(dynamic-range: high)` AND an extended canvas surface initialized. */
   canPresentHdr: boolean;
-  /** OS-reported linear HDR headroom ratio (>= 1.0) if exposed, else null. */
+  /** OS-reported linear HDR headroom ratio (>= 1.0) from `highDynamicRangeHeadroom`, else null. */
   detectedHeadroom: number | null;
   /** True if `window.getScreenDetails` is available for user-triggered headroom detection. */
   canRequestScreenDetails: boolean;
@@ -171,20 +195,20 @@ interface SharedWebGpuState {
 
 let sharedGpuPromise: Promise<SharedWebGpuState | null> | null = null;
 
-function readScreenHeadroomFromObject(screenObj: unknown): number | null {
+/**
+ * Strictly reads linear HDR headroom ratio (>= 1.0) from `ScreenDetailed.highDynamicRangeHeadroom`.
+ * Deliberately ignores unit-ambiguous draft `hdrHeadroom` properties (where browsers differ between
+ * log2 stops and linear ratios) so ClearSight never misinterprets stops as linear multipliers.
+ */
+export function readLinearScreenHeadroom(screenObj: unknown): number | null {
   if (!screenObj || typeof screenObj !== 'object') return null;
   const s = screenObj as Record<string, unknown>;
-  // Draft W3C ScreenDetailed.highDynamicRangeHeadroom (linear ratio >= 1.0)
-  if (typeof s.highDynamicRangeHeadroom === 'number' && Number.isFinite(s.highDynamicRangeHeadroom)) {
-    const val = s.highDynamicRangeHeadroom;
-    if (val >= 1.0) return Math.min(16.0, val);
-  }
-  // Newer W3C draft ScreenDetailed.hdrHeadroom (may be log2 stops >= 0 or linear ratio >= 1)
-  if (typeof s.hdrHeadroom === 'number' && Number.isFinite(s.hdrHeadroom)) {
-    const val = s.hdrHeadroom;
-    // In stops encoding, 0 = SDR (1x), 1..4 = 2x..16x; if value is strictly in (0, 0.99] it is stops.
-    if (val > 0 && val < 1.0) return Math.min(16.0, Math.pow(2, val));
-    if (val >= 1.0) return Math.min(16.0, val);
+  if (
+    typeof s.highDynamicRangeHeadroom === 'number' &&
+    Number.isFinite(s.highDynamicRangeHeadroom) &&
+    s.highDynamicRangeHeadroom >= 1.0
+  ) {
+    return clampHdrHeadroom(s.highDynamicRangeHeadroom);
   }
   return null;
 }
@@ -195,6 +219,80 @@ function readScreenHeadroomFromObject(screenObj: unknown): number | null {
 export function clampHdrHeadroom(headroom: number): number {
   if (!Number.isFinite(headroom)) return 1.0;
   return Math.max(1.0, Math.min(12.0, Math.round(headroom * 20) / 20));
+}
+
+/**
+ * Resolve the effective linear-light upper radiance ceiling and honest provenance label.
+ * Distinguishes SDR, OS-reported linear headroom, conservative unverified estimates,
+ * explicit user-requested targets, and SDR-screen mathematical simulations.
+ */
+export function resolveEffectiveHdrState(args: {
+  canPresentHdr: boolean;
+  detectedHeadroom: number | null;
+  hdrEnabled: boolean;
+  userRequestedHeadroom: number;
+  userModifiedHeadroom: boolean;
+  simulateOnSdr: boolean;
+}): EffectiveHdrState {
+  const requested = clampHdrHeadroom(args.userRequestedHeadroom);
+
+  if (args.canPresentHdr && args.hdrEnabled) {
+    if (args.detectedHeadroom !== null && args.detectedHeadroom > 1.001) {
+      const osMax = clampHdrHeadroom(args.detectedHeadroom);
+      const eff = clampHdrHeadroom(Math.min(requested, osMax));
+      const isCappedByUser = args.userModifiedHeadroom && requested < osMax - 0.01;
+      return {
+        effectiveMaxRadiance: eff,
+        usesHdrPresentation: eff > 1.001,
+        provenance: isCappedByUser ? 'user-requested' : 'os-reported',
+        shortLabel: isCappedByUser
+          ? `HDR ${eff.toFixed(1)}× requested (OS reports ${osMax.toFixed(1)}×)`
+          : `HDR ${eff.toFixed(1)}× OS-reported`,
+        detail:
+          'Upper radiance bound uses OS-reported ScreenDetailed.highDynamicRangeHeadroom. Physical panel emission still depends on display brightness and OS tone mapping.',
+      };
+    }
+
+    if (args.userModifiedHeadroom) {
+      return {
+        effectiveMaxRadiance: requested,
+        usesHdrPresentation: requested > 1.001,
+        provenance: 'user-requested',
+        shortLabel: `HDR ${requested.toFixed(1)}× requested (OS headroom unknown)`,
+        detail:
+          'Display reports (dynamic-range: high), but the browser did not expose exact numeric headroom; values above the panel ceiling are tone-mapped or clipped by the OS compositor.',
+      };
+    }
+
+    const est = clampHdrHeadroom(Math.min(requested, DEFAULT_CONSERVATIVE_HDR_HEADROOM));
+    return {
+      effectiveMaxRadiance: est,
+      usesHdrPresentation: est > 1.001,
+      provenance: 'unverified-estimate',
+      shortLabel: `HDR ${est.toFixed(1)}× estimated (OS headroom unknown)`,
+      detail:
+        'Conservative 2.0× (1-stop) default estimate because the browser does not expose exact numeric panel headroom. Raise the ceiling manually or detect OS headroom if supported.',
+    };
+  }
+
+  if (!args.canPresentHdr && args.simulateOnSdr) {
+    return {
+      effectiveMaxRadiance: requested,
+      usesHdrPresentation: false,
+      provenance: 'simulated-on-sdr',
+      shortLabel: `HDR ${requested.toFixed(1)}× simulated (SDR display clips at 1.0×)`,
+      detail:
+        'Mathematical HDR headroom simulation only. Your current display/browser surface cannot emit radiance > 1.0; emitted pixels remain clamped to SDR [0, 1].',
+    };
+  }
+
+  return {
+    effectiveMaxRadiance: 1.0,
+    usesHdrPresentation: false,
+    provenance: 'sdr',
+    shortLabel: 'SDR 1.0× [0, 1]',
+    detail: 'Standard Dynamic Range linear light bounded strictly in [0, 1].',
+  };
 }
 
 async function initSharedWebGpuHdr(): Promise<SharedWebGpuState | null> {
@@ -288,6 +386,13 @@ function probeWebGl2Hdr(): { supported: boolean; colorSpace: 'srgb-linear' | 'sr
     if (!gl || typeof gl.drawingBufferStorage !== 'function') {
       return { supported: false, colorSpace: 'srgb' };
     }
+    // WebGL2 requires enabling EXT_color_buffer_float or EXT_color_buffer_half_float for RGBA16F drawingBufferStorage
+    const hasFloatBuf = Boolean(
+      gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+    );
+    if (!hasFloatBuf) {
+      return { supported: false, colorSpace: 'srgb' };
+    }
     // Check RGBA32F upload support (standard in WebGL2) + RGBA16F drawing buffer
     gl.drawingBufferStorage(gl.RGBA16F, 2, 2);
     if (gl.getError() !== gl.NO_ERROR) {
@@ -329,7 +434,7 @@ export function readSyncHdrMediaState(): {
     : window.matchMedia?.('(color-gamut: p3)')?.matches
       ? 'p3'
       : 'srgb';
-  const detectedHeadroom = readScreenHeadroomFromObject(window.screen);
+  const detectedHeadroom = readLinearScreenHeadroom(window.screen);
   const canRequestScreenDetails = typeof (window as unknown as { getScreenDetails?: unknown }).getScreenDetails === 'function';
   return { dynamicRangeHigh, colorGamut, detectedHeadroom, canRequestScreenDetails };
 }
@@ -339,6 +444,7 @@ export function readSyncHdrMediaState(): {
  */
 export async function detectHdrDisplayCapabilities(): Promise<HdrDisplayCapabilities> {
   const media = readSyncHdrMediaState();
+  const gl2 = probeWebGl2Hdr();
 
   const gpu = await getSharedWebGpuHdr();
   if (gpu) {
@@ -346,24 +452,25 @@ export async function detectHdrDisplayCapabilities(): Promise<HdrDisplayCapabili
     return {
       ...media,
       backend: 'webgpu-hdr',
+      webgl2HdrFallbackAvailable: gl2.supported,
       colorSpace: gpu.colorSpace,
       canPresentHdr,
       summary: canPresentHdr
-        ? `HDR display active · WebGPU rgba16float extended (${gpu.colorSpace})`
+        ? `HDR display reported · WebGPU rgba16float extended (${gpu.colorSpace})`
         : `SDR display detected (WebGPU float16 ready if moved to an HDR screen)`,
     };
   }
 
-  const gl2 = probeWebGl2Hdr();
   if (gl2.supported) {
     const canPresentHdr = media.dynamicRangeHigh;
     return {
       ...media,
       backend: 'webgl2-hdr',
+      webgl2HdrFallbackAvailable: true,
       colorSpace: gl2.colorSpace,
       canPresentHdr,
       summary: canPresentHdr
-        ? `HDR display active · WebGL2 RGBA16F (${gl2.colorSpace})`
+        ? `HDR display reported · WebGL2 RGBA16F (${gl2.colorSpace})`
         : `SDR display detected (WebGL2 RGBA16F ready if moved to an HDR screen)`,
     };
   }
@@ -371,6 +478,7 @@ export async function detectHdrDisplayCapabilities(): Promise<HdrDisplayCapabili
   return {
     ...media,
     backend: 'sdr-2d',
+    webgl2HdrFallbackAvailable: false,
     colorSpace: 'srgb',
     canPresentHdr: false,
     summary: media.dynamicRangeHigh
@@ -381,7 +489,7 @@ export async function detectHdrDisplayCapabilities(): Promise<HdrDisplayCapabili
 
 /**
  * User-gesture helper: queries Window Management API `window.getScreenDetails()`
- * to read the active screen's exact OS-reported HDR headroom when supported.
+ * to read the active screen's exact OS-reported linear HDR headroom when supported.
  */
 export async function requestExactScreenHeadroom(): Promise<number | null> {
   if (typeof window === 'undefined') return null;
@@ -390,7 +498,7 @@ export async function requestExactScreenHeadroom(): Promise<number | null> {
   if (typeof getter !== 'function') return null;
   try {
     const details = await getter();
-    return readScreenHeadroomFromObject(details?.currentScreen);
+    return readLinearScreenHeadroom(details?.currentScreen);
   } catch {
     return null;
   }
@@ -409,9 +517,12 @@ export class WebGpuHdrCanvasPresenter {
   private texW = 0;
   private texH = 0;
   private disposed = false;
+  private lost = false;
+  private onContextLost?: (reason: string) => void;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, onContextLost?: (reason: string) => void) {
     this.canvas = canvas;
+    this.onContextLost = onContextLost;
   }
 
   public async renderLinearRgba(
@@ -419,18 +530,27 @@ export class WebGpuHdrCanvasPresenter {
     width: number,
     height: number
   ): Promise<boolean> {
-    if (this.disposed || width <= 0 || height <= 0 || linearRgba.length !== width * height * 4) {
+    if (this.disposed || this.lost || width <= 0 || height <= 0 || linearRgba.length !== width * height * 4) {
       return false;
     }
-    const state = this.state ?? (await getSharedWebGpuHdr());
-    if (!state || this.disposed) return false;
-    this.state = state;
+    try {
+      const state = this.state ?? (await getSharedWebGpuHdr());
+      if (!state || this.disposed || this.lost) return false;
+      if (!this.state) {
+        this.state = state;
+        state.device.lost?.then(() => {
+          this.lost = true;
+          sharedGpuPromise = null;
+          if (!this.disposed) {
+            this.onContextLost?.('WebGPU device lost');
+          }
+        });
+      }
 
-    if (!this.ctx) {
-      const ctx = this.canvas.getContext('webgpu') as GpuCanvasContextLike | null;
-      if (!ctx) return false;
-      this.ctx = ctx;
-      try {
+      if (!this.ctx) {
+        const ctx = this.canvas.getContext('webgpu') as GpuCanvasContextLike | null;
+        if (!ctx) return false;
+        this.ctx = ctx;
         ctx.configure({
           device: state.device,
           format: 'rgba16float',
@@ -438,65 +558,69 @@ export class WebGpuHdrCanvasPresenter {
           alphaMode: 'opaque',
           toneMapping: { mode: 'extended' },
         });
-      } catch {
-        return false;
+        const cfg = typeof ctx.getConfiguration === 'function' ? ctx.getConfiguration() : null;
+        if (cfg && cfg.toneMapping?.mode !== 'extended') {
+          return false;
+        }
+        this.paramBuf = state.device.createBuffer({
+          size: 16,
+          usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST,
+        });
+        const encodeFlag = state.colorSpace === 'srgb-linear' ? 0 : 1;
+        state.device.queue.writeBuffer(this.paramBuf, 0, new Uint32Array([encodeFlag, 0, 0, 0]));
       }
-      this.paramBuf = state.device.createBuffer({
-        size: 16,
-        usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST,
-      });
-      const encodeFlag = state.colorSpace === 'srgb-linear' ? 0 : 1;
-      state.device.queue.writeBuffer(this.paramBuf, 0, new Uint32Array([encodeFlag, 0, 0, 0]));
-    }
 
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
-    }
+      if (this.canvas.width !== width || this.canvas.height !== height) {
+        this.canvas.width = width;
+        this.canvas.height = height;
+      }
 
-    if (!this.srcTex || this.texW !== width || this.texH !== height) {
-      this.srcTex?.destroy();
-      this.srcTex = state.device.createTexture({
-        size: [width, height],
-        format: 'rgba32float',
-        usage: GPU_TEXTURE_USAGE_TEXTURE_BINDING | GPU_TEXTURE_USAGE_COPY_DST,
-      });
-      this.texW = width;
-      this.texH = height;
-      this.bindGroup = state.device.createBindGroup({
-        layout: state.bindGroupLayout,
-        entries: [
-          { binding: 0, resource: this.srcTex.createView() },
-          { binding: 1, resource: { buffer: this.paramBuf } },
+      if (!this.srcTex || this.texW !== width || this.texH !== height) {
+        this.srcTex?.destroy();
+        this.srcTex = state.device.createTexture({
+          size: [width, height],
+          format: 'rgba32float',
+          usage: GPU_TEXTURE_USAGE_TEXTURE_BINDING | GPU_TEXTURE_USAGE_COPY_DST,
+        });
+        this.texW = width;
+        this.texH = height;
+        this.bindGroup = state.device.createBindGroup({
+          layout: state.bindGroupLayout,
+          entries: [
+            { binding: 0, resource: this.srcTex.createView() },
+            { binding: 1, resource: { buffer: this.paramBuf } },
+          ],
+        });
+      }
+
+      state.device.queue.writeTexture(
+        { texture: this.srcTex },
+        linearRgba,
+        { bytesPerRow: width * 16, rowsPerImage: height },
+        [width, height]
+      );
+
+      const view = this.ctx.getCurrentTexture().createView();
+      const encoder = state.device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          },
         ],
       });
+      pass.setPipeline(this.state.pipeline);
+      pass.setBindGroup(0, this.bindGroup);
+      pass.draw(3);
+      pass.end();
+      state.device.queue.submit([encoder.finish()]);
+      return true;
+    } catch {
+      return false;
     }
-
-    state.device.queue.writeTexture(
-      { texture: this.srcTex },
-      linearRgba,
-      { bytesPerRow: width * 16, rowsPerImage: height },
-      [width, height]
-    );
-
-    const view = this.ctx.getCurrentTexture().createView();
-    const encoder = state.device.createCommandEncoder();
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view,
-          loadOp: 'clear',
-          storeOp: 'store',
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-        },
-      ],
-    });
-    pass.setPipeline(this.state.pipeline);
-    pass.setBindGroup(0, this.bindGroup);
-    pass.draw(3);
-    pass.end();
-    state.device.queue.submit([encoder.finish()]);
-    return true;
   }
 
   public dispose(): void {
@@ -540,7 +664,10 @@ vec3 linearToExtendedSrgb(vec3 l) {
 }
 
 void main() {
-  ivec2 px = ivec2(gl_FragCoord.x, float(uSize.y - 1) - gl_FragCoord.y);
+  // Exact integer canvas coordinates (x = 0..w-1 left-to-right, y = 0..h-1 top-to-bottom).
+  // Uses int(gl_FragCoord.y) BEFORE subtracting from (uSize.y - 1) so half-integer pixel centers
+  // (0.5..H-0.5) map bijectively to 0..H-1 without duplicating row 0 or omitting row H-1!
+  ivec2 px = ivec2(int(gl_FragCoord.x), (uSize.y - 1) - int(gl_FragCoord.y));
   px = clamp(px, ivec2(0), uSize - ivec2(1));
   vec3 lin = max(texelFetch(uSrc, px, 0).rgb, vec3(0.0));
   if (uEncodeExtendedSrgb == 1) {
@@ -563,22 +690,36 @@ export class WebGl2HdrCanvasPresenter {
   private encodeExtendedSrgb = 1;
   private allocatedW = 0;
   private allocatedH = 0;
+  private contextLost = false;
+  private onContextLost?: (reason: string) => void;
+  private handleLostEvent = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.onContextLost?.('WebGL2 context lost');
+  };
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, onContextLost?: (reason: string) => void) {
     this.canvas = canvas as CanvasWithHdr;
+    this.onContextLost = onContextLost;
+    this.canvas.addEventListener('webglcontextlost', this.handleLostEvent);
   }
 
   private ensureInit(width: number, height: number): boolean {
+    if (this.contextLost) return false;
     if (!this.gl) {
       const gl = this.canvas.getContext('webgl2', {
-        alpha: false,
+        alpha: true, // Required by WebGL2 spec for RGBA16F drawingBufferStorage
         antialias: false,
         depth: false,
         stencil: false,
         premultipliedAlpha: false,
         preserveDrawingBuffer: true,
       }) as WebGl2WithHdr | null;
-      if (!gl || typeof gl.drawingBufferStorage !== 'function') return false;
+      if (!gl || gl.isContextLost() || typeof gl.drawingBufferStorage !== 'function') return false;
+      const hasFloatBuf = Boolean(
+        gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+      );
+      if (!hasFloatBuf) return false;
       this.gl = gl;
 
       if (typeof this.canvas.configureHighDynamicRange === 'function') {
@@ -628,6 +769,7 @@ export class WebGl2HdrCanvasPresenter {
     }
     if (this.allocatedW !== width || this.allocatedH !== height) {
       gl.drawingBufferStorage?.(gl.RGBA16F, width, height);
+      if (gl.getError() !== gl.NO_ERROR) return false;
       this.allocatedW = width;
       this.allocatedH = height;
     }
@@ -635,31 +777,40 @@ export class WebGl2HdrCanvasPresenter {
   }
 
   public renderLinearRgba(linearRgba: Float32Array, width: number, height: number): boolean {
-    if (width <= 0 || height <= 0 || linearRgba.length !== width * height * 4) return false;
-    if (!this.ensureInit(width, height) || !this.gl || !this.program || !this.tex) return false;
-    const gl = this.gl;
+    if (this.contextLost || width <= 0 || height <= 0 || linearRgba.length !== width * height * 4) {
+      return false;
+    }
+    try {
+      if (!this.ensureInit(width, height) || !this.gl || !this.program || !this.tex || this.gl.isContextLost()) {
+        return false;
+      }
+      const gl = this.gl;
 
-    gl.viewport(0, 0, width, height);
-    gl.useProgram(this.program);
-    gl.bindVertexArray(this.vao);
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(this.program);
+      gl.bindVertexArray(this.vao);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, linearRgba);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, linearRgba);
 
-    gl.uniform1i(gl.getUniformLocation(this.program, 'uSrc'), 0);
-    gl.uniform2i(gl.getUniformLocation(this.program, 'uSize'), width, height);
-    gl.uniform1i(gl.getUniformLocation(this.program, 'uEncodeExtendedSrgb'), this.encodeExtendedSrgb);
+      gl.uniform1i(gl.getUniformLocation(this.program, 'uSrc'), 0);
+      gl.uniform2i(gl.getUniformLocation(this.program, 'uSize'), width, height);
+      gl.uniform1i(gl.getUniformLocation(this.program, 'uEncodeExtendedSrgb'), this.encodeExtendedSrgb);
 
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    return true;
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      return gl.getError() === gl.NO_ERROR;
+    } catch {
+      return false;
+    }
   }
 
   public dispose(): void {
+    this.canvas.removeEventListener('webglcontextlost', this.handleLostEvent);
     const gl = this.gl;
     if (!gl) return;
     if (this.tex) gl.deleteTexture(this.tex);
@@ -670,4 +821,80 @@ export class WebGl2HdrCanvasPresenter {
     this.vao = null;
     this.gl = null;
   }
+}
+
+/**
+ * Self-test verifying exact row-by-row top-to-bottom bijective mapping (0..H-1) in WebGl2HdrCanvasPresenter
+ * (regression guard against half-pixel gl_FragCoord.y off-by-one row duplication/omission).
+ */
+export function verifyWebGl2HdrRowMapping(): {
+  supported: boolean;
+  passed: boolean;
+  maxRowErr: number;
+  firstRowOk: boolean;
+  lastRowOk: boolean;
+} {
+  if (typeof document === 'undefined') {
+    return { supported: false, passed: false, maxRowErr: 1, firstRowOk: false, lastRowOk: false };
+  }
+  const w = 4;
+  const h = 8;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const presenter = new WebGl2HdrCanvasPresenter(canvas);
+
+  // Encode distinct linear row ramp [0.05 .. 0.95] across rows 0..7
+  const src = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const val = (y + 0.5) / h;
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      src[idx] = val;
+      src[idx + 1] = val;
+      src[idx + 2] = val;
+      src[idx + 3] = 1.0;
+    }
+  }
+
+  const ok = presenter.renderLinearRgba(src, w, h);
+  if (!ok) {
+    presenter.dispose();
+    return { supported: false, passed: false, maxRowErr: 1, firstRowOk: false, lastRowOk: false };
+  }
+
+  const gl = canvas.getContext('webgl2');
+  if (!gl) {
+    presenter.dispose();
+    return { supported: false, passed: false, maxRowErr: 1, firstRowOk: false, lastRowOk: false };
+  }
+  const readback = new Float32Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, readback);
+  // Determine whether presenter encoded linear or extended sRGB
+  const cs = (gl as unknown as { drawingBufferColorSpace?: string }).drawingBufferColorSpace;
+  const isLinear = cs === 'srgb-linear';
+  const expectedVal = (lin: number) =>
+    isLinear ? lin : lin <= 0.0031308 ? 12.92 * lin : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055;
+
+  let maxRowErr = 0;
+  let firstRowOk = true;
+  let lastRowOk = true;
+  // gl.readPixels row 0 is bottom (canvas y = h - 1), row h - 1 is top (canvas y = 0)
+  for (let y = 0; y < h; y++) {
+    const glRow = h - 1 - y;
+    const got = readback[glRow * w * 4];
+    const exp = expectedVal((y + 0.5) / h);
+    const err = Math.abs(got - exp);
+    if (err > maxRowErr) maxRowErr = err;
+    if (y === 0 && err > 0.02) firstRowOk = false;
+    if (y === h - 1 && err > 0.02) lastRowOk = false;
+  }
+  presenter.dispose();
+  return {
+    supported: true,
+    passed: maxRowErr < 0.02 && firstRowOk && lastRowOk,
+    maxRowErr,
+    firstRowOk,
+    lastRowOk,
+  };
 }

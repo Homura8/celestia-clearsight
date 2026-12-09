@@ -149,7 +149,32 @@ Averaged across **3 diverse stimulus archetypes** (High-Contrast Text & Digits, 
 
 ---
 
-## 5. Highest-Value Next Research Directions
+## 5. HiDPI Physical-Scale Invariance, Extended-Range HDR & WebGPU Compute Verification
+
+### 5.1 HiDPI Physical-Scale Invariance (`pixelScale = renderScale`)
+Previews render at `devicePixelRatio`-snapped quarter-steps (`renderScale` in `[1, 2]`, e.g., `896×672` backing pixels inside exact `448×336` CSS pixel boxes) while scaling `displayPpi` by `renderScale` so angular spatial frequencies (cpd) stay physically invariant. To ensure pre-compensation regularizers do not drift with backing pixel density:
+
+- **Bounded TV-ADMM / CSF-ADMM (`boundedAdmm.ts`, `webgpuOpticalEngine.ts`)**: For grid refinement factor $s = \text{pixelScale}$, the discrete $L_2$ data sum scales as $s^2$ while discrete total variation scales as $s$, so $\lambda_{\text{TV}}(s) = s \cdot \lambda_{\text{TV}}(1)$ and $\rho_W(s) = s^2 \cdot \rho_W(1)$ preserve the continuous variational objective (reducing bit-identically at $s = 1$).
+- **Compact FIR (`realtimeKernel.ts`, `webglFilter.ts`, `webgpuOpticalEngine.ts`)**: Tap count scales via `resolveScaledFirSize(15, s)` (`15×15` at `1×`, `29×29` at `2×`, WebGL2 shader loop ceiling `31`), and discrete Laplacian smoothness scales by $s^2$.
+- **Wiener / Ji Tone-Map / Unsharp Mask**: Discrete Laplacian `smoothGamma` scales by $s^2$; conventional unsharp-mask `unsharpSigmaPx` scales by $s$.
+- **Canonical Metric Resolution (`evaluateCanonicalRetinalMetrics`)**: Both CPU and WebGPU backends resample HiDPI linear outputs to canonical CSS dimensions before computing SSIM, PSNR, Sobel gradient recovery, CSF-weighted error, and ringing overshoot, preventing resolution-induced metric divergence between CPU and GPU paths.
+
+### 5.2 Extended-Range HDR (`[0, H]`), Honest Provenance & Non-Clamping Metrics
+- **Upper Radiance Bounds & Provenance (`src/gpu/hdrDisplay.ts`)**: All 9 algorithms and retinal simulation generalize cleanly from `[0, 1]` to `[0, H]`. Because browsers cannot directly measure physical panel nits (and draft `hdrHeadroom` properties differ between log2 stops and linear multipliers across vendors), `readLinearScreenHeadroom` reads only `ScreenDetailed.highDynamicRangeHeadroom >= 1.0`. When an HDR display does not expose numeric headroom, `resolveEffectiveHdrState` defaults conservatively to `2.0×` (`'unverified-estimate'`, never `8.0×`) and explicitly distinguishes `'sdr'`, `'os-reported'`, `'unverified-estimate'`, `'user-requested'`, and `'simulated-on-sdr'`.
+- **Presentation Cascade & Runtime Fallback (`src/ui/components/HdrCanvas.tsx`)**: Tier-1 WebGPU `rgba16float` (`toneMapping: { mode: 'extended' }`) → Tier-2 WebGL2 `RGBA16F` (`alpha: true`, `EXT_color_buffer_float`/`half_float`, exact integer `int(gl_FragCoord.y)` row mapping verified to `0.0e+0` error by `verifyWebGl2HdrRowMapping()`) → Tier-3 SDR 2D canvas. Any runtime presentation failure or context/device loss invokes `onPresentationFallback`, resetting computed radiance in `App.tsx` back to `1.0×` SDR so computed optimization bounds stay consistent with emitted output.
+- **Unclamped Extended-Range Retinal Metrics (`src/metrics/metrics.ts`)**: `toPerceptualLuminance` and `computePerceptualPsnr` evaluate via unclamped `linearToExtendedSrgb` (bit-identical to IEC 61966-2-1 sRGB on `[0, 1]`, while honestly penalizing `> 1.0` HDR retinal overshoots in PSNR, SSIM, CSF error, and `ringingOvershootIndex` alongside `retinalPeakRadiance` and `retinalHdrFraction`).
+- **Experimental Consistency**: Optical Lab benchmarks and mismatch sensitivity sweeps propagate and label the active `maxDisplayRadiance`, while Calibration tiles and Readability Lab trials standardize on `SDR 1.0× [0, 1]` (recorded as `dynamicRangeMode: 'sdr-1.0x'` in each frozen `TrialRunSnapshot`) with an explicit notice whenever HDR preview headroom is active.
+
+### 5.3 WebGPU Compute Engine Parity & Unresolved Limitations
+- **Verified Hardware Parity (`src/gpu/webgpuOpticalEngine.ts`)**: On Apple M1 Pro (`apple metal-3`), all 8 automated browser parity checks (`CSF-ADMM SDR 1×`, `CSF-ADMM HDR 4×`, `CSF-ADMM HiDPI 2×`, `CSF-ADMM Strength 0 Identity`, `TV-ADMM SDR 1× + Diagnostics`, `RT-FIR Asymmetric Coma 1× & HiDPI 2×`, `Wiener-Clipped SDR 1×`) pass against the TypeScript CPU reference with `0/255–1/255` byte error, `0.0000` SSIM delta, `1.67e-6` linear HDR error at `4×`, exact `0/255` identity at strength `0`, and matching pre-clip / ADMM objective / 2-block residual / convergence diagnostics, while enforcing bounded single-slot latest-wins scheduling (`LatestWinsAsyncQueue`).
+- **Documented Limitations**:
+  1. Software in a browser cannot independently measure physical panel emission nits, ambient glare, or OS compositor tone-mapping knees above SDR white; HDR headroom values remain OS-reported, estimated, or user-requested ceilings rather than radiometrically verified emission.
+  2. In-SRAM radix-2 WebGPU FFT is capped at `1024×1024` padded buffers (and subject to `device.limits.maxStorageBufferBindingSize`); extreme blur kernels exceeding `1024` padded FFT dimensions transparently fall back to the CPU Web Worker with an explicit fallback note.
+  3. Simulated HDR PSNR/SSIM/CSF improvements do not establish clinical efficacy or real human reading speed gains without controlled uncorrected human trials.
+
+---
+
+## 6. Highest-Value Next Research Directions
 
 1. **Controlled Uncorrected Human Reading Study**: Recruit myopic, hyperopic, presbyopic, and astigmatic participants using the ClearSight Readability Lab (blinded Landolt C + MNREAD) to measure true delta in Reading Acuity, Critical Print Size, Maximum Reading Speed, and visual fatigue vs. magnification and bold typography.
 2. **Camera–Display Optical Bench Validation**: Photograph pre-compensated stimuli on real OLED/LCD smartphones through calibrated trial lenses and aperture stops to measure physical contrast, subpixel Pentile effects, and spectral LCA accuracy against simulation.

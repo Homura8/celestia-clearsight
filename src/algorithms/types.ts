@@ -162,4 +162,6 @@ export interface PrecompensationContext {
   luminanceCdM2: number;
   /** Physical maximum linear display radiance relative to SDR diffuse white (1.0 = SDR, >1.0 = HDR headroom). */
   maxDisplayRadiance?: number;
+  /** Backing pixel scale factor relative to CSS pixels (1 = canonical CSS grid, 2 = 2× HiDPI). */
+  pixelScale?: number;
 }

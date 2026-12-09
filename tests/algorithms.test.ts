@@ -10,6 +10,7 @@ import {
   projectReflectBoxInPlace,
   reflectIndex,
   reflectPadPlane,
+  resolveScaledFirSize,
   runAlgorithm,
   runRealtimeFirPrecompensation,
   simulateRetinalImage,
@@ -17,12 +18,21 @@ import {
   type AlgorithmId,
 } from '../src/algorithms';
 import {
+  DEFAULT_CONSERVATIVE_HDR_HEADROOM,
+  readLinearScreenHeadroom,
+  resolveEffectiveHdrState,
+} from '../src/gpu/hdrDisplay';
+import { LatestWinsAsyncQueue } from '../src/gpu/webgpuOpticalEngine';
+import {
   computeMnreadMetrics,
+  evaluateCanonicalRetinalMetrics,
   evaluateRetinalMetrics,
   logMarToSnellen,
   mnreadDistanceCorrectionLogMar,
+  resampleLinearToSize,
   runMismatchSensitivitySweep,
 } from '../src/metrics/metrics';
+import { SupersededRequestError } from '../src/worker/client';
 import {
   binomialTailProbability,
   drawIidUniform,
@@ -907,5 +917,216 @@ describe('PR #1 Scientific Remediation Regression Tests (Algorithms & Optimizati
       }
       expect(maxPacked).toBeCloseTo(hdrStats.peakRadiance, 5);
     }
+  });
+});
+
+describe('HiDPI, HDR & WebGPU Audit Remediation Regression Tests', () => {
+  it('distinguishes OS-reported, conservative estimated, user-requested, and simulated HDR provenance honestly', () => {
+    // 1. Strict linear-only headroom parsing: reads highDynamicRangeHeadroom, ignores unit-ambiguous draft hdrHeadroom
+    expect(readLinearScreenHeadroom({ highDynamicRangeHeadroom: 3.5 })).toBe(3.5);
+    expect(readLinearScreenHeadroom({ hdrHeadroom: 1.5 })).toBeNull();
+    expect(readLinearScreenHeadroom({ hdrHeadroom: 4.0 })).toBeNull();
+    expect(readLinearScreenHeadroom({ highDynamicRangeHeadroom: 0.5 })).toBeNull();
+    expect(readLinearScreenHeadroom({ highDynamicRangeHeadroom: Number.NaN })).toBeNull();
+
+    // 2. Unknown OS headroom on an HDR display defaults conservatively to 2.0x (NEVER 8.0x)
+    const unknownOs = resolveEffectiveHdrState({
+      canPresentHdr: true,
+      detectedHeadroom: null,
+      hdrEnabled: true,
+      userRequestedHeadroom: 8.0,
+      userModifiedHeadroom: false,
+      simulateOnSdr: false,
+    });
+    expect(unknownOs.effectiveMaxRadiance).toBe(DEFAULT_CONSERVATIVE_HDR_HEADROOM);
+    expect(unknownOs.provenance).toBe('unverified-estimate');
+    expect(unknownOs.usesHdrPresentation).toBe(true);
+    expect(unknownOs.shortLabel).toContain('estimated');
+
+    // 3. Explicit user raise is labeled user-requested (not OS-reported)
+    const userRaised = resolveEffectiveHdrState({
+      canPresentHdr: true,
+      detectedHeadroom: null,
+      hdrEnabled: true,
+      userRequestedHeadroom: 4.0,
+      userModifiedHeadroom: true,
+      simulateOnSdr: false,
+    });
+    expect(userRaised.effectiveMaxRadiance).toBe(4.0);
+    expect(userRaised.provenance).toBe('user-requested');
+    expect(userRaised.usesHdrPresentation).toBe(true);
+
+    // 4. OS-reported headroom takes precedence and caps higher requests
+    const osReported = resolveEffectiveHdrState({
+      canPresentHdr: true,
+      detectedHeadroom: 3.2,
+      hdrEnabled: true,
+      userRequestedHeadroom: 6.0,
+      userModifiedHeadroom: false,
+      simulateOnSdr: false,
+    });
+    expect(osReported.effectiveMaxRadiance).toBe(3.2);
+    expect(osReported.provenance).toBe('os-reported');
+    expect(osReported.usesHdrPresentation).toBe(true);
+
+    // 5. SDR simulation never claims physical HDR presentation
+    const simulated = resolveEffectiveHdrState({
+      canPresentHdr: false,
+      detectedHeadroom: null,
+      hdrEnabled: true,
+      userRequestedHeadroom: 2.0,
+      userModifiedHeadroom: false,
+      simulateOnSdr: true,
+    });
+    expect(simulated.effectiveMaxRadiance).toBe(2.0);
+    expect(simulated.provenance).toBe('simulated-on-sdr');
+    expect(simulated.usesHdrPresentation).toBe(false);
+    expect(simulated.shortLabel).toContain('simulated');
+  });
+
+  it('enforces bounded single-slot latest-wins scheduling in LatestWinsAsyncQueue', async () => {
+    const queue = new LatestWinsAsyncQueue();
+    const executed: number[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((res) => {
+      releaseFirst = res;
+    });
+
+    const promises: Array<Promise<number>> = [];
+    for (let i = 0; i < 8; i++) {
+      const id = i;
+      promises.push(
+        queue.enqueue(async () => {
+          executed.push(id);
+          if (id === 0) await firstGate;
+          return id * 10;
+        })
+      );
+    }
+
+    // Jobs 1..6 MUST be immediately superseded while job 0 is in flight and job 7 holds the single waiting slot
+    for (let i = 1; i <= 6; i++) {
+      await expect(promises[i]).rejects.toBeInstanceOf(SupersededRequestError);
+    }
+    expect(queue.hasQueued).toBe(true);
+
+    releaseFirst();
+    await expect(promises[0]).resolves.toBe(0);
+    await expect(promises[7]).resolves.toBe(70);
+    expect(executed).toEqual([0, 7]);
+  });
+
+  it('penalizes extended-range HDR retinal overshoots in metrics instead of clamping them to SDR', () => {
+    const ref = createSyntheticTextPattern(48, 48);
+    const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 31 });
+
+    // Create two test retinal images:
+    //  A: identical to reference (perfect 60 dB PSNR, 0 ringing)
+    //  B: identical except 15% of bright pixels overshoot to 1.65x SDR linear radiance
+    const overshootImg: LinearRgbImage = {
+      width: ref.width,
+      height: ref.height,
+      r: new Float32Array(ref.r),
+      g: new Float32Array(ref.g),
+      b: new Float32Array(ref.b),
+    };
+    for (let y = 10; y < 22; y++) {
+      for (let x = 10; x < 34; x++) {
+        const idx = y * ref.width + x;
+        overshootImg.r[idx] = 1.65;
+        overshootImg.g[idx] = 1.65;
+        overshootImg.b[idx] = 1.65;
+      }
+    }
+
+    const mPerfect = evaluateRetinalMetrics(ref, ref, psf, 180, 0, 0);
+    const mOver = evaluateRetinalMetrics(ref, overshootImg, psf, 180, 0, 0);
+
+    expect(mPerfect.psnrDb).toBeCloseTo(60, 4);
+    expect(mPerfect.ringingOvershootIndex).toBe(0);
+    // Extended-sRGB evaluation MUST catch and penalize >1.0 HDR overshoots (not clamp them to 1.0!)
+    expect(mOver.psnrDb).toBeLessThan(35);
+    expect(mOver.ringingOvershootIndex).toBeGreaterThan(0.01);
+    expect(mOver.retinalPeakRadiance).toBeGreaterThan(1.6);
+    expect(mOver.retinalHdrFraction).toBeGreaterThan(0.05);
+  });
+
+  it('preserves physical-scale consistency across 1× and 2× HiDPI and evaluates canonical-grid metrics identically', () => {
+    expect(resolveScaledFirSize(15, 1)).toBe(15);
+    expect(resolveScaledFirSize(15, 2)).toBe(29);
+
+    const img1x = createSyntheticTextPattern(64, 64);
+    // Exact 2x nearest-upsampled representation of the same physical 64x64 CSS pattern
+    const w2 = 128;
+    const h2 = 128;
+    const r2 = new Float32Array(w2 * h2);
+    const g2 = new Float32Array(w2 * h2);
+    const b2 = new Float32Array(w2 * h2);
+    for (let y = 0; y < h2; y++) {
+      const sy = y >> 1;
+      for (let x = 0; x < w2; x++) {
+        const sx = x >> 1;
+        const srcIdx = sy * 64 + sx;
+        const dstIdx = y * w2 + x;
+        r2[dstIdx] = img1x.r[srcIdx];
+        g2[dstIdx] = img1x.g[srcIdx];
+        b2[dstIdx] = img1x.b[srcIdx];
+      }
+    }
+    const img2x: LinearRgbImage = { width: w2, height: h2, r: r2, g: g2, b: b2 };
+
+    // Downsampling img2x back to canonical 64x64 recovers img1x exactly
+    const down = resampleLinearToSize(img2x, 64, 64);
+    let maxDownErr = 0;
+    for (let i = 0; i < img1x.r.length; i++) {
+      maxDownErr = Math.max(maxDownErr, Math.abs(down.r[i] - img1x.r[i]));
+    }
+    expect(maxDownErr).toBeLessThan(1e-6);
+
+    const cfg1x = DEFAULT_OPTICAL_CONFIG;
+    const cfg2x: OpticalConfig = { ...cfg1x, displayPpi: cfg1x.displayPpi * 2 };
+    const psf1x = generatePsf(cfg1x, { maxKernelSize: 65 });
+    const psf2x = generatePsf(cfg2x, { maxKernelSize: 129 });
+
+    for (const alg of ['csf-perceptual-admm', 'bounded-tv-admm', 'realtime-fir', 'unsharp-mask'] as const) {
+      const out1x = runAlgorithm(
+        alg,
+        img1x,
+        { psf: psf1x, luminanceCdM2: cfg1x.displayLuminanceCdM2, maxDisplayRadiance: 1.0, pixelScale: 1 },
+        DEFAULT_ALGORITHM_PARAMS
+      );
+      const out2x = runAlgorithm(
+        alg,
+        img2x,
+        { psf: psf2x, luminanceCdM2: cfg2x.displayLuminanceCdM2, maxDisplayRadiance: 1.0, pixelScale: 2 },
+        DEFAULT_ALGORITHM_PARAMS
+      );
+      const ret1x = simulateRetinalImage(out1x.displayed, psf1x, 1.0);
+      const ret2x = simulateRetinalImage(out2x.displayed, psf2x, 1.0);
+      const m1x = evaluateCanonicalRetinalMetrics(img1x, ret1x, psf1x, psf1x, 1, 180, out1x.clippedFraction, 0);
+      const m2x = evaluateCanonicalRetinalMetrics(img2x, ret2x, psf2x, psf1x, 2, 180, out2x.clippedFraction, 0);
+
+      // Physical-scale regularization keeps 1x and 2x canonical SSIM closely aligned
+      expect(Math.abs(m2x.ssim - m1x.ssim)).toBeLessThan(0.06);
+      expect(Number.isFinite(m2x.psnrDb)).toBe(true);
+    }
+  });
+
+  it('preserves extended HDR radiance through mismatch sensitivity sweeps without clipping to [0, 1]', () => {
+    const img = createSyntheticTextPattern(48, 48);
+    const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 45 });
+    const outHdr = runAlgorithm(
+      'csf-perceptual-admm',
+      img,
+      { psf, luminanceCdM2: 180, maxDisplayRadiance: 3.0 },
+      DEFAULT_ALGORITHM_PARAMS
+    );
+    const sweepHdr = runMismatchSensitivitySweep(img, outHdr.displayed, DEFAULT_OPTICAL_CONFIG, 'defocusD', 3.0);
+    const sweepClipped = runMismatchSensitivitySweep(img, outHdr.displayed, DEFAULT_OPTICAL_CONFIG, 'defocusD', 1.0);
+
+    const zeroHdr = sweepHdr.find((p) => p.deltaValue === 0)!;
+    const zeroClip = sweepClipped.find((p) => p.deltaValue === 0)!;
+    // Keeping HDR radiance unclipped at 3.0x preserves strictly higher retinal SSIM than clipping to 1.0x
+    expect(zeroHdr.compensatedSsim).toBeGreaterThan(zeroClip.compensatedSsim);
   });
 });

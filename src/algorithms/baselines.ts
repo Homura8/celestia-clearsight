@@ -11,7 +11,7 @@ function gaussianBlurPlane(
   sigma: number
 ): Float32Array {
   const safeSigma = Math.max(0.4, sigma);
-  const radius = Math.max(1, Math.min(20, Math.ceil(safeSigma * 3)));
+  const radius = Math.max(1, Math.min(48, Math.ceil(safeSigma * 3)));
   const kLen = 2 * radius + 1;
   const kernel = new Float32Array(kLen);
   let sum = 0;
@@ -78,13 +78,15 @@ export function runUnmodifiedBaseline(src: LinearRgbImage): AlgorithmResult {
 export function runUnsharpMaskBaseline(
   src: LinearRgbImage,
   params: AlgorithmParams,
-  maxDisplayRadiance: number = 1.0
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
   const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scaledSigmaPx = params.unsharpSigmaPx * Math.max(1.0, pixelScale);
 
   if (strength <= 1e-4) {
     return {
@@ -106,9 +108,9 @@ export function runUnsharpMaskBaseline(
 
   const amount = Math.max(0, params.unsharpAmount * strength);
 
-  const blurR = gaussianBlurPlane(src.r, width, height, params.unsharpSigmaPx);
-  const blurG = gaussianBlurPlane(src.g, width, height, params.unsharpSigmaPx);
-  const blurB = gaussianBlurPlane(src.b, width, height, params.unsharpSigmaPx);
+  const blurR = gaussianBlurPlane(src.r, width, height, scaledSigmaPx);
+  const blurG = gaussianBlurPlane(src.g, width, height, scaledSigmaPx);
+  const blurB = gaussianBlurPlane(src.b, width, height, scaledSigmaPx);
 
   const outR = new Float32Array(n);
   const outG = new Float32Array(n);

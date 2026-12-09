@@ -30,7 +30,11 @@ import {
 } from 'lucide-react';
 import { PrimaryRoute } from './CelestiaNav';
 import { HdrCanvas } from './HdrCanvas';
-import type { HdrDisplayCapabilities } from '../../gpu/hdrDisplay';
+import type {
+  EffectiveHdrState,
+  HdrBackend,
+  HdrDisplayCapabilities,
+} from '../../gpu/hdrDisplay';
 
 export type LabSubTab = 'compare' | 'diagnostics' | 'science';
 
@@ -52,8 +56,13 @@ interface ExperienceHomeProps {
   onToggleHdr: (enabled: boolean) => void;
   hdrHeadroomCap: number;
   onChangeHdrHeadroomCap: (headroom: number) => void;
-  effectiveMaxDisplayRadiance: number;
+  effectiveHdrState: EffectiveHdrState;
   onDetectScreenHeadroom: () => void;
+  onHdrPresentationFallback?: (
+    failedBackend: HdrBackend,
+    nextBackend: HdrBackend,
+    reason: string
+  ) => void;
   result: SingleProcessResponse | null;
   psf: PsfResult | null;
   isComputing: boolean;
@@ -144,8 +153,9 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   onToggleHdr,
   hdrHeadroomCap,
   onChangeHdrHeadroomCap,
-  effectiveMaxDisplayRadiance,
+  effectiveHdrState,
   onDetectScreenHeadroom,
+  onHdrPresentationFallback,
   result,
   psf,
   isComputing,
@@ -185,6 +195,8 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
     Math.abs(config.eye.vertexDistanceMm) < 1e-6 &&
     config.accommodationMode === 'relaxed';
 
+  const effectiveMaxDisplayRadiance = effectiveHdrState.effectiveMaxRadiance;
+  const activePreviewPsf = result?.previewPsf ?? psf;
   const res = psf?.residual;
   const rxSummary =
     `${config.eye.sphereD >= 0 ? '+' : ''}${config.eye.sphereD.toFixed(2)} D` +
@@ -291,16 +303,21 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
     customText,
   ]);
 
-  // Paint live worker outputs onto Optical Curtain canvases (Compensated Direct View is painted by <HdrCanvas />)
+  // Paint live worker outputs onto Optical Curtain canvases (HDR-presented canvases are painted by <HdrCanvas />)
   useEffect(() => {
     if (!result) return;
     if (stageMode !== 'direct') {
       paintRgba(curtainLeftRef.current, result.unmodifiedRetinalRgba, result.width, result.height);
-      if (baselineMode === 'clearsight') {
+      const useHdrRetinal = Boolean(
+        baselineMode === 'clearsight' &&
+          effectiveHdrState.usesHdrPresentation &&
+          result.compensatedRetinalLinearRgba
+      );
+      if (baselineMode === 'clearsight' && !useHdrRetinal) {
         paintRgba(curtainRightRef.current, result.compensatedRetinalRgba, result.width, result.height);
       }
     }
-  }, [result, stageMode, baselineMode]);
+  }, [result, stageMode, baselineMode, effectiveHdrState.usesHdrPresentation]);
 
   // Render non-optical typographic baseline in Direct View AND simulate it through the identical
   // ocular PSF when the user views Simulated Eye Curtain with Bold or 1.32× Larger Text active.
@@ -919,7 +936,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                         className={hdrEnabled ? 'active' : ''}
                         onClick={() => onToggleHdr(true)}
                       >
-                        HDR Max ({effectiveMaxDisplayRadiance.toFixed(1)}×)
+                        HDR ({effectiveMaxDisplayRadiance.toFixed(1)}×)
                       </button>
                       <button
                         type="button"
@@ -933,13 +950,8 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   {hdrEnabled && (
                     <label className="studio-slider" style={{ marginTop: 6 }}>
                       <div className="studio-slider-row">
-                        <span>Max luminance ceiling</span>
-                        <strong className="tabular">
-                          {hdrHeadroomCap.toFixed(1)}× SDR white
-                          {hdrCaps.detectedHeadroom
-                            ? ` (OS ${hdrCaps.detectedHeadroom.toFixed(1)}×)`
-                            : ''}
-                        </strong>
+                        <span>Target luminance ceiling</span>
+                        <strong className="tabular">{effectiveHdrState.shortLabel}</strong>
                       </div>
                       <input
                         type="range"
@@ -951,6 +963,11 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                       />
                     </label>
                   )}
+                  {hdrEnabled && (
+                    <p className="field-hint" style={{ marginTop: 4, fontSize: '0.8125rem' }}>
+                      {effectiveHdrState.detail}
+                    </p>
+                  )}
                   {hdrEnabled && hdrCaps.canRequestScreenDetails && !hdrCaps.detectedHeadroom && (
                     <button
                       type="button"
@@ -958,7 +975,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                       style={{ marginTop: 4 }}
                       onClick={onDetectScreenHeadroom}
                     >
-                      Detect exact OS screen headroom →
+                      Detect OS-reported headroom →
                     </button>
                   )}
                 </div>
@@ -1066,17 +1083,22 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
               </div>
             )}
 
-            {/* Honest Reliability Notice when blur exceeds physical 2D limits */}
-            {psf && psf.modelReliability !== 'reliable' && (
+            {/* Honest Reliability Notice using active HiDPI preview PSF */}
+            {activePreviewPsf && activePreviewPsf.modelReliability !== 'reliable' && (
               <div
-                className={psf.modelReliability === 'unreliable' ? 'callout-danger' : 'callout-warn'}
+                className={
+                  activePreviewPsf.modelReliability === 'unreliable'
+                    ? 'callout-danger'
+                    : 'callout-warn'
+                }
                 role="alert"
               >
                 <AlertTriangle size={16} aria-hidden="true" />
                 <div>
                   <strong>
-                    Optical model {psf.modelReliability} (
-                    {(psf.capturedEnergyFraction * 100).toFixed(0)}% PSF captured):
+                    Optical model {activePreviewPsf.modelReliability} (
+                    {(activePreviewPsf.capturedEnergyFraction * 100).toFixed(0)}% PSF captured
+                    {renderScale > 1 ? ` at ${renderScale}× HiDPI` : ''}):
                   </strong>{' '}
                   At this blur level, flat 2D screens hit fundamental optical limits—try larger text
                   or moving closer.
@@ -1129,10 +1151,10 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                               cssWidth={CANVAS_W}
                               cssHeight={CANVAS_H}
                               renderScale={renderScale}
-                              useHdrPresentation={
-                                effectiveMaxDisplayRadiance > 1.001 && hdrCaps.canPresentHdr
-                              }
+                              useHdrPresentation={effectiveHdrState.usesHdrPresentation}
                               hdrBackend={hdrCaps.backend}
+                              webgl2HdrFallbackAvailable={hdrCaps.webgl2HdrFallbackAvailable}
+                              onPresentationFallback={onHdrPresentationFallback}
                               linearRgba={result?.displayedLinearRgba}
                               srgbRgba={result?.displayedRgba}
                               frameWidth={result?.width ?? backingW}
@@ -1160,26 +1182,64 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     <strong>Simulated retinal projection</strong> ({activeProfileBadge}) — both
                     sides pass through the identical modeled ocular PSF (useful for intuition, not
                     proof of real human reading).
+                    {result?.compensatedMetrics.retinalPeakRadiance &&
+                      result.compensatedMetrics.retinalPeakRadiance > 1.02 &&
+                      !effectiveHdrState.usesHdrPresentation && (
+                        <>
+                          {' '}
+                          Simulated retinal peak{' '}
+                          {result.compensatedMetrics.retinalPeakRadiance.toFixed(2)}× SDR clips on
+                          SDR screens (penalized in extended-range metrics).
+                        </>
+                      )}
                   </p>
-                  <div className="split-stage" style={{ aspectRatio: `${CANVAS_W} / ${CANVAS_H}` }}>
-                    <canvas
-                      ref={curtainLeftRef}
-                      width={backingW}
-                      height={backingH}
-                      data-render-scale={renderScale}
-                      className="split-canvas"
-                    />
-                    <canvas
-                      ref={curtainRightRef}
-                      width={backingW}
-                      height={backingH}
-                      data-render-scale={renderScale}
-                      className="split-canvas split-overlay"
-                      style={{ clipPath: `inset(0 0 0 ${curtainPos}%)` }}
-                    />
-                    <div className="split-divider" style={{ left: `${curtainPos}%` }}>
-                      <span className="split-label split-left">Unmodified eye view</span>
-                      <span className="split-label split-right">{comparisonCurtainLabel}</span>
+                  <div className="physical-canvas-frame">
+                    <div
+                      className="split-stage"
+                      style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
+                    >
+                      <canvas
+                        ref={curtainLeftRef}
+                        width={backingW}
+                        height={backingH}
+                        data-render-scale={renderScale}
+                        className="split-canvas"
+                      />
+                      {baselineMode === 'clearsight' &&
+                      effectiveHdrState.usesHdrPresentation &&
+                      result?.compensatedRetinalLinearRgba ? (
+                        <HdrCanvas
+                          outerCanvasRef={curtainRightRef}
+                          width={backingW}
+                          height={backingH}
+                          cssWidth={CANVAS_W}
+                          cssHeight={CANVAS_H}
+                          renderScale={renderScale}
+                          useHdrPresentation={true}
+                          hdrBackend={hdrCaps.backend}
+                          webgl2HdrFallbackAvailable={hdrCaps.webgl2HdrFallbackAvailable}
+                          onPresentationFallback={onHdrPresentationFallback}
+                          linearRgba={result.compensatedRetinalLinearRgba}
+                          srgbRgba={result.compensatedRetinalRgba}
+                          frameWidth={result.width}
+                          frameHeight={result.height}
+                          className="split-canvas split-overlay"
+                          style={{ clipPath: `inset(0 0 0 ${curtainPos}%)` }}
+                        />
+                      ) : (
+                        <canvas
+                          ref={curtainRightRef}
+                          width={backingW}
+                          height={backingH}
+                          data-render-scale={renderScale}
+                          className="split-canvas split-overlay"
+                          style={{ clipPath: `inset(0 0 0 ${curtainPos}%)` }}
+                        />
+                      )}
+                      <div className="split-divider" style={{ left: `${curtainPos}%` }}>
+                        <span className="split-label split-left">Unmodified eye view</span>
+                        <span className="split-label split-right">{comparisonCurtainLabel}</span>
+                      </div>
                     </div>
                   </div>
                   <label className="studio-slider" style={{ maxWidth: 420, margin: '12px auto 0' }}>
@@ -1227,8 +1287,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
 
               {effectiveMaxDisplayRadiance > 1.001 && result && (
                 <span className="stage-foot-item hdr-foot-pill tabular">
-                  HDR {effectiveMaxDisplayRadiance.toFixed(1)}× · Peak{' '}
-                  {result.peakRadiance.toFixed(2)}× SDR (
+                  {effectiveHdrState.shortLabel} · Peak {result.peakRadiance.toFixed(2)}× SDR (
                   {(result.hdrPixelFraction * 100).toFixed(0)}% &gt; 1.0)
                 </span>
               )}

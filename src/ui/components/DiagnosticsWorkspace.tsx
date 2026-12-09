@@ -3,6 +3,7 @@ import { AlgorithmId, AlgorithmParams } from '../../algorithms';
 import { SensitivityPoint } from '../../metrics/metrics';
 import { OpticalConfig, OpticalModelReliability, PsfResult } from '../../optics';
 import type { BenchmarkRow } from '../../worker/computeWorker';
+import type { EffectiveHdrState } from '../../gpu/hdrDisplay';
 import { Activity, AlertTriangle, BarChart3, Play, ShieldAlert } from 'lucide-react';
 
 export interface BenchmarkReliabilityMeta {
@@ -17,6 +18,7 @@ interface DiagnosticsWorkspaceProps {
   psf: PsfResult | null;
   algorithmId: AlgorithmId;
   algoParams: AlgorithmParams;
+  effectiveHdrState?: EffectiveHdrState;
   benchmarkRows: BenchmarkRow[] | null;
   benchmarkMeta?: BenchmarkReliabilityMeta | null;
   benchmarkStale?: boolean;
@@ -35,6 +37,7 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
   config,
   psf,
   algorithmId,
+  effectiveHdrState,
   benchmarkRows,
   benchmarkMeta,
   benchmarkStale,
@@ -352,6 +355,9 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
           <div>
             <h3>
               Comparative Algorithm &amp; Baseline Benchmark (Active Stimulus &amp; PSF){' '}
+              {effectiveHdrState && (
+                <span className="badge badge-muted mono">{effectiveHdrState.shortLabel}</span>
+              )}{' '}
               {benchmarkStale && <span className="badge badge-warn">Stale — re-run</span>}
             </h3>
             <p className="sub-caption">
@@ -452,6 +458,9 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
           <div>
             <h3>
               <ShieldAlert size={16} /> Robustness to Parameter Mismatch &amp; Viewing Shifts{' '}
+              {effectiveHdrState && (
+                <span className="badge badge-muted mono">{effectiveHdrState.shortLabel}</span>
+              )}{' '}
               {sensitivityStale && <span className="badge badge-warn">Stale — re-run</span>}
             </h3>
             <p className="sub-caption">

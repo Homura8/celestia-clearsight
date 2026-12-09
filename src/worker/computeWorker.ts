@@ -7,6 +7,7 @@ import {
   simulateRetinalImage,
 } from '../algorithms';
 import {
+  evaluateCanonicalRetinalMetrics,
   evaluateRetinalMetrics,
   RetinalQualityMetrics,
   runMismatchSensitivitySweep,
@@ -56,6 +57,7 @@ export type WorkerRequest =
       rgba: Uint8ClampedArray;
       width: number;
       height: number;
+      maxDisplayRadiance?: number;
       config: OpticalConfig;
       algorithmId: AlgorithmId;
       params: AlgorithmParams;
@@ -118,6 +120,8 @@ export interface SingleProcessResponse {
   displayedLinearRgba: Float32Array | null;
   unmodifiedRetinalRgba: Uint8ClampedArray;
   compensatedRetinalRgba: Uint8ClampedArray;
+  /** Unclamped linear float32 RGBA of the simulated compensated retinal image when HDR > 1.0 is active. */
+  compensatedRetinalLinearRgba?: Float32Array | null;
   otherEyeRetinalRgba: Uint8ClampedArray | null;
   unmodifiedMetrics: RetinalQualityMetrics;
   compensatedMetrics: RetinalQualityMetrics;
@@ -132,6 +136,8 @@ export interface SingleProcessResponse {
   converged?: boolean;
   /** Execution backend that produced this frame ('webgpu' GPU compute vs 'cpu-worker'). */
   computeBackend?: 'webgpu' | 'cpu-worker';
+  /** Optional diagnostic note when WebGPU fell back to CPU worker (e.g., FFT > 1024 or device lost). */
+  computeFallbackReason?: string;
 }
 
 export interface BenchmarkRow {
@@ -233,6 +239,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
           psf: previewPsf,
           luminanceCdM2: previewConfig.displayLuminanceCdM2,
           maxDisplayRadiance,
+          pixelScale: renderScale,
         },
         msg.params
       );
@@ -244,18 +251,22 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
           ? unmodRetinal
           : simulateRetinalImage(algOut.displayed, previewPsf, maxDisplayRadiance);
 
-      const unmodMetrics = evaluateRetinalMetrics(
+      const unmodMetrics = evaluateCanonicalRetinalMetrics(
         linearSrc,
         unmodRetinal,
         previewPsf,
+        cssPsf,
+        renderScale,
         previewConfig.displayLuminanceCdM2,
         0,
         0
       );
-      const compMetrics = evaluateRetinalMetrics(
+      const compMetrics = evaluateCanonicalRetinalMetrics(
         linearSrc,
         compRetinal,
         previewPsf,
+        cssPsf,
+        renderScale,
         previewConfig.displayLuminanceCdM2,
         algOut.clippedFraction,
         algOut.computeTimeMs
@@ -279,6 +290,10 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
           : null;
       const unmodifiedRetinalRgba = linearRgbToRgba(unmodRetinal);
       const compensatedRetinalRgba = linearRgbToRgba(compRetinal);
+      const compensatedRetinalLinearRgba =
+        maxDisplayRadiance > 1.001
+          ? linearRgbToFloat32Rgba(compRetinal, maxDisplayRadiance)
+          : null;
 
       const response: SingleProcessResponse = {
         type: 'single-result',
@@ -295,6 +310,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         displayedLinearRgba,
         unmodifiedRetinalRgba,
         compensatedRetinalRgba,
+        compensatedRetinalLinearRgba,
         otherEyeRetinalRgba,
         unmodifiedMetrics: unmodMetrics,
         compensatedMetrics: compMetrics,
@@ -315,6 +331,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         compensatedRetinalRgba.buffer,
       ];
       if (displayedLinearRgba) transferables.push(displayedLinearRgba.buffer);
+      if (compensatedRetinalLinearRgba) transferables.push(compensatedRetinalLinearRgba.buffer);
       if (otherEyeRetinalRgba) transferables.push(otherEyeRetinalRgba.buffer);
       self.postMessage(response, transferables);
     } else if (msg.type === 'benchmark-all') {
@@ -370,19 +387,21 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       };
       self.postMessage(response);
     } else if (msg.type === 'sensitivity-sweep') {
+      const maxDisplayRadiance = Math.max(1.0, msg.maxDisplayRadiance ?? 1.0);
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
       const psf = generatePsf(msg.config, { maxKernelSize: 45 });
       const out = runAlgorithm(
         msg.algorithmId,
         linearSrc,
-        { psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+        { psf, luminanceCdM2: msg.config.displayLuminanceCdM2, maxDisplayRadiance },
         msg.params
       );
       const points = runMismatchSensitivitySweep(
         linearSrc,
         out.displayed,
         msg.config,
-        msg.axis
+        msg.axis,
+        maxDisplayRadiance
       );
       const response: SensitivityResponse = {
         type: 'sensitivity-result',

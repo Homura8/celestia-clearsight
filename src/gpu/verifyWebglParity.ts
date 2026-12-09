@@ -16,6 +16,7 @@ import {
   renderLandoltTrialCanvas,
   renderMnreadSentenceCanvas,
 } from '../stimuli/generators';
+import { verifyWebGl2HdrRowMapping } from './hdrDisplay';
 import { WebGl2PrecompRenderer } from './webglFilter';
 
 export interface BrowserParityReport {
@@ -28,6 +29,9 @@ export interface BrowserParityReport {
   asymmetricComaGpuCentroidY: number;
   asymmetricComaCpuCentroidY: number;
   asymmetricComaCentroidDiffPx: number;
+  webgl2HdrRowMappingSupported: boolean;
+  webgl2HdrRowMappingPassed: boolean;
+  webgl2HdrRowMappingMaxErr: number;
   mnreadNarrowCanvasWidth: number;
   mnreadRequiresHorizontalScroll: boolean;
   mnreadClippedAtHardCeiling: boolean;
@@ -208,6 +212,9 @@ export function runBrowserParityVerification(): BrowserParityReport {
   const lcCanvas = document.createElement('canvas');
   const lcGeom = renderLandoltTrialCanvas(lcCanvas, -0.15, 35, 'right', 'positive');
 
+  // 6. WebGL2 HDR presenter vertical row-mapping bijectivity check (verifies row 0..H-1 exact mapping)
+  const hdrRowCheck = verifyWebGl2HdrRowMapping();
+
   const centroidDiff = Math.abs(asymmetricComaGpuCentroidY - asymmetricComaCpuCentroidY);
   const allPassed =
     supported &&
@@ -215,6 +222,7 @@ export function runBrowserParityVerification(): BrowserParityReport {
     zeroBlendMaxByteErr === 0 &&
     asymmetricComaMaxByteErr <= 2 &&
     centroidDiff < 0.05 &&
+    (!hdrRowCheck.supported || hdrRowCheck.passed) &&
     mnGeom.width > 390 &&
     mnGeom.requiresHorizontalScroll &&
     !mnGeom.clippedAtHardCeiling &&
@@ -232,6 +240,9 @@ export function runBrowserParityVerification(): BrowserParityReport {
     asymmetricComaGpuCentroidY,
     asymmetricComaCpuCentroidY,
     asymmetricComaCentroidDiffPx: centroidDiff,
+    webgl2HdrRowMappingSupported: hdrRowCheck.supported,
+    webgl2HdrRowMappingPassed: hdrRowCheck.passed,
+    webgl2HdrRowMappingMaxErr: hdrRowCheck.maxRowErr,
     mnreadNarrowCanvasWidth: mnGeom.width,
     mnreadRequiresHorizontalScroll: mnGeom.requiresHorizontalScroll,
     mnreadClippedAtHardCeiling: mnGeom.clippedAtHardCeiling,

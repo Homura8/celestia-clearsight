@@ -15,13 +15,15 @@ export function runJiToneMapPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
   params: AlgorithmParams,
-  maxDisplayRadiance: number = 1.0
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
   const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
 
   if (strength <= 1e-4) {
     return {
@@ -43,6 +45,7 @@ export function runJiToneMapPrecompensation(
   }
 
   const effectiveK = Math.max(0.003, params.wienerReg * Math.pow(1.35 - strength, 2.0));
+  const smoothGamma = params.tvWeight * scale * scale;
   const rawR = computeUnconstrainedWienerPlane(
     src.r,
     width,
@@ -50,7 +53,7 @@ export function runJiToneMapPrecompensation(
     psf.channels[0],
     psf.size,
     effectiveK,
-    params.tvWeight
+    smoothGamma
   );
   const rawG = computeUnconstrainedWienerPlane(
     src.g,
@@ -59,7 +62,7 @@ export function runJiToneMapPrecompensation(
     psf.channels[1],
     psf.size,
     effectiveK,
-    params.tvWeight
+    smoothGamma
   );
   const rawB = computeUnconstrainedWienerPlane(
     src.b,
@@ -68,7 +71,7 @@ export function runJiToneMapPrecompensation(
     psf.channels[2],
     psf.size,
     effectiveK,
-    params.tvWeight
+    smoothGamma
   );
 
   // Measure raw dynamic range & luminance histogram mode

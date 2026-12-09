@@ -1385,6 +1385,8 @@ input[type='range']::-moz-range-thumb {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card,
@@ -1809,11 +1811,11 @@ input[type='range']::-moz-range-thumb {
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  border-radius: var(--radius-pill);
+  border-radius: 16px;
   background: var(--surface-quiet);
   border: 1px solid var(--line);
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .segmented button {
@@ -2209,6 +2211,8 @@ input[type='range']::-moz-range-thumb {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .direct-toolbar,
@@ -2233,7 +2237,9 @@ input[type='range']::-moz-range-thumb {
 .split-stage {
   position: relative;
   box-sizing: content-box;
-  width: min(calc(100% - 2px), 448px);
+  width: 448px;
+  height: 336px;
+  flex-shrink: 0;
   margin-inline: auto;
   border-radius: 14px;
   overflow: hidden;
@@ -2969,7 +2975,7 @@ input[type='range']::-moz-range-thumb {
   }
 
   .app-body {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .mobile-sidebar-toggle,

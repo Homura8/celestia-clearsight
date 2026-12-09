@@ -509,9 +509,10 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     expect(pageOverflow.scrollWidth).toBeLessThanOrEqual(pageOverflow.innerWidth);
   });
 
-  test('passes live WebGL2 GPU & Canvas parity self-test including exact strength = 0 identity', async ({
+  test('passes live WebGL2 GPU, WebGL2 HDR row-mapping & WebGPU parity self-tests including exact strength = 0 identity', async ({
     page,
   }) => {
+    const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'networkidle' });
 
@@ -521,8 +522,26 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await page.getByRole('button', { name: /Live WebGL2 GPU/i }).click();
     await page.getByRole('button', { name: /Run GPU & Canvas Parity Self-Test/i }).click();
 
-    await expect(page.locator('.callout-ok')).toContainText('ALL PASSED', { timeout: 20_000 });
+    await expect(page.locator('.callout-ok')).toContainText('ALL PASSED', { timeout: 25_000 });
     await expect(page.locator('.callout-ok')).toContainText('Strength=0 max err: 0/255');
+    await expect(page.locator('.callout-ok')).toContainText(/WebGL2 HDR row-map:\s*(PASS|N\/A)/);
+
+    // Wait for async WebGPU parity check to render either ALL PASSED (on WebGPU hosts) or honest CPU fallback
+    await expect(page.locator('.callout-ok')).toContainText('WebGPU Compute vs. CPU Reference', {
+      timeout: 30_000,
+    });
+    const parityText = (await page.locator('.callout-ok').textContent()) ?? '';
+    if (!parityText.includes('Not available in this browser')) {
+      expect(parityText).toContain('WebGPU Compute vs. CPU Reference');
+      expect(parityText).not.toContain('MISMATCH');
+      expect(parityText).toContain('CSF-ADMM HiDPI 2×');
+      expect(parityText).toContain('CSF-ADMM Strength 0 Identity: disp err 0/255');
+      expect(parityText).toContain('TV-ADMM SDR 1× + Diagnostics');
+      expect(parityText).toContain('diag OK');
+    }
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
 
   test('renders 2× HiDPI Focus Studio previews at 896×672 backing pixels inside exact 448×336 CSS boxes', async ({
@@ -604,7 +623,7 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     }
   });
 
-  test('defaults to honest 1.0× SDR on SDR displays and computes >1.0× linear peaks when HDR headroom simulation is enabled in Optical Lab', async ({
+  test('defaults to honest 1.0× SDR on SDR displays and uses conservative 2.0× simulated HDR provenance in Optical Lab', async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
@@ -616,17 +635,194 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
 
     // Navigate to Optical Lab -> verify SDR default, then toggle HDR simulation
     await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
-    await expect(page.locator('.lab-hdr-bar')).toContainText('1.0× SDR [0, 1]');
+    await expect(page.locator('.lab-hdr-bar')).toContainText('SDR 1.0× [0, 1]');
 
     const simCheckbox = page.locator('.lab-hdr-bar input[type="checkbox"]');
     await simCheckbox.check();
 
-    // Worker recomputes with HDR headroom (8.0× default cap) and reports peak radiance strictly > 1.00× SDR
-    await expect(page.locator('.lab-hdr-bar')).toContainText('8.0× SDR (simulated on SDR)');
+    // Conservative 2.0× default (NOT 8.0×!) explicitly labeled as simulated on SDR
+    await expect(page.locator('.lab-hdr-bar')).toContainText(
+      'HDR 2.0× simulated (SDR display clips at 1.0×)'
+    );
     await expect(page.locator('.lab-hdr-bar .badge-ok')).toContainText(
-      /Peak (?:1\.(?:0[1-9]|[1-9]\d)|[2-9]\.\d{2})× SDR/,
+      /Disp peak (?:1\.(?:0[1-9]|[1-9]\d)|[2-9]\.\d{2})× SDR/,
       { timeout: 25_000 }
     );
+
+    // Navigating to Readability Lab while HDR is enabled explicitly notes standardized SDR 1.0× trial stimuli
+    await page.locator('.nav-link-pill', { hasText: 'read test' }).click();
+    await expect(page.locator('.callout-info')).toContainText('Standardized SDR Experiment Stimuli (1.0×)');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('preserves exact 1:1 448×336 Split Curtain geometry without shrinkage or page overflow on 390px mobile', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+
+    await page.getByRole('button', { name: /Simulated eye curtain/i }).click();
+    await expect(page.locator('.home-curtain-wrap .split-stage')).toBeVisible();
+
+    const homeSplit = await page.locator('.home-curtain-wrap .split-stage').evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const frame = el.closest('.physical-canvas-frame');
+      return {
+        width: rect.width,
+        height: rect.height,
+        inScrollFrame: Boolean(frame),
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      };
+    });
+    expect(homeSplit.inScrollFrame).toBe(true);
+    expect(homeSplit.width).toBeGreaterThanOrEqual(447.5);
+    expect(homeSplit.height).toBeGreaterThanOrEqual(335.5);
+    expect(homeSplit.scrollWidth).toBeLessThanOrEqual(homeSplit.innerWidth);
+
+    // Optical Lab Split Curtain also stays exact 1:1 448×336 inside scroll container on 390px mobile
+    await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
+    await expect(page.locator('.status-ready')).toBeVisible({ timeout: 20_000 });
+    await page.getByRole('button', { name: /Split Curtain/i }).click();
+    const labSplit = await page.locator('.split-section .split-stage').evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const frame = el.closest('.physical-canvas-frame');
+      return {
+        width: rect.width,
+        height: rect.height,
+        inScrollFrame: Boolean(frame),
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      };
+    });
+    expect(labSplit.inScrollFrame).toBe(true);
+    expect(labSplit.width).toBeGreaterThanOrEqual(447.5);
+    expect(labSplit.height).toBeGreaterThanOrEqual(335.5);
+    expect(labSplit.scrollWidth).toBeLessThanOrEqual(labSplit.innerWidth);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('falls back cleanly to SDR 2D and resets radiance to 1.0× when HDR canvas presentation fails at runtime', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
+
+    // Simulate a browser that passes initial (dynamic-range: high) + WebGPU HDR probe,
+    // then fails on the actual presentation frame (simulating GPU device/surface failure).
+    await page.addInitScript(() => {
+      const origMatchMedia = window.matchMedia.bind(window);
+      window.matchMedia = ((q: string) => {
+        if (q === '(dynamic-range: high)') {
+          return {
+            matches: true,
+            media: q,
+            onchange: null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            addListener: () => {},
+            removeListener: () => {},
+            dispatchEvent: () => false,
+          } as unknown as MediaQueryList;
+        }
+        return origMatchMedia(q);
+      }) as typeof window.matchMedia;
+
+      let webgpuGetCtxCount = 0;
+      let webgl2GetCtxCount = 0;
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (
+        this: HTMLCanvasElement,
+        type: string,
+        opts?: unknown
+      ) {
+        if (type === 'webgpu') {
+          webgpuGetCtxCount++;
+          // First call is the offscreen capability probe inside detectHdrDisplayCapabilities()
+          if (webgpuGetCtxCount === 1) {
+            return {
+              configure: () => {},
+              getConfiguration: () => ({ toneMapping: { mode: 'extended' }, colorSpace: 'srgb-linear' }),
+              getCurrentTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+              unconfigure: () => {},
+            } as unknown as RenderingContext;
+          }
+          // Subsequent presentation canvas fails getCurrentTexture -> cascades to Tier-2 WebGL2 HDR!
+          return {
+            configure: () => {},
+            getConfiguration: () => ({ toneMapping: { mode: 'extended' }, colorSpace: 'srgb-linear' }),
+            getCurrentTexture: () => {
+              throw new Error('Simulated WebGPU swapchain failure');
+            },
+            unconfigure: () => {},
+          } as unknown as RenderingContext;
+        }
+        if (type === 'webgl2') {
+          webgl2GetCtxCount++;
+          // Allow initial capability probe; fail subsequent Tier-2 presentation canvas -> cascades to Tier-3 SDR 2D!
+          if (webgl2GetCtxCount > 1) {
+            return null;
+          }
+        }
+        return origGetContext.call(this, type as '2d', opts as CanvasRenderingContext2DSettings);
+      } as typeof HTMLCanvasElement.prototype.getContext;
+
+      const fakeDevice = {
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+        createBuffer: () => ({ destroy: () => {} }),
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createBindGroup: () => ({}),
+        createCommandEncoder: () => ({
+          beginRenderPass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+          finish: () => ({}),
+        }),
+        queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+      };
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            requestDevice: async () => fakeDevice,
+          }),
+        },
+      });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+
+    // HdrCanvas fails WebGPU presentation -> falls back to sdr-2d -> App resets radiance to 1.0× SDR
+    await expect(page.locator('.global-notice-wrap .callout-warn')).toContainText(
+      'HDR fallback:',
+      { timeout: 20_000 }
+    );
+    await expect(page.locator('.studio-hdr-sdr-note')).toContainText('SDR (1.0×)');
+    const compCanvas = page.locator('.home-direct-pair canvas.physical-canvas-exact').nth(1);
+    await expect(compCanvas).toHaveAttribute('data-hdr-backend', 'sdr-2d');
+
+    // Verify the fallen-back 2D canvas actually painted non-blank pixels
+    const hasInk = await compCanvas.evaluate((el) => {
+      const c = el as HTMLCanvasElement;
+      const ctx = c.getContext('2d');
+      if (!ctx) return false;
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      let nonZero = 0;
+      for (let i = 0; i < data.length; i += 64) {
+        if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0) nonZero++;
+      }
+      return nonZero > 50;
+    });
+    expect(hasInk).toBe(true);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

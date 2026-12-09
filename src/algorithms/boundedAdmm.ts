@@ -16,6 +16,7 @@ interface AdmmOptions {
   luminanceCdM2: number;
   pixelsPerDegree: number;
   maxDisplayRadiance: number;
+  pixelScale: number;
 }
 
 /**
@@ -136,9 +137,14 @@ function solveBoundedAdmmPlane(
   const kIm = otf.im;
 
   const effStrength = Math.max(0.05, strength);
-  const lambdaTv = Math.max(1e-4, params.tvWeight * extraTvScale * (1.5 - 0.8 * effStrength));
+  // Physical-scale invariance: when the backing grid is refined by s = pixelScale,
+  // the discrete L2 data sum grows as s^2 while the discrete TV gradient sum grows as s,
+  // so lambdaTv scales by s and rhoW scales by s^2 (reducing identically at s = 1).
+  const scale = Math.max(1.0, opts.pixelScale);
+  const baseLambda1x = Math.max(1e-4, params.tvWeight * extraTvScale * (1.5 - 0.8 * effStrength));
+  const lambdaTv = baseLambda1x * scale;
   const rhoZ = 0.08 + 0.35 * (1 - effStrength);
-  const rhoW = Math.max(0.04, lambdaTv * 14);
+  const rhoW = Math.max(0.04, baseLambda1x * 14 * scale * scale);
 
   const rhsDataRe = new Float64Array(total);
   const rhsDataIm = new Float64Array(total);
@@ -416,7 +422,12 @@ export function runBoundedAdmmPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
   params: AlgorithmParams,
-  options: { useCsfWeighting: boolean; luminanceCdM2: number; maxDisplayRadiance?: number }
+  options: {
+    useCsfWeighting: boolean;
+    luminanceCdM2: number;
+    maxDisplayRadiance?: number;
+    pixelScale?: number;
+  }
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
@@ -452,6 +463,7 @@ export function runBoundedAdmmPrecompensation(
     luminanceCdM2: options.luminanceCdM2,
     pixelsPerDegree: psf.residual.pixelsPerDegree,
     maxDisplayRadiance: Math.max(1.0, options.maxDisplayRadiance ?? 1.0),
+    pixelScale: Math.max(1.0, options.pixelScale ?? 1.0),
   };
 
   const rTvScale = options.useCsfWeighting ? 1.05 : 1.0;

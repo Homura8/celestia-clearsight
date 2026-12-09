@@ -100,10 +100,11 @@ void main() {
 
   vec3 acc = vec3(0.0);
   // Exact 2D spatial CONVOLUTION: (I * g)[x, y] = sum_{dx, dy} I[x - dx, y - dy] * g[dx, dy]
-  for (int ky = 0; ky < 15; ky++) {
+  // Loop ceiling 31 supports both 15x15 (1x CSS) and up to 29x29 (2x HiDPI) scaled FIR kernels.
+  for (int ky = 0; ky < 31; ky++) {
     if (ky >= uKernelSize) break;
     int dy = ky - halfK;
-    for (int kx = 0; kx < 15; kx++) {
+    for (int kx = 0; kx < 31; kx++) {
       if (kx >= uKernelSize) break;
       int dx = kx - halfK;
       ivec2 sampleCoord = clamp(px - ivec2(dx, dy), ivec2(0), maxCoord);
@@ -251,7 +252,13 @@ export class WebGl2PrecompRenderer {
     const canvasExt = this.canvas as HTMLCanvasElement & {
       configureHighDynamicRange?: (opts: { mode: 'standard' | 'extended' }) => void;
     };
-    if (maxRadiance > 1.001 && typeof glExt.drawingBufferStorage === 'function') {
+    if (
+      maxRadiance > 1.001 &&
+      typeof glExt.drawingBufferStorage === 'function' &&
+      Boolean(
+        gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+      )
+    ) {
       try {
         glExt.drawingBufferStorage(gl.RGBA16F, w, h);
         canvasExt.configureHighDynamicRange?.({ mode: 'extended' });

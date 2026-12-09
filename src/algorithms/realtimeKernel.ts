@@ -14,8 +14,18 @@ export interface CompactInverseKernel {
 }
 
 /**
- * Design a compact spatial FIR pre-compensation kernel (e.g. 15x15) from the optical PSF
- * using CSF-weighted Tikhonov inversion + radial Hann windowing + exact DC gain preservation.
+ * Compute odd spatial FIR support scaled to physical CSS pixels at HiDPI `pixelScale`
+ * (15 taps at 1× CSS, 29 taps at 2× HiDPI, always odd and bounded to <= 29 for GPU shaders).
+ */
+export function resolveScaledFirSize(baseFirSize: number = 15, pixelScale: number = 1.0): number {
+  const scale = Math.max(1.0, pixelScale);
+  const scaled = Math.min(29, Math.max(baseFirSize, Math.round(baseFirSize * scale)));
+  return scaled % 2 === 1 ? scaled : Math.min(29, scaled + 1);
+}
+
+/**
+ * Design a compact spatial FIR pre-compensation kernel (e.g. 15x15 at 1×, scaled up to 29x29 at 2× HiDPI)
+ * from the optical PSF using CSF-weighted Tikhonov inversion + radial Hann windowing + exact DC gain preservation.
  *
  * Designed specifically to run in a single GPU fragment shader pass (WebGL2 in browser,
  * OpenGL ES / Vulkan / AGSL RenderEffect on Android).
@@ -25,10 +35,12 @@ export function designCompactInverseKernel(
   params: AlgorithmParams,
   luminanceCdM2: number = 180,
   firSize: number = 15,
-  maxDisplayRadiance: number = 1.0
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): CompactInverseKernel {
   const oddSize = firSize % 2 === 1 ? firSize : firSize + 1;
   const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
   const n = nextPowerOfTwo(Math.max(64, psf.size * 2, oddSize * 2));
   const halfFir = (oddSize - 1) >> 1;
   const halfN = n >> 1;
@@ -50,7 +62,8 @@ export function designCompactInverseKernel(
   }
 
   const baseReg = Math.max(0.008, params.wienerReg * Math.pow(1.45 - 0.9 * strength, 2.0));
-  const smoothGamma = Math.max(0.001, params.tvWeight * 1.2);
+  // Scale discrete Laplacian weight by pixelScale^2 so smoothness penalty is physically invariant across DPR
+  const smoothGamma = Math.max(0.001, params.tvWeight * 1.2) * scale * scale;
   const hdrGainBonus = maxVal > 1.0 ? 0.5 * Math.min(4.0, maxVal - 1.0) * strength : 0;
   const maxGain = Math.min(6.5, 1.5 + 3.0 * strength + hdrGainBonus); // Cap spectral boost for FIR stability
 
@@ -180,12 +193,14 @@ export function runRealtimeFirPrecompensation(
   psf: PsfResult,
   params: AlgorithmParams,
   luminanceCdM2: number = 180,
-  maxDisplayRadiance: number = 1.0
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
 
   if (params.strength <= 1e-4) {
     return {
@@ -206,7 +221,8 @@ export function runRealtimeFirPrecompensation(
     };
   }
 
-  const compact = designCompactInverseKernel(psf, params, luminanceCdM2, 15, maxVal);
+  const firSize = resolveScaledFirSize(15, scale);
+  const compact = designCompactInverseKernel(psf, params, luminanceCdM2, firSize, maxVal, scale);
   const kSize = compact.size;
   const half = (kSize - 1) >> 1;
   const cLow = compact.headroom * 0.65;

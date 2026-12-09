@@ -73,13 +73,15 @@ export function runWienerPrecompensation(
   psf: PsfResult,
   params: AlgorithmParams,
   mode: 'affine' | 'clipped',
-  maxDisplayRadiance: number = 1.0
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
   const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
 
   if (strength <= 1e-4) {
     return {
@@ -100,7 +102,7 @@ export function runWienerPrecompensation(
   }
 
   const effectiveK = Math.max(0.002, params.wienerReg * Math.pow(1.4 - strength, 2.2));
-  const smoothGamma = params.tvWeight * 2.5;
+  const smoothGamma = params.tvWeight * 2.5 * scale * scale;
 
   const rawR = computeUnconstrainedWienerPlane(
     src.r,
