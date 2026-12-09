@@ -524,4 +524,111 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await expect(page.locator('.callout-ok')).toContainText('ALL PASSED', { timeout: 20_000 });
     await expect(page.locator('.callout-ok')).toContainText('Strength=0 max err: 0/255');
   });
+
+  test('renders 2× HiDPI Focus Studio previews at 896×672 backing pixels inside exact 448×336 CSS boxes', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 2,
+    });
+    const page = await context.newPage();
+    try {
+      const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
+      await page.goto('/', { waitUntil: 'networkidle' });
+
+      // Wait until worker finishes painting HiDPI 896x672 frames
+      await expect(page.locator('.home-direct-pair canvas.physical-canvas-exact')).toHaveCount(2);
+      await expect
+        .poll(async () => {
+          return page.locator('.home-direct-pair canvas.physical-canvas-exact').nth(1).evaluate((el) => {
+            const c = el as HTMLCanvasElement;
+            return `${c.width}x${c.height}:${c.clientWidth}x${c.clientHeight}`;
+          });
+        })
+        .toBe('896x672:448x336');
+
+      for (let i = 0; i < 2; i++) {
+        const m = await page
+          .locator('.home-direct-pair canvas.physical-canvas-exact')
+          .nth(i)
+          .evaluate((el) => {
+            const c = el as HTMLCanvasElement;
+            const rect = c.getBoundingClientRect();
+            const cs = window.getComputedStyle(c);
+            return {
+              widthAttr: c.width,
+              heightAttr: c.height,
+              clientWidth: c.clientWidth,
+              clientHeight: c.clientHeight,
+              rectWidth: rect.width,
+              rectHeight: rect.height,
+              renderScale: c.getAttribute('data-render-scale'),
+              boxSizing: cs.boxSizing,
+              borderLeft: cs.borderLeftWidth,
+            };
+          });
+        expect(m.widthAttr).toBe(896);
+        expect(m.heightAttr).toBe(672);
+        expect(m.clientWidth).toBe(448);
+        expect(m.clientHeight).toBe(336);
+        expect(Math.abs(m.rectWidth - 448)).toBeLessThan(0.1);
+        expect(Math.abs(m.rectHeight - 336)).toBeLessThan(0.1);
+        expect(m.renderScale).toBe('2');
+        expect(m.boxSizing).toBe('content-box');
+        expect(m.borderLeft).toBe('0px');
+      }
+
+      // Simulated Eye Curtain: 896x672 backing pixels at exact 1:1 448x336 CSS size (no 1.5x stretch)
+      await page.getByRole('button', { name: /Simulated eye curtain/i }).click();
+      await expect(page.locator('.home-curtain-wrap .split-canvas')).toHaveCount(2);
+      const curtainMetrics = await page.locator('.home-curtain-wrap .split-canvas').nth(1).evaluate((el) => {
+        const c = el as HTMLCanvasElement;
+        const rect = c.getBoundingClientRect();
+        return {
+          widthAttr: c.width,
+          heightAttr: c.height,
+          rectWidth: rect.width,
+          rectHeight: rect.height,
+        };
+      });
+      expect(curtainMetrics.widthAttr).toBe(896);
+      expect(curtainMetrics.heightAttr).toBe(672);
+      expect(Math.abs(curtainMetrics.rectWidth - 448)).toBeLessThan(0.5);
+      expect(Math.abs(curtainMetrics.rectHeight - 336)).toBeLessThan(0.5);
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('defaults to honest 1.0× SDR on SDR displays and computes >1.0× linear peaks when HDR headroom simulation is enabled in Optical Lab', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+
+    // On SDR Playwright headless Chrome, Focus Studio stays honestly in SDR (1.0×)
+    await expect(page.locator('.studio-hdr-sdr-note')).toContainText('SDR (1.0×)');
+
+    // Navigate to Optical Lab -> verify SDR default, then toggle HDR simulation
+    await page.locator('.nav-link-pill', { hasText: 'optical lab' }).click();
+    await expect(page.locator('.lab-hdr-bar')).toContainText('1.0× SDR [0, 1]');
+
+    const simCheckbox = page.locator('.lab-hdr-bar input[type="checkbox"]');
+    await simCheckbox.check();
+
+    // Worker recomputes with HDR headroom (8.0× default cap) and reports peak radiance strictly > 1.00× SDR
+    await expect(page.locator('.lab-hdr-bar')).toContainText('8.0× SDR (simulated on SDR)');
+    await expect(page.locator('.lab-hdr-bar .badge-ok')).toContainText(
+      /Peak (?:1\.(?:0[1-9]|[1-9]\d)|[2-9]\.\d{2})× SDR/,
+      { timeout: 25_000 }
+    );
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

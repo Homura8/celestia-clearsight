@@ -77,12 +77,14 @@ export function runUnmodifiedBaseline(src: LinearRgbImage): AlgorithmResult {
  */
 export function runUnsharpMaskBaseline(
   src: LinearRgbImage,
-  params: AlgorithmParams
+  params: AlgorithmParams,
+  maxDisplayRadiance: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
 
   if (strength <= 1e-4) {
     return {
@@ -125,12 +127,12 @@ export function runUnsharpMaskBaseline(
     if (r > preClipMax) preClipMax = r;
     if (g > preClipMax) preClipMax = g;
     if (b > preClipMax) preClipMax = b;
-    if (r <= 0 || r >= 1) clippedCount++;
-    if (g <= 0 || g >= 1) clippedCount++;
-    if (b <= 0 || b >= 1) clippedCount++;
-    outR[i] = r < 0 ? 0 : r > 1 ? 1 : r;
-    outG[i] = g < 0 ? 0 : g > 1 ? 1 : g;
-    outB[i] = b < 0 ? 0 : b > 1 ? 1 : b;
+    if (r <= 0 || r >= maxVal) clippedCount++;
+    if (g <= 0 || g >= maxVal) clippedCount++;
+    if (b <= 0 || b >= maxVal) clippedCount++;
+    outR[i] = r < 0 ? 0 : r > maxVal ? maxVal : r;
+    outG[i] = g < 0 ? 0 : g > maxVal ? maxVal : g;
+    outB[i] = b < 0 ? 0 : b > maxVal ? maxVal : b;
   }
 
   return {
@@ -149,12 +151,14 @@ export function runUnsharpMaskBaseline(
  */
 export function runHighContrastBaseline(
   src: LinearRgbImage,
-  params: AlgorithmParams
+  params: AlgorithmParams,
+  maxDisplayRadiance: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
 
   if (strength <= 1e-4) {
     return {
@@ -187,8 +191,8 @@ export function runHighContrastBaseline(
     const raw = 0.5 + gain * (v - 0.5);
     if (raw < preClipMin) preClipMin = raw;
     if (raw > preClipMax) preClipMax = raw;
-    if (raw <= 0 || raw >= 1) clippedCount++;
-    return raw < 0 ? 0 : raw > 1 ? 1 : raw;
+    if (raw <= 0 || raw >= maxVal) clippedCount++;
+    return raw < 0 ? 0 : raw > maxVal ? maxVal : raw;
   };
 
   for (let i = 0; i < n; i++) {

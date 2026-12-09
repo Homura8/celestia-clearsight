@@ -29,6 +29,8 @@ import {
   SplitSquareHorizontal,
 } from 'lucide-react';
 import { PrimaryRoute } from './CelestiaNav';
+import { HdrCanvas } from './HdrCanvas';
+import type { HdrDisplayCapabilities } from '../../gpu/hdrDisplay';
 
 export type LabSubTab = 'compare' | 'diagnostics' | 'science';
 
@@ -44,6 +46,14 @@ interface ExperienceHomeProps {
   customText: string;
   onChangeCustomText: (txt: string) => void;
   sourceCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  renderScale: number;
+  hdrCaps: HdrDisplayCapabilities;
+  hdrEnabled: boolean;
+  onToggleHdr: (enabled: boolean) => void;
+  hdrHeadroomCap: number;
+  onChangeHdrHeadroomCap: (headroom: number) => void;
+  effectiveMaxDisplayRadiance: number;
+  onDetectScreenHeadroom: () => void;
   result: SingleProcessResponse | null;
   psf: PsfResult | null;
   isComputing: boolean;
@@ -101,16 +111,19 @@ type DirectFocusView = 'both' | 'compensated' | 'unmodified';
 
 function paintRgba(
   canvas: HTMLCanvasElement | null,
-  rgba: Uint8ClampedArray | null | undefined
+  rgba: Uint8ClampedArray | null | undefined,
+  width: number,
+  height: number
 ) {
-  if (!canvas || !rgba) return;
-  if (canvas.width !== CANVAS_W || canvas.height !== CANVAS_H) {
-    canvas.width = CANVAS_W;
-    canvas.height = CANVAS_H;
+  if (!canvas || !rgba || width <= 0 || height <= 0) return;
+  if (rgba.length !== width * height * 4) return;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), CANVAS_W, CANVAS_H), 0, 0);
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
 }
 
 export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
@@ -125,6 +138,14 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   customText,
   onChangeCustomText,
   sourceCanvasRef,
+  renderScale,
+  hdrCaps,
+  hdrEnabled,
+  onToggleHdr,
+  hdrHeadroomCap,
+  onChangeHdrHeadroomCap,
+  effectiveMaxDisplayRadiance,
+  onDetectScreenHeadroom,
   result,
   psf,
   isComputing,
@@ -147,7 +168,6 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   const [isSimulatingBaselineCurtain, setIsSimulatingBaselineCurtain] = useState(false);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const compCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baselineCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const curtainLeftRef = useRef<HTMLCanvasElement | null>(null);
   const curtainRightRef = useRef<HTMLCanvasElement | null>(null);
@@ -207,42 +227,80 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
             ? 'Identity (0% strength)'
             : `${activeAlgMeta?.shortName ?? 'ClearSight'} (eye view)`;
 
+  const backingW = Math.round(CANVAS_W * renderScale);
+  const backingH = Math.round(CANVAS_H * renderScale);
+
   const comparisonTagText =
     baselineMode === 'bold-tracked'
-      ? 'Typographic baseline · 1:1 CSS px'
+      ? renderScale > 1
+        ? `Typographic baseline · ${renderScale}× HiDPI`
+        : 'Typographic baseline · 1:1 CSS px'
       : baselineMode === 'magnified-135'
-        ? 'Magnified baseline · 1:1 CSS px'
+        ? renderScale > 1
+          ? `Magnified baseline · ${renderScale}× HiDPI`
+          : 'Magnified baseline · 1:1 CSS px'
         : isComputing
           ? `${activeProfileBadge} · Updating…`
           : activeProfileBadge;
 
-  // Paint live worker outputs onto Direct View & Optical Curtain canvases
+  // Paint Unmodified Direct View canvas immediately (never wait blank for worker response)
+  useEffect(() => {
+    if (
+      stageMode !== 'direct' ||
+      (directFocusView !== 'both' && directFocusView !== 'unmodified') ||
+      !origCanvasRef.current
+    ) {
+      return;
+    }
+    const srcCanvas = sourceCanvasRef.current;
+    if (result && srcCanvas && srcCanvas.width === backingW && srcCanvas.height === backingH) {
+      if (
+        origCanvasRef.current.width !== srcCanvas.width ||
+        origCanvasRef.current.height !== srcCanvas.height
+      ) {
+        origCanvasRef.current.width = srcCanvas.width;
+        origCanvasRef.current.height = srcCanvas.height;
+      }
+      origCanvasRef.current.getContext('2d')?.drawImage(srcCanvas, 0, 0);
+      return;
+    }
+    renderStimulusToCanvas(origCanvasRef.current, {
+      stimulusId,
+      width: CANVAS_W,
+      height: CANVAS_H,
+      renderScale,
+      polarity: config.polarity,
+      pixelsPerDegree:
+        psf?.residual.pixelsPerDegree ??
+        (config.displayPpi * config.viewingDistanceCm) / (2.54 * 57.2957795),
+      customText,
+    });
+  }, [
+    result,
+    stageMode,
+    directFocusView,
+    sourceCanvasRef,
+    backingW,
+    backingH,
+    stimulusId,
+    renderScale,
+    config.polarity,
+    config.displayPpi,
+    config.viewingDistanceCm,
+    psf,
+    customText,
+  ]);
+
+  // Paint live worker outputs onto Optical Curtain canvases (Compensated Direct View is painted by <HdrCanvas />)
   useEffect(() => {
     if (!result) return;
-    const srcCanvas = sourceCanvasRef.current;
-    if (stageMode === 'direct') {
-      if (
-        (directFocusView === 'both' || directFocusView === 'unmodified') &&
-        srcCanvas &&
-        origCanvasRef.current
-      ) {
-        origCanvasRef.current.width = CANVAS_W;
-        origCanvasRef.current.height = CANVAS_H;
-        origCanvasRef.current.getContext('2d')?.drawImage(srcCanvas, 0, 0);
-      }
-      if (
-        (directFocusView === 'both' || directFocusView === 'compensated') &&
-        baselineMode === 'clearsight'
-      ) {
-        paintRgba(compCanvasRef.current, result.displayedRgba);
-      }
-    } else {
-      paintRgba(curtainLeftRef.current, result.unmodifiedRetinalRgba);
+    if (stageMode !== 'direct') {
+      paintRgba(curtainLeftRef.current, result.unmodifiedRetinalRgba, result.width, result.height);
       if (baselineMode === 'clearsight') {
-        paintRgba(curtainRightRef.current, result.compensatedRetinalRgba);
+        paintRgba(curtainRightRef.current, result.compensatedRetinalRgba, result.width, result.height);
       }
     }
-  }, [result, stageMode, baselineMode, directFocusView, sourceCanvasRef]);
+  }, [result, stageMode, baselineMode]);
 
   // Render non-optical typographic baseline in Direct View AND simulate it through the identical
   // ocular PSF when the user views Simulated Eye Curtain with Bold or 1.32× Larger Text active.
@@ -272,6 +330,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
           stimulusId,
           width: CANVAS_W,
           height: CANVAS_H,
+          renderScale,
           polarity: config.polarity,
           pixelsPerDegree: psf.residual.pixelsPerDegree,
           typographyMode: baselineMode,
@@ -285,35 +344,38 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
       };
     }
 
-    // stageMode === 'curtain' with typographic baseline: pass exact baseline pixels through identical PSF!
+    // stageMode === 'curtain' with typographic baseline: pass exact HiDPI baseline pixels through identical PSF!
+    const curtainPsf = result?.previewPsf ?? psf;
+    const curtainScale = result?.renderScale ?? 1;
     const offscreen = document.createElement('canvas');
-    offscreen.width = CANVAS_W;
-    offscreen.height = CANVAS_H;
     renderStimulusToCanvas(offscreen, {
       stimulusId,
       width: CANVAS_W,
       height: CANVAS_H,
+      renderScale: curtainScale,
       polarity: config.polarity,
       pixelsPerDegree: psf.residual.pixelsPerDegree,
       typographyMode: baselineMode,
       customText,
     });
+    const offW = offscreen.width;
+    const offH = offscreen.height;
     const ctx = offscreen.getContext('2d', { willReadFrequently: true });
     if (!ctx) return undefined;
-    const rawRgba = ctx.getImageData(0, 0, CANVAS_W, CANVAS_H).data;
+    const rawRgba = ctx.getImageData(0, 0, offW, offH).data;
 
     if (workerClient) {
       setIsSimulatingBaselineCurtain(true);
       workerClient
         .simulateRetinal({
           rgba: rawRgba,
-          width: CANVAS_W,
-          height: CANVAS_H,
-          psf,
+          width: offW,
+          height: offH,
+          psf: curtainPsf,
         })
         .then((resp) => {
           if (cancelled || seq !== baselineCurtainSeqRef.current) return;
-          paintRgba(curtainRightRef.current, resp.rgba);
+          paintRgba(curtainRightRef.current, resp.rgba, offW, offH);
           setIsSimulatingBaselineCurtain(false);
         })
         .catch((err) => {
@@ -324,8 +386,8 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
           ) {
             return;
           }
-          const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, CANVAS_W, CANVAS_H), psf);
-          paintRgba(curtainRightRef.current, linearRgbToRgba(retinal));
+          const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, offW, offH), curtainPsf);
+          paintRgba(curtainRightRef.current, linearRgbToRgba(retinal), offW, offH);
           setIsSimulatingBaselineCurtain(false);
         });
       return () => {
@@ -335,8 +397,8 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
       };
     }
 
-    const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, CANVAS_W, CANVAS_H), psf);
-    paintRgba(curtainRightRef.current, linearRgbToRgba(retinal));
+    const retinal = simulateRetinalImage(rgbaToLinearRgb(rawRgba, offW, offH), curtainPsf);
+    paintRgba(curtainRightRef.current, linearRgbToRgba(retinal), offW, offH);
     return () => {
       cancelled = true;
       baselineCurtainSeqRef.current++;
@@ -348,6 +410,9 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
     stimulusId,
     config.polarity,
     psf,
+    result?.previewPsf,
+    result?.renderScale,
+    renderScale,
     customText,
     workerClient,
   ]);
@@ -844,6 +909,65 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                 </div>
               </div>
 
+              {hdrCaps.canPresentHdr ? (
+                <div className="studio-hdr-block">
+                  <div className="studio-polarity-row">
+                    <span>HDR headroom:</span>
+                    <div className="segmented-pill" role="group" aria-label="HDR headroom mode">
+                      <button
+                        type="button"
+                        className={hdrEnabled ? 'active' : ''}
+                        onClick={() => onToggleHdr(true)}
+                      >
+                        HDR Max ({effectiveMaxDisplayRadiance.toFixed(1)}×)
+                      </button>
+                      <button
+                        type="button"
+                        className={!hdrEnabled ? 'active' : ''}
+                        onClick={() => onToggleHdr(false)}
+                      >
+                        SDR (1×)
+                      </button>
+                    </div>
+                  </div>
+                  {hdrEnabled && (
+                    <label className="studio-slider" style={{ marginTop: 6 }}>
+                      <div className="studio-slider-row">
+                        <span>Max luminance ceiling</span>
+                        <strong className="tabular">
+                          {hdrHeadroomCap.toFixed(1)}× SDR white
+                          {hdrCaps.detectedHeadroom
+                            ? ` (OS ${hdrCaps.detectedHeadroom.toFixed(1)}×)`
+                            : ''}
+                        </strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.5}
+                        max={8.0}
+                        step={0.5}
+                        value={hdrHeadroomCap}
+                        onChange={(e) => onChangeHdrHeadroomCap(parseFloat(e.target.value))}
+                      />
+                    </label>
+                  )}
+                  {hdrEnabled && hdrCaps.canRequestScreenDetails && !hdrCaps.detectedHeadroom && (
+                    <button
+                      type="button"
+                      className="inline-link-btn"
+                      style={{ marginTop: 4 }}
+                      onClick={onDetectScreenHeadroom}
+                    >
+                      Detect exact OS screen headroom →
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="studio-hdr-sdr-note">
+                  <span>Display range: SDR (1.0×)</span>
+                </div>
+              )}
+
               <div className="studio-tune-nudge">
                 <button
                   type="button"
@@ -971,14 +1095,17 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     <figure className="stage-figure">
                       <figcaption>
                         <strong>Unmodified</strong>
-                        <span className="quiet-tag">1:1 CSS pixels</span>
+                        <span className="quiet-tag">
+                          {renderScale > 1 ? `1:1 physical · ${renderScale}× HiDPI` : '1:1 CSS pixels'}
+                        </span>
                       </figcaption>
                       <div className="physical-canvas-frame">
                         <div className="canvas-bezel">
                           <canvas
                             ref={origCanvasRef}
-                            width={CANVAS_W}
-                            height={CANVAS_H}
+                            width={backingW}
+                            height={backingH}
+                            data-render-scale={renderScale}
                             className="physical-canvas-exact"
                             style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
                           />
@@ -996,18 +1123,28 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                       <div className="physical-canvas-frame">
                         <div className="canvas-bezel canvas-bezel-accent">
                           {baselineMode === 'clearsight' ? (
-                            <canvas
-                              ref={compCanvasRef}
-                              width={CANVAS_W}
-                              height={CANVAS_H}
+                            <HdrCanvas
+                              width={backingW}
+                              height={backingH}
+                              cssWidth={CANVAS_W}
+                              cssHeight={CANVAS_H}
+                              renderScale={renderScale}
+                              useHdrPresentation={
+                                effectiveMaxDisplayRadiance > 1.001 && hdrCaps.canPresentHdr
+                              }
+                              hdrBackend={hdrCaps.backend}
+                              linearRgba={result?.displayedLinearRgba}
+                              srgbRgba={result?.displayedRgba}
+                              frameWidth={result?.width ?? backingW}
+                              frameHeight={result?.height ?? backingH}
                               className="physical-canvas-exact"
-                              style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
                             />
                           ) : (
                             <canvas
                               ref={baselineCanvasRef}
-                              width={CANVAS_W}
-                              height={CANVAS_H}
+                              width={backingW}
+                              height={backingH}
+                              data-render-scale={renderScale}
                               className="physical-canvas-exact"
                               style={{ width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}
                             />
@@ -1027,14 +1164,16 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   <div className="split-stage" style={{ aspectRatio: `${CANVAS_W} / ${CANVAS_H}` }}>
                     <canvas
                       ref={curtainLeftRef}
-                      width={CANVAS_W}
-                      height={CANVAS_H}
+                      width={backingW}
+                      height={backingH}
+                      data-render-scale={renderScale}
                       className="split-canvas"
                     />
                     <canvas
                       ref={curtainRightRef}
-                      width={CANVAS_W}
-                      height={CANVAS_H}
+                      width={backingW}
+                      height={backingH}
+                      data-render-scale={renderScale}
                       className="split-canvas split-overlay"
                       style={{ clipPath: `inset(0 0 0 ${curtainPos}%)` }}
                     />
@@ -1085,6 +1224,14 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   </>
                 )}
               </span>
+
+              {effectiveMaxDisplayRadiance > 1.001 && result && (
+                <span className="stage-foot-item hdr-foot-pill tabular">
+                  HDR {effectiveMaxDisplayRadiance.toFixed(1)}× · Peak{' '}
+                  {result.peakRadiance.toFixed(2)}× SDR (
+                  {(result.hdrPixelFraction * 100).toFixed(0)}% &gt; 1.0)
+                </span>
+              )}
 
               {res && (
                 <span className="stage-foot-item tabular">

@@ -14,12 +14,14 @@ import { computeUnconstrainedWienerPlane } from './wiener';
 export function runJiToneMapPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
-  params: AlgorithmParams
+  params: AlgorithmParams,
+  maxDisplayRadiance: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
 
   if (strength <= 1e-4) {
     return {
@@ -118,7 +120,8 @@ export function runJiToneMapPrecompensation(
   const modeTarget = Math.max(0.08, Math.min(0.92, modeRaw));
 
   const mapChannel = (v: number): number => {
-    const vLin = span > 1 ? (v - preClipMin) / span : Math.max(0, Math.min(1, v));
+    const vLin =
+      span > maxVal ? ((v - preClipMin) / span) * maxVal : Math.max(0, Math.min(maxVal, v));
     if (beta <= 1e-4) return vLin;
 
     // Smooth hyperbolic tangent shoulder compression centered at the histogram mode
@@ -126,7 +129,7 @@ export function runJiToneMapPrecompensation(
     const delta = v - modeRaw;
     let vNonLin: number;
     if (delta >= 0) {
-      const upperRoom = Math.max(0.05, 1 - modeTarget);
+      const upperRoom = Math.max(0.05, maxVal - modeTarget);
       vNonLin = modeTarget + upperRoom * Math.tanh((steepness * delta) / upperRoom);
     } else {
       const lowerRoom = Math.max(0.05, modeTarget);
@@ -134,8 +137,8 @@ export function runJiToneMapPrecompensation(
     }
 
     const blended = (1 - beta) * vLin + beta * vNonLin;
-    if (blended <= 0.001 || blended >= 0.999) clippedCount++;
-    return blended < 0 ? 0 : blended > 1 ? 1 : blended;
+    if (blended <= 0.001 || blended >= maxVal - 0.001) clippedCount++;
+    return blended < 0 ? 0 : blended > maxVal ? maxVal : blended;
   };
 
   for (let i = 0; i < n; i++) {

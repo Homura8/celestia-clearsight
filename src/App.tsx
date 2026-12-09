@@ -4,6 +4,13 @@ import {
   AlgorithmParams,
   DEFAULT_ALGORITHM_PARAMS,
 } from './algorithms';
+import {
+  clampHdrHeadroom,
+  detectHdrDisplayCapabilities,
+  HdrDisplayCapabilities,
+  readSyncHdrMediaState,
+  requestExactScreenHeadroom,
+} from './gpu/hdrDisplay';
 import { SensitivityPoint } from './metrics/metrics';
 import {
   computePixelsPerDegree,
@@ -98,6 +105,17 @@ export const App: React.FC = () => {
     initial.calibrationMeta
   );
   const [calEnv, setCalEnv] = useState<PhysicalCalibrationEnv>(() => readCalibrationEnv());
+  const [hdrCaps, setHdrCaps] = useState<HdrDisplayCapabilities>(() => ({
+    ...readSyncHdrMediaState(),
+    backend: 'sdr-2d',
+    colorSpace: 'srgb',
+    canPresentHdr: false,
+    summary: 'Probing HDR display capabilities…',
+  }));
+  // Enable maximum HDR headroom automatically on HDR displays; stays strictly SDR (1.0x) on SDR screens.
+  const [hdrEnabled, setHdrEnabled] = useState(true);
+  const [hdrHeadroomCap, setHdrHeadroomCap] = useState(8.0);
+  const [hdrSimulateOnSdr, setHdrSimulateOnSdr] = useState(false);
 
   const [stimulusId, setStimulusId] = useState<StimulusId>('reading-safety');
   const [customText, setCustomText] = useState(
@@ -178,11 +196,63 @@ export const App: React.FC = () => {
     const syncEnv = () => setCalEnv(readCalibrationEnv());
     window.addEventListener('resize', syncEnv);
     window.visualViewport?.addEventListener('resize', syncEnv);
+    const dprMq = window.matchMedia(`(resolution: ${calEnv.dpr}dppx)`);
+    dprMq.addEventListener('change', syncEnv);
     return () => {
       window.removeEventListener('resize', syncEnv);
       window.visualViewport?.removeEventListener('resize', syncEnv);
+      dprMq.removeEventListener('change', syncEnv);
+    };
+  }, [calEnv.dpr]);
+
+  // Probe WebGPU/WebGL2 HDR canvas capabilities and react to monitor dynamic-range changes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+    const refreshHdr = () => {
+      void detectHdrDisplayCapabilities().then((caps) => {
+        if (!active) return;
+        setHdrCaps(caps);
+        if (caps.detectedHeadroom && caps.detectedHeadroom > 1.05) {
+          setHdrHeadroomCap(clampHdrHeadroom(caps.detectedHeadroom));
+        }
+      });
+    };
+    refreshHdr();
+    const drMq = window.matchMedia?.('(dynamic-range: high)');
+    drMq?.addEventListener('change', refreshHdr);
+    return () => {
+      active = false;
+      drMq?.removeEventListener('change', refreshHdr);
     };
   }, []);
+
+  const handleDetectScreenHeadroom = useCallback(async () => {
+    const measured = await requestExactScreenHeadroom();
+    if (measured && measured >= 1.0) {
+      const clamped = clampHdrHeadroom(measured);
+      setHdrCaps((prev) => ({ ...prev, detectedHeadroom: clamped }));
+      setHdrHeadroomCap(clamped);
+    }
+  }, []);
+
+  // Snap HiDPI preview backing scale to quarter-steps in [1, 2] so 448×336 * scale are exact integers.
+  const previewRenderScale = useMemo(() => {
+    const raw = calEnv.dpr || 1;
+    return Math.min(2, Math.max(1, Math.round(raw * 4) / 4));
+  }, [calEnv.dpr]);
+
+  // Effective linear upper display radiance bound (>= 1.0). Strictly 1.0 on SDR unless explicitly simulated in Lab.
+  const effectiveMaxDisplayRadiance = useMemo(() => {
+    if (hdrCaps.canPresentHdr && hdrEnabled) {
+      const osMax = hdrCaps.detectedHeadroom ? clampHdrHeadroom(hdrCaps.detectedHeadroom) : hdrHeadroomCap;
+      return clampHdrHeadroom(Math.min(hdrHeadroomCap, osMax));
+    }
+    if (!hdrCaps.canPresentHdr && hdrSimulateOnSdr) {
+      return clampHdrHeadroom(hdrHeadroomCap);
+    }
+    return 1.0;
+  }, [hdrCaps.canPresentHdr, hdrCaps.detectedHeadroom, hdrEnabled, hdrHeadroomCap, hdrSimulateOnSdr]);
 
   const calibrationStatus = useMemo(
     () => evaluatePhysicalCalibrationStatus(config.displayPpi, calibrationMeta, calEnv),
@@ -190,7 +260,7 @@ export const App: React.FC = () => {
   );
 
   const activeFingerprint = computeFullSessionFingerprint(config, algorithmId, algoParams);
-  const activePreviewKey = `${activeFingerprint}|${stimulusId}|${simulateOtherEye ? '1' : '0'}|${stimulusId === 'custom-text' ? customText : ''}|${uploadedImage?.src ?? ''}`;
+  const activePreviewKey = `${activeFingerprint}|${previewRenderScale}|hdr:${effectiveMaxDisplayRadiance.toFixed(2)}|${stimulusId}|${simulateOtherEye ? '1' : '0'}|${stimulusId === 'custom-text' ? customText : ''}|${uploadedImage?.src ?? ''}`;
 
   // Persist user profile strictly locally
   useEffect(() => {
@@ -226,6 +296,7 @@ export const App: React.FC = () => {
       stimulusId,
       width,
       height,
+      renderScale: previewRenderScale,
       polarity: config.polarity,
       pixelsPerDegree: ppd,
       customText,
@@ -233,8 +304,13 @@ export const App: React.FC = () => {
     });
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
-    const imgData = ctx.getImageData(0, 0, width, height);
-    return { rgba: imgData.data, width, height };
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return {
+      rgba: imgData.data,
+      width: canvas.width,
+      height: canvas.height,
+      renderScale: previewRenderScale,
+    };
   }, [
     stimulusId,
     config.polarity,
@@ -242,6 +318,7 @@ export const App: React.FC = () => {
     config.viewingDistanceCm,
     customText,
     uploadedImage,
+    previewRenderScale,
   ]);
 
   // Recompute active stimulus & PSF off-thread with latest-wins coalescing
@@ -270,6 +347,8 @@ export const App: React.FC = () => {
           rgba: frame.rgba,
           width: frame.width,
           height: frame.height,
+          renderScale: frame.renderScale,
+          maxDisplayRadiance: effectiveMaxDisplayRadiance,
           config,
           algorithmId,
           params: algoParams,
@@ -298,7 +377,15 @@ export const App: React.FC = () => {
     }, 65);
 
     return () => window.clearTimeout(timer);
-  }, [config, algorithmId, algoParams, simulateOtherEye, activePreviewKey, getActiveStimulusRgba]);
+  }, [
+    config,
+    algorithmId,
+    algoParams,
+    simulateOtherEye,
+    effectiveMaxDisplayRadiance,
+    activePreviewKey,
+    getActiveStimulusRgba,
+  ]);
 
   const handleRunBenchmarkAll = async () => {
     const worker = workerRef.current;
@@ -320,6 +407,7 @@ export const App: React.FC = () => {
           rgba: small.data,
           width: BENCH_CANVAS_W,
           height: BENCH_CANVAS_H,
+          maxDisplayRadiance: effectiveMaxDisplayRadiance,
           config: { ...config, displayPpi: config.displayPpi * exactScale },
           params: algoParams,
         });
@@ -422,7 +510,12 @@ export const App: React.FC = () => {
       <div className="liquid-orb orb-gold" aria-hidden="true" />
 
       {/* Hidden offscreen source stimulus canvas shared cleanly across Home, Lab & Diagnostics */}
-      <canvas ref={sourceCanvasRef} width={BASE_CANVAS_W} height={BASE_CANVAS_H} style={{ display: 'none' }} />
+      <canvas
+        ref={sourceCanvasRef}
+        width={Math.round(BASE_CANVAS_W * previewRenderScale)}
+        height={Math.round(BASE_CANVAS_H * previewRenderScale)}
+        style={{ display: 'none' }}
+      />
 
       <CelestiaNav
         activeRoute={activeRoute}
@@ -465,6 +558,14 @@ export const App: React.FC = () => {
             customText={customText}
             onChangeCustomText={setCustomText}
             sourceCanvasRef={sourceCanvasRef}
+            renderScale={previewRenderScale}
+            hdrCaps={hdrCaps}
+            hdrEnabled={hdrEnabled}
+            onToggleHdr={setHdrEnabled}
+            hdrHeadroomCap={hdrHeadroomCap}
+            onChangeHdrHeadroomCap={setHdrHeadroomCap}
+            effectiveMaxDisplayRadiance={effectiveMaxDisplayRadiance}
+            onDetectScreenHeadroom={handleDetectScreenHeadroom}
             result={result}
             psf={psf}
             isComputing={isComputing}
@@ -676,6 +777,16 @@ export const App: React.FC = () => {
                     uploadedImage={uploadedImage}
                     onUploadImage={setUploadedImage}
                     sourceCanvasRef={sourceCanvasRef}
+                    renderScale={previewRenderScale}
+                    hdrCaps={hdrCaps}
+                    hdrEnabled={hdrEnabled}
+                    onToggleHdr={setHdrEnabled}
+                    hdrHeadroomCap={hdrHeadroomCap}
+                    onChangeHdrHeadroomCap={setHdrHeadroomCap}
+                    hdrSimulateOnSdr={hdrSimulateOnSdr}
+                    onToggleHdrSimulateOnSdr={setHdrSimulateOnSdr}
+                    effectiveMaxDisplayRadiance={effectiveMaxDisplayRadiance}
+                    onDetectScreenHeadroom={handleDetectScreenHeadroom}
                     result={result}
                     psf={psf}
                     isComputing={isComputing}

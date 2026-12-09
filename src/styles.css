@@ -2050,6 +2050,42 @@ input[type='range']::-moz-range-thumb {
   border-radius: 0;
 }
 
+/* Unlock full browser/OS HDR headroom on active float16 extended surfaces */
+.hdr-canvas-surface {
+  dynamic-range-limit: high;
+  dynamic-range-limit: no-limit;
+}
+
+.studio-hdr-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.studio-hdr-sdr-note {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+.hdr-foot-pill {
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.lab-hdr-bar {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.inline-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Lab Visual Grids & Split Curtain */
 .toolbar-row {
   display: flex;
@@ -2196,8 +2232,8 @@ input[type='range']::-moz-range-thumb {
 
 .split-stage {
   position: relative;
-  width: 100%;
-  max-width: 672px;
+  box-sizing: content-box;
+  width: min(calc(100% - 2px), 448px);
   margin-inline: auto;
   border-radius: 14px;
   overflow: hidden;

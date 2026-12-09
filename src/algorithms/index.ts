@@ -34,30 +34,33 @@ export function runAlgorithm(
   ctx: PrecompensationContext,
   params: AlgorithmParams = DEFAULT_ALGORITHM_PARAMS
 ): AlgorithmResult {
+  const maxRad = Math.max(1.0, ctx.maxDisplayRadiance ?? 1.0);
   switch (algorithmId) {
     case 'unmodified':
       return runUnmodifiedBaseline(src);
     case 'wiener-affine':
-      return runWienerPrecompensation(src, ctx.psf, params, 'affine');
+      return runWienerPrecompensation(src, ctx.psf, params, 'affine', maxRad);
     case 'wiener-clipped':
-      return runWienerPrecompensation(src, ctx.psf, params, 'clipped');
+      return runWienerPrecompensation(src, ctx.psf, params, 'clipped', maxRad);
     case 'ji-tonemap':
-      return runJiToneMapPrecompensation(src, ctx.psf, params);
+      return runJiToneMapPrecompensation(src, ctx.psf, params, maxRad);
     case 'bounded-tv-admm':
       return runBoundedAdmmPrecompensation(src, ctx.psf, params, {
         useCsfWeighting: false,
         luminanceCdM2: ctx.luminanceCdM2,
+        maxDisplayRadiance: maxRad,
       });
     case 'csf-perceptual-admm':
       return runBoundedAdmmPrecompensation(src, ctx.psf, params, {
         useCsfWeighting: true,
         luminanceCdM2: ctx.luminanceCdM2,
+        maxDisplayRadiance: maxRad,
       });
     case 'realtime-fir':
-      return runRealtimeFirPrecompensation(src, ctx.psf, params, ctx.luminanceCdM2);
+      return runRealtimeFirPrecompensation(src, ctx.psf, params, ctx.luminanceCdM2, maxRad);
     case 'unsharp-mask':
-      return runUnsharpMaskBaseline(src, params);
+      return runUnsharpMaskBaseline(src, params, maxRad);
     case 'high-contrast':
-      return runHighContrastBaseline(src, params);
+      return runHighContrastBaseline(src, params, maxRad);
   }
 }

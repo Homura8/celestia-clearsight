@@ -14,7 +14,9 @@ import {
 } from '../metrics/metrics';
 import {
   buildCalibrationPatchModel,
+  computeLinearHdrStats,
   generatePsf,
+  linearRgbToFloat32Rgba,
   linearRgbToRgba,
   OpticalConfig,
   OpticalModelReliability,
@@ -29,6 +31,10 @@ export type WorkerRequest =
       rgba: Uint8ClampedArray;
       width: number;
       height: number;
+      /** HiDPI backing scale factor relative to CSS pixels (1 = standard CSS px, 2 = 2× Retina). */
+      renderScale?: number;
+      /** Physical display max linear radiance relative to SDR white (1.0 = SDR, >1.0 = HDR headroom). */
+      maxDisplayRadiance?: number;
       config: OpticalConfig;
       algorithmId: AlgorithmId;
       params: AlgorithmParams;
@@ -40,6 +46,7 @@ export type WorkerRequest =
       rgba: Uint8ClampedArray;
       width: number;
       height: number;
+      maxDisplayRadiance?: number;
       config: OpticalConfig;
       params: AlgorithmParams;
     }
@@ -91,8 +98,24 @@ export type WorkerRequest =
 export interface SingleProcessResponse {
   type: 'single-result';
   requestId: number;
+  /** Backing pixel dimensions of the returned RGBA buffers. */
+  width: number;
+  height: number;
+  /** Backing pixel scale factor relative to CSS pixels. */
+  renderScale: number;
+  /** Physical maximum linear display radiance used for optimization & retinal simulation (>= 1.0). */
+  maxDisplayRadiance: number;
+  /** Actual peak linear radiance in `displayed` relative to SDR diffuse white (1.0). */
+  peakRadiance: number;
+  /** Fraction of displayed pixels utilizing HDR headroom above 1.0 SDR white. */
+  hdrPixelFraction: number;
+  /** Canonical CSS-grid PSF at `config.displayPpi` (for ReadabilityWorkspace, Sidebar, Diagnostics). */
   psf: PsfResult;
+  /** HiDPI preview PSF at `config.displayPpi * renderScale` (matches returned RGBA buffers). */
+  previewPsf: PsfResult;
   displayedRgba: Uint8ClampedArray;
+  /** Unclamped linear float32 RGBA in [0, maxDisplayRadiance] when HDR > 1.0 is active. */
+  displayedLinearRgba: Float32Array | null;
   unmodifiedRetinalRgba: Uint8ClampedArray;
   compensatedRetinalRgba: Uint8ClampedArray;
   otherEyeRetinalRgba: Uint8ClampedArray | null;
@@ -188,59 +211,86 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   const msg = ev.data;
   try {
     if (msg.type === 'process-single') {
+      const renderScale = Math.max(1, msg.renderScale ?? 1);
+      const maxDisplayRadiance = Math.max(1.0, msg.maxDisplayRadiance ?? 1.0);
+      const previewConfig: OpticalConfig =
+        renderScale > 1
+          ? { ...msg.config, displayPpi: msg.config.displayPpi * renderScale }
+          : msg.config;
+      const previewMaxKernel =
+        renderScale > 1 ? Math.min(129, Math.round(65 * renderScale) | 1) : 65;
+
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const psf = generatePsf(msg.config, { maxKernelSize: 65 });
+      const previewPsf = generatePsf(previewConfig, { maxKernelSize: previewMaxKernel });
+      const cssPsf = renderScale > 1 ? generatePsf(msg.config, { maxKernelSize: 65 }) : previewPsf;
 
       const algOut = runAlgorithm(
         msg.algorithmId,
         linearSrc,
-        { psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+        {
+          psf: previewPsf,
+          luminanceCdM2: previewConfig.displayLuminanceCdM2,
+          maxDisplayRadiance,
+        },
         msg.params
       );
 
       // Identical optical degradation applied to both unmodified & compensated images
-      const unmodRetinal = simulateRetinalImage(linearSrc, psf);
+      const unmodRetinal = simulateRetinalImage(linearSrc, previewPsf, 1.0);
       const compRetinal =
         msg.algorithmId === 'unmodified'
           ? unmodRetinal
-          : simulateRetinalImage(algOut.displayed, psf);
+          : simulateRetinalImage(algOut.displayed, previewPsf, maxDisplayRadiance);
 
       const unmodMetrics = evaluateRetinalMetrics(
         linearSrc,
         unmodRetinal,
-        psf,
-        msg.config.displayLuminanceCdM2,
+        previewPsf,
+        previewConfig.displayLuminanceCdM2,
         0,
         0
       );
       const compMetrics = evaluateRetinalMetrics(
         linearSrc,
         compRetinal,
-        psf,
-        msg.config.displayLuminanceCdM2,
+        previewPsf,
+        previewConfig.displayLuminanceCdM2,
         algOut.clippedFraction,
         algOut.computeTimeMs
       );
 
       let otherEyeRetinalRgba: Uint8ClampedArray | null = null;
-      if (msg.simulateOtherEye && msg.config.otherEye) {
-        const otherPsf = generatePsf(msg.config, {
-          maxKernelSize: 65,
-          eyeOverride: msg.config.otherEye,
+      if (msg.simulateOtherEye && previewConfig.otherEye) {
+        const otherPsf = generatePsf(previewConfig, {
+          maxKernelSize: previewMaxKernel,
+          eyeOverride: previewConfig.otherEye,
         });
-        const otherRetinal = simulateRetinalImage(algOut.displayed, otherPsf);
+        const otherRetinal = simulateRetinalImage(algOut.displayed, otherPsf, maxDisplayRadiance);
         otherEyeRetinalRgba = linearRgbToRgba(otherRetinal);
       }
 
+      const hdrStats = computeLinearHdrStats(algOut.displayed);
       const displayedRgba = linearRgbToRgba(algOut.displayed);
+      const displayedLinearRgba =
+        maxDisplayRadiance > 1.001
+          ? linearRgbToFloat32Rgba(algOut.displayed, maxDisplayRadiance)
+          : null;
       const unmodifiedRetinalRgba = linearRgbToRgba(unmodRetinal);
       const compensatedRetinalRgba = linearRgbToRgba(compRetinal);
 
       const response: SingleProcessResponse = {
         type: 'single-result',
         requestId: msg.requestId,
-        psf,
+        width: msg.width,
+        height: msg.height,
+        renderScale,
+        maxDisplayRadiance,
+        peakRadiance: hdrStats.peakRadiance,
+        hdrPixelFraction: hdrStats.hdrPixelFraction,
+        psf: cssPsf,
+        previewPsf,
         displayedRgba,
+        displayedLinearRgba,
         unmodifiedRetinalRgba,
         compensatedRetinalRgba,
         otherEyeRetinalRgba,
@@ -256,8 +306,16 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         dualResidual: algOut.dualResidual,
         converged: algOut.converged,
       };
-      self.postMessage(response);
+      const transferables: Transferable[] = [
+        displayedRgba.buffer,
+        unmodifiedRetinalRgba.buffer,
+        compensatedRetinalRgba.buffer,
+      ];
+      if (displayedLinearRgba) transferables.push(displayedLinearRgba.buffer);
+      if (otherEyeRetinalRgba) transferables.push(otherEyeRetinalRgba.buffer);
+      self.postMessage(response, transferables);
     } else if (msg.type === 'benchmark-all') {
+      const maxDisplayRadiance = Math.max(1.0, msg.maxDisplayRadiance ?? 1.0);
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
       const psf = generatePsf(msg.config, { maxKernelSize: 65 });
       const rows: BenchmarkRow[] = [];
@@ -266,10 +324,14 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         const out = runAlgorithm(
           meta.id,
           linearSrc,
-          { psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+          { psf, luminanceCdM2: msg.config.displayLuminanceCdM2, maxDisplayRadiance },
           msg.params
         );
-        const retinal = simulateRetinalImage(out.displayed, psf);
+        const retinal = simulateRetinalImage(
+          out.displayed,
+          psf,
+          meta.id === 'unmodified' ? 1.0 : maxDisplayRadiance
+        );
         const metrics = evaluateRetinalMetrics(
           linearSrc,
           retinal,

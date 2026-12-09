@@ -25,6 +25,15 @@ export function linearToSrgb(l: number): number {
   return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
 }
 
+/**
+ * Unclamped extended IEC 61966-2-1 OETF for HDR extended-sRGB surfaces (l >= 0):
+ * matches `linearToSrgb` identically on [0, 1] and extends smoothly for l > 1.0.
+ */
+export function linearToExtendedSrgb(l: number): number {
+  if (l <= 0) return 0;
+  return l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055;
+}
+
 // Precomputed 8-bit LUT for fast RGBA canvas decoding
 const SRGB_TO_LINEAR_LUT = new Float32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -84,6 +93,50 @@ export function linearRgbToRgba(img: LinearRgbImage, out?: Uint8ClampedArray): U
     rgba[j + 3] = 255;
   }
   return rgba;
+}
+
+/**
+ * Pack LinearRgbImage into interleaved RGBA Float32Array [r, g, b, 1.0] for HDR GPU presentation
+ * (WebGPU rgba32float -> rgba16float extended swapchain or WebGL2 RGBA32F -> RGBA16F).
+ */
+export function linearRgbToFloat32Rgba(
+  img: LinearRgbImage,
+  maxRadiance?: number
+): Float32Array {
+  const n = img.width * img.height;
+  const out = new Float32Array(n * 4);
+  const { r, g, b } = img;
+  const hi = maxRadiance !== undefined ? Math.max(1, maxRadiance) : Infinity;
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const rv = r[i];
+    const gv = g[i];
+    const bv = b[i];
+    out[j] = rv < 0 ? 0 : rv > hi ? hi : rv;
+    out[j + 1] = gv < 0 ? 0 : gv > hi ? hi : gv;
+    out[j + 2] = bv < 0 ? 0 : bv > hi ? hi : bv;
+    out[j + 3] = 1.0;
+  }
+  return out;
+}
+
+/**
+ * Summarize HDR luminance headroom utilization in linear display light (1.0 = SDR diffuse white).
+ */
+export function computeLinearHdrStats(img: LinearRgbImage): {
+  peakRadiance: number;
+  hdrPixelFraction: number;
+} {
+  const n = img.width * img.height;
+  if (n === 0) return { peakRadiance: 0, hdrPixelFraction: 0 };
+  const { r, g, b } = img;
+  let peak = 0;
+  let hdrPixels = 0;
+  for (let i = 0; i < n; i++) {
+    const m = Math.max(r[i], g[i], b[i]);
+    if (m > peak) peak = m;
+    if (m > 1.001) hdrPixels++;
+  }
+  return { peakRadiance: peak, hdrPixelFraction: hdrPixels / n };
 }
 
 /**

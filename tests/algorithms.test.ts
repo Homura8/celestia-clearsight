@@ -31,9 +31,13 @@ import {
 } from '../src/metrics/psychophysics';
 import {
   CLINICAL_PRESETS,
+  computeLinearHdrStats,
   DEFAULT_HOA,
   DEFAULT_OPTICAL_CONFIG,
   generatePsf,
+  linearRgbToFloat32Rgba,
+  linearToExtendedSrgb,
+  linearToSrgb,
   type LinearRgbImage,
   type OpticalConfig,
 } from '../src/optics';
@@ -820,5 +824,88 @@ describe('PR #1 Scientific Remediation Regression Tests (Algorithms & Optimizati
       expect(typeof pt.nyquistSafe).toBe('boolean');
     }
     expect(curve.some((p) => p.psfReliability !== 'reliable')).toBe(true);
+  });
+
+  it('supports physical [0, H] HDR headroom bounds, reduces clipping, and improves simulated retinal SSIM/edge sharpness over SDR', () => {
+    // 1. Extended IEC 61966-2-1 OETF exact agreement on [0, 1] and exact EOTF round-trip above 1.0
+    for (const l of [0, 0.001, 0.0031308, 0.18, 0.5, 1.0]) {
+      expect(linearToExtendedSrgb(l)).toBeCloseTo(linearToSrgb(l), 10);
+    }
+    for (const hdrL of [1.5, 2.0, 4.0, 8.0]) {
+      const enc = linearToExtendedSrgb(hdrL);
+      expect(enc).toBeGreaterThan(1.0);
+      const dec = Math.pow((enc + 0.055) / 1.055, 2.4);
+      expect(dec).toBeCloseTo(hdrL, 10);
+    }
+
+    // 2. Generalized reflect-box Euclidean projection onto C_[0, H]
+    const ws = createPaddedWorkspace(8, 8, 5);
+    const total = ws.fftW * ws.fftH;
+    const v = new Float64Array(total);
+    for (let i = 0; i < total; i++) {
+      v[i] = -1.2 + 7.5 * ((Math.sin(i * 1.37) + 1) * 0.5);
+    }
+    const zProj = new Float64Array(total);
+    projectReflectBoxInPlace(v, zProj, ws, undefined, undefined, 4.0);
+    for (let i = 0; i < total; i++) {
+      expect(zProj[i]).toBeGreaterThanOrEqual(0);
+      expect(zProj[i]).toBeLessThanOrEqual(4.0 + 1e-12);
+    }
+    expect(Math.max(...zProj)).toBeGreaterThan(1.5);
+
+    // 3. All 9 algorithms strictly obey [0, H] bounds without NaN/Inf and HDR improves retinal fidelity
+    const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 65 });
+    const img = createSyntheticTextPattern(64, 64);
+
+    for (const meta of ALGORITHM_CATALOG) {
+      const outHdr = runAlgorithm(
+        meta.id,
+        img,
+        { psf, luminanceCdM2: 180, maxDisplayRadiance: 4.0 },
+        DEFAULT_ALGORITHM_PARAMS
+      );
+      for (let i = 0; i < img.r.length; i++) {
+        for (const ch of [outHdr.displayed.r[i], outHdr.displayed.g[i], outHdr.displayed.b[i]]) {
+          expect(Number.isFinite(ch)).toBe(true);
+          expect(ch).toBeGreaterThanOrEqual(0);
+          expect(ch).toBeLessThanOrEqual(4.0 + 1e-5);
+        }
+      }
+    }
+
+    for (const alg of ['csf-perceptual-admm', 'bounded-tv-admm', 'realtime-fir'] as const) {
+      const sdr = runAlgorithm(
+        alg,
+        img,
+        { psf, luminanceCdM2: 180, maxDisplayRadiance: 1.0 },
+        DEFAULT_ALGORITHM_PARAMS
+      );
+      const hdr = runAlgorithm(
+        alg,
+        img,
+        { psf, luminanceCdM2: 180, maxDisplayRadiance: 4.0 },
+        DEFAULT_ALGORITHM_PARAMS
+      );
+      const sdrRet = simulateRetinalImage(sdr.displayed, psf, 1.0);
+      const hdrRet = simulateRetinalImage(hdr.displayed, psf, 4.0);
+      const sdrM = evaluateRetinalMetrics(img, sdrRet, psf, 180, sdr.clippedFraction, sdr.computeTimeMs);
+      const hdrM = evaluateRetinalMetrics(img, hdrRet, psf, 180, hdr.clippedFraction, hdr.computeTimeMs);
+      const hdrStats = computeLinearHdrStats(hdr.displayed);
+
+      expect(hdrStats.peakRadiance).toBeGreaterThan(1.3);
+      expect(hdrStats.hdrPixelFraction).toBeGreaterThan(0.05);
+      expect(hdr.clippedFraction).toBeLessThan(sdr.clippedFraction * 0.5);
+      expect(hdrM.ssim).toBeGreaterThan(sdrM.ssim);
+      expect(hdrM.edgeSharpnessRatio).toBeGreaterThan(sdrM.edgeSharpnessRatio);
+
+      // Float32 packing preserves HDR peak above 1.0 accurately
+      const packed = linearRgbToFloat32Rgba(hdr.displayed, 4.0);
+      expect(packed.length).toBe(img.width * img.height * 4);
+      let maxPacked = 0;
+      for (let i = 0; i < packed.length; i += 4) {
+        maxPacked = Math.max(maxPacked, packed[i], packed[i + 1], packed[i + 2]);
+      }
+      expect(maxPacked).toBeCloseTo(hdrStats.peakRadiance, 5);
+    }
   });
 });

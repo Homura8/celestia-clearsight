@@ -15,6 +15,7 @@ interface AdmmOptions {
   useCsfWeighting: boolean;
   luminanceCdM2: number;
   pixelsPerDegree: number;
+  maxDisplayRadiance: number;
 }
 
 /**
@@ -111,10 +112,13 @@ function solveBoundedAdmmPlane(
   const total = fftW * fftH;
 
   const strength = Math.max(0, Math.min(1.0, params.strength));
+  const maxVal = Math.max(1.0, opts.maxDisplayRadiance);
   const head = Math.max(0, Math.min(0.28, params.contrastHeadroom * strength));
   const cLow = head * 0.65;
-  const cHigh = 1 - head;
-  const cSpan = cHigh - cLow;
+  // On HDR displays (maxVal > 1.0), physical headroom above 1.0 removes the need to dim SDR white.
+  const topReserve = Math.max(0, head - (maxVal - 1.0));
+  const cHigh = 1 - topReserve;
+  const cSpan = Math.max(0.05, cHigh - cLow);
 
   const targetSmall = new Float32Array(width * height);
   for (let i = 0; i < targetSmall.length; i++) {
@@ -275,12 +279,12 @@ function solveBoundedAdmmPlane(
       }
     }
 
-    // --- Step 2: Z-update (exact Euclidean projection onto C = { R(x) : x in [0, 1]^(W*H) }) ---
+    // --- Step 2: Z-update (exact Euclidean projection onto C = { R(x) : x in [0, H]^(W*H) }) ---
     zPrev.set(zCur);
     for (let i = 0; i < total; i++) {
       vZ[i] = xCur[i] + uZ[i];
     }
-    projectReflectBoxInPlace(vZ, zCur, ws, sumScratch, countScratch);
+    projectReflectBoxInPlace(vZ, zCur, ws, sumScratch, countScratch, maxVal);
 
     let pNorm2 = 0;
     for (let i = 0; i < total; i++) {
@@ -359,7 +363,7 @@ function solveBoundedAdmmPlane(
     lambdaTv
   );
 
-  const plane = cropPaddedPlane(zCur, ws, true);
+  const plane = cropPaddedPlane(zCur, ws, true, maxVal);
 
   // Smooth continuous ramp to exact identity as strength -> 0
   if (strength < 0.2) {
@@ -370,8 +374,9 @@ function solveBoundedAdmmPlane(
   }
 
   let clippedCount = 0;
+  const upperClipThresh = maxVal - 0.001;
   for (let i = 0; i < plane.length; i++) {
-    if (plane[i] <= 0.001 || plane[i] >= 0.999) clippedCount++;
+    if (plane[i] <= 0.001 || plane[i] >= upperClipThresh) clippedCount++;
   }
 
   const evalFinalPlaneObjective = (finalPlane: Float32Array): number => {
@@ -411,7 +416,7 @@ export function runBoundedAdmmPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
   params: AlgorithmParams,
-  options: { useCsfWeighting: boolean; luminanceCdM2: number }
+  options: { useCsfWeighting: boolean; luminanceCdM2: number; maxDisplayRadiance?: number }
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
@@ -446,6 +451,7 @@ export function runBoundedAdmmPrecompensation(
     useCsfWeighting: options.useCsfWeighting,
     luminanceCdM2: options.luminanceCdM2,
     pixelsPerDegree: psf.residual.pixelsPerDegree,
+    maxDisplayRadiance: Math.max(1.0, options.maxDisplayRadiance ?? 1.0),
   };
 
   const rTvScale = options.useCsfWeighting ? 1.05 : 1.0;

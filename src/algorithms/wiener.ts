@@ -72,12 +72,14 @@ export function runWienerPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
   params: AlgorithmParams,
-  mode: 'affine' | 'clipped'
+  mode: 'affine' | 'clipped',
+  maxDisplayRadiance: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
 
   if (strength <= 1e-4) {
     return {
@@ -149,21 +151,21 @@ export function runWienerPrecompensation(
 
   if (mode === 'affine') {
     const span = preClipMax - preClipMin;
-    if (span > 1.0 + 1e-6) {
-      // Global linear rescaling into [0, 1] preserving exact chromatic ratios
-      const invSpan = 1 / span;
+    if (span > maxVal + 1e-6) {
+      // Global linear rescaling into [0, maxVal] preserving exact chromatic ratios
+      const invSpan = maxVal / span;
       for (let i = 0; i < n; i++) {
-        outR[i] = Math.max(0, Math.min(1, (rawR[i] - preClipMin) * invSpan));
-        outG[i] = Math.max(0, Math.min(1, (rawG[i] - preClipMin) * invSpan));
-        outB[i] = Math.max(0, Math.min(1, (rawB[i] - preClipMin) * invSpan));
+        outR[i] = Math.max(0, Math.min(maxVal, (rawR[i] - preClipMin) * invSpan));
+        outG[i] = Math.max(0, Math.min(maxVal, (rawG[i] - preClipMin) * invSpan));
+        outB[i] = Math.max(0, Math.min(maxVal, (rawB[i] - preClipMin) * invSpan));
       }
-    } else if (preClipMin < 0 || preClipMax > 1) {
-      // Shift if span <= 1 so no contrast is lost unnecessarily
-      const shift = preClipMin < 0 ? -preClipMin : 1 - preClipMax;
+    } else if (preClipMin < 0 || preClipMax > maxVal) {
+      // Shift if span <= maxVal so no contrast is lost unnecessarily
+      const shift = preClipMin < 0 ? -preClipMin : maxVal - preClipMax;
       for (let i = 0; i < n; i++) {
-        outR[i] = Math.max(0, Math.min(1, rawR[i] + shift));
-        outG[i] = Math.max(0, Math.min(1, rawG[i] + shift));
-        outB[i] = Math.max(0, Math.min(1, rawB[i] + shift));
+        outR[i] = Math.max(0, Math.min(maxVal, rawR[i] + shift));
+        outG[i] = Math.max(0, Math.min(maxVal, rawG[i] + shift));
+        outB[i] = Math.max(0, Math.min(maxVal, rawB[i] + shift));
       }
     } else {
       outR.set(rawR);
@@ -172,17 +174,18 @@ export function runWienerPrecompensation(
     }
   } else {
     const head = params.contrastHeadroom * strength;
-    const scale = 1 - 2 * head;
+    const topReserve = Math.max(0, head - (maxVal - 1.0));
+    const scale = 1 - head - topReserve;
     for (let i = 0; i < n; i++) {
       const r = head + scale * rawR[i];
       const g = head + scale * rawG[i];
       const b = head + scale * rawB[i];
-      if (r <= 0 || r >= 1) clippedCount++;
-      if (g <= 0 || g >= 1) clippedCount++;
-      if (b <= 0 || b >= 1) clippedCount++;
-      outR[i] = r < 0 ? 0 : r > 1 ? 1 : r;
-      outG[i] = g < 0 ? 0 : g > 1 ? 1 : g;
-      outB[i] = b < 0 ? 0 : b > 1 ? 1 : b;
+      if (r <= 0 || r >= maxVal) clippedCount++;
+      if (g <= 0 || g >= maxVal) clippedCount++;
+      if (b <= 0 || b >= maxVal) clippedCount++;
+      outR[i] = r < 0 ? 0 : r > maxVal ? maxVal : r;
+      outG[i] = g < 0 ? 0 : g > maxVal ? maxVal : g;
+      outB[i] = b < 0 ? 0 : b > maxVal ? maxVal : b;
     }
   }
 

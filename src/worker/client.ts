@@ -24,6 +24,8 @@ type QueuedSingle = {
     rgba: Uint8ClampedArray;
     width: number;
     height: number;
+    renderScale?: number;
+    maxDisplayRadiance?: number;
     config: OpticalConfig;
     algorithmId: AlgorithmId;
     params: AlgorithmParams;
@@ -271,6 +273,7 @@ export class ComputeWorkerClient {
     rgba: Uint8ClampedArray;
     width: number;
     height: number;
+    maxDisplayRadiance?: number;
     config: OpticalConfig;
     params: AlgorithmParams;
   }): Promise<BenchmarkAllResponse> {

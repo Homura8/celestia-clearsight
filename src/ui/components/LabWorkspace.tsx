@@ -6,6 +6,8 @@ import {
   designCompactInverseKernel,
 } from '../../algorithms';
 import { WebGl2PrecompRenderer, WebGlRenderStats } from '../../gpu/webglFilter';
+import type { HdrDisplayCapabilities } from '../../gpu/hdrDisplay';
+import { HdrCanvas } from './HdrCanvas';
 import {
   BrowserParityReport,
   runBrowserParityVerification,
@@ -31,6 +33,16 @@ interface LabWorkspaceProps {
   uploadedImage: HTMLImageElement | null;
   onUploadImage: (img: HTMLImageElement | null) => void;
   sourceCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  renderScale?: number;
+  hdrCaps?: HdrDisplayCapabilities;
+  hdrEnabled?: boolean;
+  onToggleHdr?: (enabled: boolean) => void;
+  hdrHeadroomCap?: number;
+  onChangeHdrHeadroomCap?: (headroom: number) => void;
+  hdrSimulateOnSdr?: boolean;
+  onToggleHdrSimulateOnSdr?: (sim: boolean) => void;
+  effectiveMaxDisplayRadiance?: number;
+  onDetectScreenHeadroom?: () => void;
   result: SingleProcessResponse | null;
   psf: PsfResult | null;
   isComputing: boolean;
@@ -49,7 +61,8 @@ function paintRgbaToCanvas(
   width: number,
   height: number
 ) {
-  if (!canvas || !rgba) return;
+  if (!canvas || !rgba || width <= 0 || height <= 0) return;
+  if (rgba.length !== width * height * 4) return;
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
@@ -71,6 +84,16 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   uploadedImage,
   onUploadImage,
   sourceCanvasRef,
+  renderScale = 1,
+  hdrCaps,
+  hdrEnabled = true,
+  onToggleHdr,
+  hdrHeadroomCap = 8.0,
+  onChangeHdrHeadroomCap,
+  hdrSimulateOnSdr = false,
+  onToggleHdrSimulateOnSdr,
+  effectiveMaxDisplayRadiance = 1.0,
+  onDetectScreenHeadroom,
   result,
   psf,
   isComputing,
@@ -105,37 +128,58 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
 
   const canvasW = 448;
   const canvasH = 336;
+  const backingW = Math.round(canvasW * renderScale);
+  const backingH = Math.round(canvasH * renderScale);
 
   // Paint worker outputs onto visible canvases whenever result, viewLayout, or splitTarget changes
   useEffect(() => {
     if (!result) return;
     const srcCanvas = sourceCanvasRef.current;
+    const resW = result.width;
+    const resH = result.height;
     if (srcCanvas && origCopyRef.current) {
-      origCopyRef.current.width = canvasW;
-      origCopyRef.current.height = canvasH;
+      if (
+        origCopyRef.current.width !== srcCanvas.width ||
+        origCopyRef.current.height !== srcCanvas.height
+      ) {
+        origCopyRef.current.width = srcCanvas.width;
+        origCopyRef.current.height = srcCanvas.height;
+      }
       const ctx = origCopyRef.current.getContext('2d');
       ctx?.drawImage(srcCanvas, 0, 0);
     }
-    paintRgbaToCanvas(displayedRef.current, result.displayedRgba, canvasW, canvasH);
-    paintRgbaToCanvas(unmodRetinalRef.current, result.unmodifiedRetinalRgba, canvasW, canvasH);
-    paintRgbaToCanvas(compRetinalRef.current, result.compensatedRetinalRgba, canvasW, canvasH);
+    const useHdrOut = Boolean(
+      effectiveMaxDisplayRadiance > 1.001 && hdrCaps?.canPresentHdr
+    );
+    if (!useHdrOut) {
+      paintRgbaToCanvas(displayedRef.current, result.displayedRgba, resW, resH);
+    }
+    paintRgbaToCanvas(unmodRetinalRef.current, result.unmodifiedRetinalRgba, resW, resH);
+    paintRgbaToCanvas(compRetinalRef.current, result.compensatedRetinalRgba, resW, resH);
     if (viewLayout === 'split-swipe') {
       if (splitTarget === 'retinal') {
-        paintRgbaToCanvas(splitLeftRef.current, result.unmodifiedRetinalRgba, canvasW, canvasH);
-        paintRgbaToCanvas(splitRightRef.current, result.compensatedRetinalRgba, canvasW, canvasH);
+        paintRgbaToCanvas(splitLeftRef.current, result.unmodifiedRetinalRgba, resW, resH);
+        paintRgbaToCanvas(splitRightRef.current, result.compensatedRetinalRgba, resW, resH);
       } else {
         if (srcCanvas && splitLeftRef.current) {
-          splitLeftRef.current.width = canvasW;
-          splitLeftRef.current.height = canvasH;
+          if (
+            splitLeftRef.current.width !== srcCanvas.width ||
+            splitLeftRef.current.height !== srcCanvas.height
+          ) {
+            splitLeftRef.current.width = srcCanvas.width;
+            splitLeftRef.current.height = srcCanvas.height;
+          }
           splitLeftRef.current.getContext('2d')?.drawImage(srcCanvas, 0, 0);
         }
-        paintRgbaToCanvas(splitRightRef.current, result.displayedRgba, canvasW, canvasH);
+        if (!useHdrOut) {
+          paintRgbaToCanvas(splitRightRef.current, result.displayedRgba, resW, resH);
+        }
       }
     }
     if (result.otherEyeRetinalRgba) {
-      paintRgbaToCanvas(otherEyeRetinalRef.current, result.otherEyeRetinalRgba, canvasW, canvasH);
+      paintRgbaToCanvas(otherEyeRetinalRef.current, result.otherEyeRetinalRgba, resW, resH);
     }
-  }, [result, viewLayout, splitTarget, sourceCanvasRef]);
+  }, [result, viewLayout, splitTarget, sourceCanvasRef, effectiveMaxDisplayRadiance, hdrCaps?.canPresentHdr]);
 
   // Render typographic accessibility baseline for Direct Real-Eye comparison
   useEffect(() => {
@@ -144,13 +188,14 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
       stimulusId,
       width: canvasW,
       height: canvasH,
+      renderScale,
       polarity: config.polarity,
       pixelsPerDegree: psf.residual.pixelsPerDegree,
       typographyMode: typoCompare,
       customText,
       uploadedImage,
     });
-  }, [viewLayout, stimulusId, config.polarity, psf, typoCompare, customText, uploadedImage]);
+  }, [viewLayout, stimulusId, config.polarity, psf, typoCompare, customText, uploadedImage, renderScale]);
 
   // Track actual rendered content-box CSS scale vs backing pixel width on displayed canvas
   useEffect(() => {
@@ -178,15 +223,31 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     }
     const canvas = webglCanvasRef.current;
     const srcCanvas = sourceCanvasRef.current;
-    if (!canvas || !srcCanvas || !psf) return;
+    const activePsf = result?.previewPsf ?? psf;
+    if (!canvas || !srcCanvas || !activePsf) return;
 
     if (!webglRendererRef.current) {
       webglRendererRef.current = new WebGl2PrecompRenderer(canvas);
     }
-    const kernel = designCompactInverseKernel(psf, algoParams, config.displayLuminanceCdM2, 15);
+    const kernel = designCompactInverseKernel(
+      activePsf,
+      algoParams,
+      config.displayLuminanceCdM2,
+      15,
+      effectiveMaxDisplayRadiance
+    );
     const stats = webglRendererRef.current.render(srcCanvas, kernel, webglBlend, 24);
     setWebglStats(stats);
-  }, [viewLayout, psf, algoParams, config.displayLuminanceCdM2, webglBlend, result, sourceCanvasRef]);
+  }, [
+    viewLayout,
+    psf,
+    algoParams,
+    config.displayLuminanceCdM2,
+    webglBlend,
+    result,
+    sourceCanvasRef,
+    effectiveMaxDisplayRadiance,
+  ]);
 
   const run1080pStressMicrobenchmark = () => {
     const srcCanvas = sourceCanvasRef.current;
@@ -344,6 +405,71 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
             )}
           </div>
         </div>
+
+        {hdrCaps && (
+          <div className="toolbar-row toolbar-sub lab-hdr-bar">
+            <div className="btn-group">
+              <span className="mono" style={{ fontSize: '0.8125rem' }}>
+                <strong>Luminance Headroom:</strong>{' '}
+                {effectiveMaxDisplayRadiance > 1.001
+                  ? `${effectiveMaxDisplayRadiance.toFixed(1)}× SDR${
+                      hdrCaps.canPresentHdr ? ` (${hdrCaps.backend})` : ' (simulated on SDR)'
+                    }`
+                  : '1.0× SDR [0, 1]'}
+              </span>
+              {hdrCaps.canPresentHdr && onToggleHdr && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  onClick={() => onToggleHdr(!hdrEnabled)}
+                >
+                  {hdrEnabled ? 'Switch to SDR (1×)' : 'Enable HDR Max'}
+                </button>
+              )}
+              {!hdrCaps.canPresentHdr && onToggleHdrSimulateOnSdr && (
+                <label className="checkbox-inline" style={{ fontSize: '0.8125rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={hdrSimulateOnSdr}
+                    onChange={(e) => onToggleHdrSimulateOnSdr(e.target.checked)}
+                  />
+                  <span>Simulate HDR headroom in retinal model</span>
+                </label>
+              )}
+              {effectiveMaxDisplayRadiance > 1.001 && onChangeHdrHeadroomCap && (
+                <label className="inline-range" style={{ fontSize: '0.8125rem' }}>
+                  <span>Cap: {hdrHeadroomCap.toFixed(1)}×</span>
+                  <input
+                    type="range"
+                    min={1.5}
+                    max={8.0}
+                    step={0.5}
+                    value={hdrHeadroomCap}
+                    onChange={(e) => onChangeHdrHeadroomCap(parseFloat(e.target.value))}
+                  />
+                </label>
+              )}
+              {hdrCaps.canPresentHdr &&
+                hdrCaps.canRequestScreenDetails &&
+                !hdrCaps.detectedHeadroom &&
+                onDetectScreenHeadroom && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={onDetectScreenHeadroom}
+                  >
+                    Detect OS headroom
+                  </button>
+                )}
+            </div>
+            {result && effectiveMaxDisplayRadiance > 1.001 && (
+              <span className="badge badge-ok mono">
+                Peak {result.peakRadiance.toFixed(2)}× SDR •{' '}
+                {(result.hdrPixelFraction * 100).toFixed(1)}% px &gt; 1.0
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Optical Model Reliability Banner (propagated across all visual views & KPIs) */}
@@ -388,7 +514,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <strong>1. Original Content (Ground Truth)</strong>
                 <span className="tag">Ideal Emmetropic Reference</span>
               </figcaption>
-              <canvas ref={origCopyRef} width={canvasW} height={canvasH} />
+              <canvas ref={origCopyRef} width={backingW} height={backingH} />
             </figure>
 
             <figure className="canvas-card">
@@ -396,15 +522,32 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <strong>2. Unmodified → Simulated Retinal View</strong>
                 <span className="tag tag-muted">Identical Optical PSF</span>
               </figcaption>
-              <canvas ref={unmodRetinalRef} width={canvasW} height={canvasH} />
+              <canvas ref={unmodRetinalRef} width={backingW} height={backingH} />
             </figure>
 
             <figure className="canvas-card">
               <figcaption>
                 <strong>3. Displayed Signal ({activeAlgName})</strong>
-                <span className="tag tag-info">Physical [0, 1] Linear Output</span>
+                <span className="tag tag-info">
+                  {effectiveMaxDisplayRadiance > 1.001
+                    ? `Physical [0, ${effectiveMaxDisplayRadiance.toFixed(1)}×] HDR`
+                    : 'Physical [0, 1] Linear Output'}
+                </span>
               </figcaption>
-              <canvas ref={displayedRef} width={canvasW} height={canvasH} />
+              <HdrCanvas
+                outerCanvasRef={displayedRef}
+                width={backingW}
+                height={backingH}
+                renderScale={renderScale}
+                useHdrPresentation={Boolean(
+                  effectiveMaxDisplayRadiance > 1.001 && hdrCaps?.canPresentHdr
+                )}
+                hdrBackend={hdrCaps?.backend ?? 'sdr-2d'}
+                linearRgba={result?.displayedLinearRgba}
+                srgbRgba={result?.displayedRgba}
+                frameWidth={result?.width ?? backingW}
+                frameHeight={result?.height ?? backingH}
+              />
             </figure>
 
             <figure className="canvas-card canvas-card-accent">
@@ -412,7 +555,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <strong>4. Compensated → Simulated Retinal View</strong>
                 <span className="tag tag-ok">Same Optical PSF Applied</span>
               </figcaption>
-              <canvas ref={compRetinalRef} width={canvasW} height={canvasH} />
+              <canvas ref={compRetinalRef} width={backingW} height={backingH} />
             </figure>
           </div>
 
@@ -435,7 +578,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                     <strong>Fellow Eye Simulated Retinal View (Shared 2D Display)</strong>
                     <span className="tag tag-warn">Binocular Mismatch Check</span>
                   </figcaption>
-                  <canvas ref={otherEyeRetinalRef} width={canvasW} height={canvasH} />
+                  <canvas ref={otherEyeRetinalRef} width={backingW} height={backingH} />
                 </figure>
               )}
             </div>
@@ -511,8 +654,9 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <div className={physicalScaleLock ? 'canvas-bezel' : undefined}>
                   <canvas
                     ref={origCopyRef}
-                    width={canvasW}
-                    height={canvasH}
+                    width={backingW}
+                    height={backingH}
+                    data-render-scale={renderScale}
                     className={physicalScaleLock ? 'physical-canvas-exact' : undefined}
                     style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
                   />
@@ -527,12 +671,22 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
               </figcaption>
               <div className={physicalScaleLock ? 'physical-canvas-frame' : undefined}>
                 <div className={physicalScaleLock ? 'canvas-bezel canvas-bezel-accent' : undefined}>
-                  <canvas
-                    ref={displayedRef}
-                    width={canvasW}
-                    height={canvasH}
+                  <HdrCanvas
+                    outerCanvasRef={displayedRef}
+                    width={backingW}
+                    height={backingH}
+                    cssWidth={physicalScaleLock ? canvasW : undefined}
+                    cssHeight={physicalScaleLock ? canvasH : undefined}
+                    renderScale={renderScale}
+                    useHdrPresentation={Boolean(
+                      effectiveMaxDisplayRadiance > 1.001 && hdrCaps?.canPresentHdr
+                    )}
+                    hdrBackend={hdrCaps?.backend ?? 'sdr-2d'}
+                    linearRgba={result?.displayedLinearRgba}
+                    srgbRgba={result?.displayedRgba}
+                    frameWidth={result?.width ?? backingW}
+                    frameHeight={result?.height ?? backingH}
                     className={physicalScaleLock ? 'physical-canvas-exact' : undefined}
-                    style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
                   />
                 </div>
               </div>
@@ -550,8 +704,9 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                 <div className={physicalScaleLock ? 'canvas-bezel' : undefined}>
                   <canvas
                     ref={typoBaselineRef}
-                    width={canvasW}
-                    height={canvasH}
+                    width={backingW}
+                    height={backingH}
+                    data-render-scale={renderScale}
                     className={physicalScaleLock ? 'physical-canvas-exact' : undefined}
                     style={physicalScaleLock ? { width: `${canvasW}px`, height: `${canvasH}px` } : undefined}
                   />
@@ -597,22 +752,45 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
             {/* Base layer: Left (Unmodified) */}
             <canvas
               ref={splitLeftRef}
-              width={canvasW}
-              height={canvasH}
+              width={backingW}
+              height={backingH}
+              data-render-scale={renderScale}
               className="split-canvas"
               data-split-layer="left"
               data-split-target={splitTarget}
             />
             {/* Top layer clipped from left to right: Right (Compensated) */}
-            <canvas
-              ref={splitRightRef}
-              width={canvasW}
-              height={canvasH}
-              className="split-canvas split-overlay"
-              data-split-layer="right"
-              data-split-target={splitTarget}
-              style={{ clipPath: `inset(0 0 0 ${splitPos}%)` }}
-            />
+            {splitTarget === 'displayed' &&
+            effectiveMaxDisplayRadiance > 1.001 &&
+            hdrCaps?.canPresentHdr ? (
+              <HdrCanvas
+                outerCanvasRef={splitRightRef}
+                width={backingW}
+                height={backingH}
+                renderScale={renderScale}
+                useHdrPresentation={true}
+                hdrBackend={hdrCaps.backend}
+                linearRgba={result?.displayedLinearRgba}
+                srgbRgba={result?.displayedRgba}
+                frameWidth={result?.width ?? backingW}
+                frameHeight={result?.height ?? backingH}
+                className="split-canvas split-overlay"
+                data-split-layer="right"
+                data-split-target={splitTarget}
+                style={{ clipPath: `inset(0 0 0 ${splitPos}%)` }}
+              />
+            ) : (
+              <canvas
+                ref={splitRightRef}
+                width={backingW}
+                height={backingH}
+                data-render-scale={renderScale}
+                className="split-canvas split-overlay"
+                data-split-layer="right"
+                data-split-target={splitTarget}
+                style={{ clipPath: `inset(0 0 0 ${splitPos}%)` }}
+              />
+            )}
             <div className="split-divider" style={{ left: `${splitPos}%` }}>
               <span className="split-label split-left">
                 {splitTarget === 'retinal' ? 'Unmodified Retinal' : 'Original Displayed'}
@@ -698,7 +876,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
             <div className="gpu-badges">
               <span className="badge badge-ok mono">
                 {webglStats.supported
-                  ? `448×336 Draw: ${webglStats.gpuFrameTimeMs < 0.1 ? '<0.10' : webglStats.gpuFrameTimeMs.toFixed(2)} ms • Upload+Draw: ${webglStats.uploadAndDrawMs.toFixed(2)} ms`
+                  ? `${backingW}×${backingH} Draw: ${webglStats.gpuFrameTimeMs < 0.1 ? '<0.10' : webglStats.gpuFrameTimeMs.toFixed(2)} ms • Upload+Draw: ${webglStats.uploadAndDrawMs.toFixed(2)} ms`
                   : 'WebGL2 Unavailable'}
               </span>
               {webgl1080Stats && webgl1080Stats.supported && (
@@ -713,16 +891,24 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
 
           <figure className="canvas-card webgl-card">
             <figcaption>
-              <strong>Live WebGL2 Linear-Light Output ({canvasW}×{canvasH}, 1:1 CSS px)</strong>
+              <strong>
+                Live WebGL2 Linear-Light Output ({canvasW}×{canvasH} CSS px
+                {renderScale > 1 ? ` · ${backingW}×${backingH} ${renderScale}× HiDPI` : ', 1:1 CSS px'})
+              </strong>
               <span className="tag tag-ok">15×15 RGB FIR Convolution Shader</span>
             </figcaption>
             <div className="physical-canvas-frame">
               <div className="canvas-bezel canvas-bezel-accent">
                 <canvas
                   ref={webglCanvasRef}
-                  width={canvasW}
-                  height={canvasH}
-                  className="physical-canvas-exact"
+                  width={backingW}
+                  height={backingH}
+                  data-render-scale={renderScale}
+                  className={`physical-canvas-exact ${
+                    effectiveMaxDisplayRadiance > 1.001 && hdrCaps?.canPresentHdr
+                      ? 'hdr-canvas-surface'
+                      : ''
+                  }`}
                   style={{ width: `${canvasW}px`, height: `${canvasH}px` }}
                 />
               </div>
