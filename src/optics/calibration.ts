@@ -1,5 +1,8 @@
+import { ALGORITHM_CATALOG, AlgorithmId } from '../algorithms/types';
 import { computeResidualRefraction, normalizeAxisDeg } from './prescription';
-import { OpticalConfig } from './types';
+import { computeOpticalFingerprint } from './profileValidation';
+import { generatePsf } from './psf';
+import { OpticalConfig, PsfResult } from './types';
 
 /**
  * Construct an OpticalConfig (corneal plane, vertexDistanceMm = 0, accommodationMode = 'relaxed')
@@ -48,4 +51,81 @@ export function buildCalibrationConfigForResidual(
  */
 export function verifyCalibrationResidualMD(cfg: OpticalConfig): number {
   return computeResidualRefraction(cfg).residualVectors.mD;
+}
+
+/**
+ * Resolve a PSF guaranteed to correspond to `config`.
+ * Reuses `candidatePsf` ONLY when its recorded optical fingerprint strictly matches
+ * `computeOpticalFingerprint(config)`; otherwise regenerates synchronously from `config`.
+ * Prevents stale worker PSFs from being frozen into experimental snapshots during recomputation.
+ */
+export function resolveMatchingPsf(
+  config: OpticalConfig,
+  candidatePsf: PsfResult | null,
+  candidatePsfFingerprint: string | null,
+  maxKernelSize: number = 65
+): PsfResult {
+  const expectedFp = computeOpticalFingerprint(config);
+  if (candidatePsf !== null && candidatePsfFingerprint === expectedFp) {
+    return candidatePsf;
+  }
+  return generatePsf(config, { maxKernelSize });
+}
+
+/**
+ * Determine the personalized algorithm used for both calibration sweep previews AND tile application
+ * so every tile (including 0.00 D spherical defocus) renders and applies the exact same filter.
+ */
+export function resolveCalibrationAlgorithm(activeAlgorithmId: AlgorithmId): {
+  algorithmId: AlgorithmId;
+  isActiveAlreadyPersonalized: boolean;
+} {
+  const meta = ALGORITHM_CATALOG.find((a) => a.id === activeAlgorithmId);
+  const isActiveAlreadyPersonalized = meta?.personalized === true;
+  return {
+    algorithmId: isActiveAlreadyPersonalized ? activeAlgorithmId : 'realtime-fir',
+    isActiveAlreadyPersonalized,
+  };
+}
+
+/**
+ * Build the exact optical config and PSF for ANY calibration sweep tile — including 0.00 D
+ * spherical defocus — without bypassing polychromatic LCA, HOAs, cylinder, or reliability checks.
+ */
+export function buildCalibrationPatchModel(
+  baseConfig: OpticalConfig,
+  targetResidualMD: number,
+  targetCylinderD: number = 0,
+  axisDeg: number = 0,
+  maxKernelSize: number = 65
+): { config: OpticalConfig; psf: PsfResult } {
+  const config = buildCalibrationConfigForResidual(
+    baseConfig,
+    targetResidualMD,
+    targetCylinderD,
+    axisDeg
+  );
+  const psf = generatePsf(config, { maxKernelSize });
+  return { config, psf };
+}
+
+/**
+ * Unambiguous calibration tile label that never claims "Unmodified" when active compensation
+ * (including cylinder, LCA, HOAs, or contrast headroom) is applied.
+ */
+export function formatCalibrationTileLabel(
+  magD: number,
+  residualSign: 1 | -1,
+  activeTestCyl: number,
+  activeAxis: number
+): string {
+  const signed = magD === 0 ? 0 : residualSign * magD;
+  const mPart =
+    magD === 0
+      ? 'M_res = 0.00 D'
+      : `M_res = ${signed >= 0 ? '+' : ''}${signed.toFixed(2)} D`;
+  if (Math.abs(activeTestCyl) > 1e-6) {
+    return `${mPart} • C = ${activeTestCyl.toFixed(2)} D × ${normalizeAxisDeg(activeAxis)}°`;
+  }
+  return mPart;
 }

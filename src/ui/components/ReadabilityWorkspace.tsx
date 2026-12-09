@@ -13,11 +13,11 @@ import {
   scoreLandolt4Afc,
 } from '../../metrics/psychophysics';
 import {
-  generatePsf,
   linearRgbToRgba,
   OpticalConfig,
   OpticalModelReliability,
   PsfResult,
+  resolveMatchingPsf,
   rgbaToLinearRgb,
 } from '../../optics';
 import {
@@ -51,6 +51,7 @@ import {
 interface ReadabilityWorkspaceProps {
   config: OpticalConfig;
   psf: PsfResult | null;
+  psfFingerprint: string | null;
   algoParams: AlgorithmParams;
 }
 
@@ -186,6 +187,7 @@ function createBlindMap<T extends string>(ids: readonly T[]): Record<T, string> 
 export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   config,
   psf,
+  psfFingerprint,
   algoParams,
 }) => {
   const [subTest, setSubTest] = useState<'landolt' | 'mnread'>('landolt');
@@ -215,7 +217,10 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   const [sessionFingerprint, setSessionFingerprint] = useState<string | null>(null);
   const configDrifted = sessionFingerprint !== null && sessionFingerprint !== currentFullFp;
 
-  const livePsf = useMemo(() => psf ?? generatePsf(config, { maxKernelSize: 65 }), [psf, config]);
+  const livePsf = useMemo(
+    () => resolveMatchingPsf(config, psf, psfFingerprint, 65),
+    [config, psf, psfFingerprint]
+  );
 
   const landoltLabel = (id: LandoltConditionId) =>
     blindMode && !revealed
@@ -278,7 +283,9 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
 
   const makeFrozenSnapshot = <TCond extends string>(cond: TCond): TrialRunSnapshot<TCond> => {
     const frozenCfg = cloneOpticalConfig(config);
-    const frozenPsf = psf ?? generatePsf(frozenCfg, { maxKernelSize: 65 });
+    // Guarantee the frozen PSF strictly corresponds to frozenCfg — never reuse a stale worker PSF
+    // belonging to a prior optical configuration!
+    const frozenPsf = resolveMatchingPsf(frozenCfg, psf, psfFingerprint, 65);
     const frozenParams = { ...algoParams };
     return {
       conditionId: cond,

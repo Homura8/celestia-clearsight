@@ -15,6 +15,7 @@ import { renderStimulusToCanvas, StimulusId } from './stimuli/generators';
 import {
   CalibrationDeviceMeta,
   computeFullSessionFingerprint,
+  computeOpticalFingerprint,
   sanitizeStoredProfile,
 } from './optics/profileValidation';
 import { ComputeWorkerClient, SupersededRequestError } from './worker/client';
@@ -78,6 +79,7 @@ export const App: React.FC = () => {
   const [result, setResult] = useState<SingleProcessResponse | null>(null);
   const [resultKey, setResultKey] = useState<string | null>(null);
   const [psf, setPsf] = useState<PsfResult | null>(null);
+  const [psfOpticalFingerprint, setPsfOpticalFingerprint] = useState<string | null>(null);
   const [isComputing, setIsComputing] = useState(false);
   const [workerError, setWorkerError] = useState<string | null>(null);
 
@@ -149,6 +151,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const runSeq = ++latestRunSeqRef.current;
     const targetPreviewKey = activePreviewKey;
+    const targetOpticalFp = computeOpticalFingerprint(config);
     // Immediately abort any obsolete multi-second benchmark/sweep jobs on the analysis worker
     benchSeqRef.current++;
     sweepSeqRef.current++;
@@ -180,6 +183,7 @@ export const App: React.FC = () => {
           setResult(res);
           setResultKey(targetPreviewKey);
           setPsf(res.psf);
+          setPsfOpticalFingerprint(targetOpticalFp);
           setWorkerError(null);
           setIsComputing(false);
         }
@@ -467,7 +471,12 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'readability' && (
-            <ReadabilityWorkspace config={config} psf={psf} algoParams={algoParams} />
+            <ReadabilityWorkspace
+              config={config}
+              psf={psf}
+              psfFingerprint={psfOpticalFingerprint}
+              algoParams={algoParams}
+            />
           )}
 
           {activeTab === 'science' && <ScienceWorkspace />}

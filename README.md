@@ -17,7 +17,7 @@ npm install
 # 2. Launch the interactive ClearSight Optical Lab (desktop & mobile responsive)
 npm run dev
 
-# 3. Run the analytical physics & scientific regression test suite (35 tests)
+# 3. Run the analytical physics & scientific regression test suite (37 tests)
 npm test
 
 # 4. Run the independent Python end-to-end cross-validation (22 checks: equations, 2D PSF, conv/adjoint, reflect-box projection, PGD vs ADMM)
@@ -79,7 +79,7 @@ celestia-clearsight/
 │   ├── stimuli/         # Procedural text/dosage, mobile UI, Sloan/Landolt C, Siemens Star, natural scene
 │   ├── worker/          # Dual-worker pipeline (latest-wins preview worker + cancellable analysis worker)
 │   └── ui/components/   # Dual-mode Optical Lab UI workspaces
-├── tests/               # Analytical optics validation (21 tests) & algorithm/psychophysics tests (14 tests)
+├── tests/               # Analytical optics validation (23 tests) & algorithm/psychophysics tests (14 tests)
 ├── scripts/
 │   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)
 │   └── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition × 9-algorithm benchmark CLI

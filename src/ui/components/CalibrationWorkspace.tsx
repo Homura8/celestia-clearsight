@@ -7,11 +7,13 @@ import {
 } from '../../algorithms';
 import {
   buildCalibrationConfigForResidual,
+  buildCalibrationPatchModel,
   computePixelsPerDegree,
-  generatePsf,
+  formatCalibrationTileLabel,
   linearRgbToRgba,
   OpticalConfig,
   OpticalModelReliability,
+  resolveCalibrationAlgorithm,
   rgbaToLinearRgb,
   verifyCalibrationResidualMD,
 } from '../../optics';
@@ -130,11 +132,12 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
     );
   };
 
-  // Match preview algorithm to the user's active personalized algorithm so clicking a patch
-  // reproduces the EXACT perceptual result in the Optical Lab!
-  const activeMeta = ALGORITHM_CATALOG.find((a) => a.id === algorithmId);
-  const isPersonalizedActive = activeMeta?.personalized === true;
-  const effectivePreviewAlgId: AlgorithmId = isPersonalizedActive ? algorithmId : 'realtime-fir';
+  // Match preview algorithm to the user's active personalized algorithm so clicking ANY patch
+  // (including 0.00 D spherical defocus) reproduces the EXACT perceptual result in the Optical Lab!
+  const {
+    algorithmId: effectivePreviewAlgId,
+    isActiveAlreadyPersonalized: isPersonalizedActive,
+  } = resolveCalibrationAlgorithm(algorithmId);
   const effectivePreviewAlgName =
     ALGORITHM_CATALOG.find((a) => a.id === effectivePreviewAlgId)?.shortName ?? effectivePreviewAlgId;
 
@@ -178,21 +181,17 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
       const tctx = targetCanvas.getContext('2d');
       if (!tctx) return;
 
-      if (magD === 0 && activeTestCyl === 0) {
-        tctx.drawImage(baseCanvas, 0, 0);
-        nextDiags[magD] = { reliability: 'reliable', capturedPct: 100, nyquistSafe: true };
-        return;
-      }
-
-      // Build exact corneal/relaxed OpticalConfig preserving the user's active psfModel!
-      const targetResidualMD = residualSign * magD;
-      const testCfg = buildCalibrationConfigForResidual(
+      // Render EVERY tile (including 0.00 D spherical defocus) through the exact active optical
+      // model, PSF reliability check, and personalized algorithm so preview, reliability, and
+      // applied filter state are 100% consistent even with active LCA, HOAs, cylinder, or headroom!
+      const targetResidualMD = magD === 0 ? 0 : residualSign * magD;
+      const { psf } = buildCalibrationPatchModel(
         config,
         targetResidualMD,
         activeTestCyl,
-        activeAxis
+        activeAxis,
+        65
       );
-      const psf = generatePsf(testCfg, { maxKernelSize: 65 });
       nextDiags[magD] = {
         reliability: psf.modelReliability,
         capturedPct: psf.capturedEnergyFraction * 100,
@@ -213,7 +212,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
 
   const applySelfCalibration = (magD: number) => {
     setSelectedSweepD(magD);
-    const targetResidualMD = residualSign * magD;
+    const targetResidualMD = magD === 0 ? 0 : residualSign * magD;
     // Apply the EXACT same optical config AND algorithm that rendered the selected sweep patch!
     const nextConfig = buildCalibrationConfigForResidual(
       config,
@@ -223,7 +222,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
     );
     const verifiedM = verifyCalibrationResidualMD(nextConfig);
     onChangeConfig(nextConfig);
-    if (!isPersonalizedActive && (magD !== 0 || activeTestCyl !== 0)) {
+    if (!isPersonalizedActive) {
       onChangeAlgorithm(effectivePreviewAlgId);
     }
     const diag = patchDiags[magD];
@@ -517,15 +516,15 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               max PSF support) at strict 1:1 CSS pixels ({SWEEP_W}×{SWEEP_H} px). Clicking a tile
               applies that identical filter state.
               {!isPersonalizedActive &&
-                ' (Active algorithm is a non-personalized baseline; selecting a non-zero tile switches to RT-FIR to match the preview.)'}
+                ' (Active algorithm is a non-personalized baseline; selecting any tile switches to RT-FIR to match the preview.)'}
             </p>
           </div>
         </div>
 
         <div className="sweep-grid-physical">
           {candidateDiopters.map((d, idx) => {
-            const signed = residualSign * d;
             const diag = patchDiags[d];
+            const tileLabel = formatCalibrationTileLabel(d, residualSign, activeTestCyl, activeAxis);
             return (
               <button
                 key={d}
@@ -534,11 +533,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
                 onClick={() => applySelfCalibration(d)}
               >
                 <div className="sweep-card-head">
-                  <strong>
-                    {d === 0
-                      ? 'Unmodified (0.00 D)'
-                      : `M_res = ${signed >= 0 ? '+' : ''}${signed.toFixed(2)} D`}
-                  </strong>
+                  <strong>{tileLabel}</strong>
                   <div className="btn-group">
                     {diag && diag.reliability !== 'reliable' && (
                       <span

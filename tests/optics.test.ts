@@ -5,6 +5,7 @@ import {
   analyzeBinocularMismatch,
   bartenCsf,
   buildCalibrationConfigForResidual,
+  buildCalibrationPatchModel,
   computePixelsPerDegree,
   computeResidualRefraction,
   DEFAULT_HOA,
@@ -14,6 +15,7 @@ import {
   evalZernike,
   fft1d,
   fft2d,
+  formatCalibrationTileLabel,
   generatePsf,
   linearToSrgb,
   lmsToLinearRgb,
@@ -22,7 +24,9 @@ import {
   ocularLcaExcessPowerD,
   powerVectorsToMinusCylinder,
   powerVectorsToZernikeUm,
+  resolveCalibrationAlgorithm,
   resolveEffectivePupilMm,
+  resolveMatchingPsf,
   spectacleToCornealPower,
   srgbToLinear,
   transposePrescription,
@@ -680,5 +684,82 @@ describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
     expect(clean.algoParams.strength).toBe(0);
     expect(clean.algoParams.admmIterations).toBeLessThanOrEqual(40);
     expect(computeOpticalFingerprint(clean.config)).toBeTruthy();
+  });
+
+  it('never freezes a stale worker PSF belonging to an older optical configuration into a trial snapshot', () => {
+    const cfgOld: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: -1.75, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 12 },
+      viewingDistanceCm: 70,
+      psfModel: 'wave-monochromatic',
+    };
+    const cfgNew: OpticalConfig = {
+      ...cfgOld,
+      eye: { sphereD: -6.0, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 12 },
+      viewingDistanceCm: 120,
+      pupilDiameterMm: 7.5,
+      autoPupilFromLuminance: false,
+    };
+
+    const oldFp = computeOpticalFingerprint(cfgOld);
+    const oldPsf = generatePsf(cfgOld, { maxKernelSize: 65 });
+
+    // Matching fingerprint reuses the cached worker PSF cleanly
+    const matched = resolveMatchingPsf(cfgOld, oldPsf, oldFp, 65);
+    expect(matched).toBe(oldPsf);
+
+    // Stale worker PSF from cfgOld MUST NOT be reused for cfgNew
+    const resolvedNew = resolveMatchingPsf(cfgNew, oldPsf, oldFp, 65);
+    expect(resolvedNew).not.toBe(oldPsf);
+    expect(resolvedNew.residual.residualVectors.mD).toBeCloseTo(
+      computeResidualRefraction(cfgNew).residualVectors.mD,
+      6
+    );
+    expect(resolvedNew.modelReliability).toBe('unreliable');
+    expect(oldPsf.modelReliability).toBe('reliable');
+
+    // Missing fingerprint also forces fresh generation matching cfgNew
+    const resolvedNoFp = resolveMatchingPsf(cfgNew, oldPsf, null, 65);
+    expect(resolvedNoFp).not.toBe(oldPsf);
+    expect(resolvedNoFp.modelReliability).toBe('unreliable');
+  });
+
+  it('keeps 0.00 D calibration preview, application, reliability, and labels consistent with active HOAs and cylinder', () => {
+    // 0.00 D spherical defocus with large HOAs MUST NOT hardcode reliable/100% captured energy
+    const hoaBase: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      pupilDiameterMm: 7.5,
+      autoPupilFromLuminance: false,
+      psfModel: 'wave-monochromatic',
+      hoa: { ...DEFAULT_HOA, c40: 1.4, c3m1: 1.2 },
+    };
+    const zeroWithHoa = buildCalibrationPatchModel(hoaBase, 0, 0, 0, 65);
+    expect(verifyCalibrationResidualMD(zeroWithHoa.config)).toBeCloseTo(0, 4);
+    expect(zeroWithHoa.psf.modelReliability).not.toBe('reliable');
+
+    // 0.00 D spherical defocus with nonzero cylinder MUST actively model cylinder and label it accurately
+    const zeroWithCyl = buildCalibrationPatchModel(DEFAULT_OPTICAL_CONFIG, 0, -1.25, 45, 65);
+    expect(verifyCalibrationResidualMD(zeroWithCyl.config)).toBeCloseTo(0, 4);
+    expect(zeroWithCyl.psf.residual.residualVectors.blurStrengthD).toBeGreaterThan(0.5);
+
+    const lblCyl = formatCalibrationTileLabel(0, 1, -1.25, 45);
+    expect(lblCyl).toContain('M_res = 0.00 D');
+    expect(lblCyl).toContain('C = -1.25 D × 45°');
+    expect(lblCyl.toLowerCase()).not.toContain('unmodified');
+
+    // Pure 0.00 D tile is never mislabelled "Unmodified" while an active personalized filter is used
+    const lblZero = formatCalibrationTileLabel(0, 1, 0, 0);
+    expect(lblZero).toBe('M_res = 0.00 D');
+    expect(lblZero.toLowerCase()).not.toContain('unmodified');
+
+    // Active personalized vs non-personalized calibration algorithm resolution is uniform across all tiles
+    expect(resolveCalibrationAlgorithm('csf-perceptual-admm')).toEqual({
+      algorithmId: 'csf-perceptual-admm',
+      isActiveAlreadyPersonalized: true,
+    });
+    expect(resolveCalibrationAlgorithm('unmodified')).toEqual({
+      algorithmId: 'realtime-fir',
+      isActiveAlreadyPersonalized: false,
+    });
   });
 });

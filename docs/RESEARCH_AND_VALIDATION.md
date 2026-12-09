@@ -64,7 +64,7 @@ Inspecting the MIT-licensed public repositories of **ChromaCorrect** (`complight
 ## 3. Verification & Validation Results
 
 ### 3.1 Analytical, Regression, Cross-Language & Live Browser/GPU Verification (`npm test` + `scripts/cross_validate_reference.py` + WebGL2 Parity)
-- **35 / 35 Vitest analytical & scientific regression tests pass** (`tests/optics.test.ts`: 21 tests; `tests/algorithms.test.ts`: 14 tests):
+- **37 / 37 Vitest analytical & scientific regression tests pass** (`tests/optics.test.ts`: 23 tests; `tests/algorithms.test.ts`: 14 tests):
   - 1D/2D FFT matches naive $O(N^2)$ DFT and satisfies Parseval's theorem to `< 1e-10`.
   - IEC 61966-2-1 sRGB EOTF/OETF and HPE LMS cone transforms round-trip accurately.
   - Vertex distance conversion matches clinical standard values ($-6.00\text{ D} \to -5.597\text{ D}$; $+6.00\text{ D} \to +6.466\text{ D}$ at 12 mm).
