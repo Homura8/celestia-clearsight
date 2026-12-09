@@ -17,10 +17,10 @@ npm install
 # 2. Launch the interactive ClearSight Optical Lab (desktop & mobile responsive)
 npm run dev
 
-# 3. Run the analytical physics & scientific regression test suite (33 tests)
+# 3. Run the analytical physics & scientific regression test suite (35 tests)
 npm test
 
-# 4. Run the independent Python end-to-end cross-validation (21 checks: equations, 2D PSF, convolution/adjoint, PGD vs ADMM)
+# 4. Run the independent Python end-to-end cross-validation (22 checks: equations, 2D PSF, conv/adjoint, reflect-box projection, PGD vs ADMM)
 python3 scripts/cross_validate_reference.py
 
 # 5. Run the reproducible 3-stimulus × 6-condition × 9-algorithm optical benchmark
@@ -50,9 +50,9 @@ npm run build
 
 ### 2. Pre-Compensation Algorithms & Fair Accessibility Baselines (`src/algorithms/`, `src/gpu/`)
 All methods output physically valid display signals strictly in linear `[0, 1]` and are evaluated through the **exact same optical forward PSF**:
-- **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`)**: Convex box-constrained `[0, 1]` ADMM solver weighting retinal fidelity by Barten CSF with polychromatic LCA support, linear headroom budgeting, TV ringing control, and achromatic text chroma damping.
-- **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast reflect-consistent Fourier ADMM adaptation inspired by Montalto et al. (2015) and PyOLimp HQS-PC (with objective & primal/dual residual tracking).
-- **Real-Time Compact FIR Shader (`realtime-fir` + `src/gpu/webglFilter.ts`)**: 15×15 personalized CSF-regularized spatial **convolution** filter executing in a single linear-light **WebGL2 fragment shader pass** (reports isolated draw and upload+draw microbenchmarks plus optional 1080p stress check; effective only when blur diameter ≤ 15 px).
+- **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`)**: Convex ADMM over the reflect-consistent box set $\mathcal{C} = \{ R x : x \in [0, 1]^{W \times H} \}$ using exact Euclidean projection $\Pi_{\mathcal{C}}$, complete 2-block primal/dual residuals, Barten CSF weighting, polychromatic LCA, linear headroom budgeting, TV ringing control, and post-solve achromatic text chroma damping.
+- **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast reflect-consistent Fourier ADMM adaptation inspired by Montalto et al. (2015) and PyOLimp HQS-PC (with solver & final-output objective and complete primal/dual residual tracking).
+- **Real-Time Compact FIR Shader (`realtime-fir` + `src/gpu/webglFilter.ts`)**: 15×15 personalized CSF-regularized spatial **convolution** filter executing in a single linear-light **WebGL2 fragment shader pass** with exact identity bypass at `strength = 0`, an in-browser GPU-vs-CPU parity self-test, and isolated desktop draw / upload+draw microbenchmarks (effective only when blur diameter ≤ 15 px).
 - **Wiener + Linear Rescaling (`wiener-affine`) & Hard Clipping (`wiener-clipped`)**: Alonso (2005) / Huang (2012)-inspired baselines exposing dynamic-range burst, contrast collapse, and clipping halos.
 - **Mode-Anchored Tone-Mapped Deconvolution (`ji-tonemap`)**: Ji et al. (CVPR 2014)-inspired smooth tanh shoulder adaptation illustrating the contrast–ringing trade-off.
 - **Conventional Accessibility Baselines**: Non-personalized **Unsharp Mask**, **High-Contrast Boost**, plus live **Bold + Wider Tracking**, **1.32× Magnified Typography**, and **Positive vs. Negative Polarity** comparisons.
@@ -61,8 +61,8 @@ All methods output physically valid display signals strictly in linear `[0, 1]` 
 Switchable between **Guided Mode** (plain-language presets & essential controls) and **Scientific Lab Mode** (full clinical, Zernike HOA, PSF model, and solver controls):
 1. **Optical Lab & Compare**: Retinal Simulation 4-Up (with optional Fellow-Eye binocular mismatch simulation), Direct Real-Eye Uncorrected Viewing (vs. Bold/Magnified baselines), Split Curtain, Live WebGL2 GPU mode, 5 procedural test stimuli (including high-risk dosages/digits & multilingual text), custom text, and 100%-local image upload.
 2. **PSF, MTF & Benchmarks**: Linear/Log/RGB 2D PSF viewer, SVG MTF & Barten CSF plot with **First OTF Zero Crossing** marker, one-click 9-algorithm comparison table, and **Parameter Mismatch Robustness Sweeps** (defocus ±0.75 D, distance ±15 cm, pupil ±1.5 mm).
-3. **Screen & Eye Calibration**: ISO/IEC 7810 ID-1 credit-card physical PPI/PPD calibrator, Astigmatism Clock-Dial screening, Duochrome red–green focus direction check, and live 5-diopter uncorrected visual sweep.
-4. **Uncorrected Readability Lab (Human Evaluation)**: Randomized **ISO Landolt C Optotype Acuity** (optional blind A–E labels, arrow-key or tap input) and **MNREAD-inspired 60-character Continuous Reading Performance Test** computing **RA, MRS, CPS, and RAI** with local JSON export.
+3. **Screen & Eye Calibration**: ISO/IEC 7810 ID-1 credit-card physical PPI/PPD calibrator (supporting both 85.60 mm long edge and smartphone-friendly 53.98 mm short edge with browser-zoom and device-change alerts), Astigmatism Clock-Dial orientation cue with explicit test-cylinder slider, Duochrome red–green directional cue, and live 5-diopter sweep rendered with your exact active personalized filter pipeline.
+4. **Uncorrected Readability Lab (Human Evaluation)**: Counterbalanced, blinded **4AFC Landolt C** (5 i.i.d. uniform trials/level in 0.15 logMAR steps, censoring & display-limit scoring on actual rendered angular size, post-run comfort) and **MNREAD-Style Continuous Reading Assessment** (40 unique 60-character sentences, masked until filtered pixels paint, unclipped scrollable 1:1 canvases, actual rendered x-height scoring, ClearSight Experimental Speed Index clearly separated from clinical Calabrèse 2016 ACC `0.4–1.3 logMAR at 40 cm`, and immutable per-run optical snapshots) with local JSON export.
 5. **Science, Limits & Android**: Concise in-app reference of optical equations, physical limits, literature findings, and Android portability blueprint.
 
 ---
@@ -74,15 +74,15 @@ celestia-clearsight/
 ├── src/
 │   ├── optics/          # Pure TS optical physics (Rx, vertex, power vectors, Zernike, LCA, CSF, FFT, PSF/MTF)
 │   ├── algorithms/      # Linear-light convolution, ADMM solvers, Wiener, Ji, compact FIR, baselines
-│   ├── gpu/             # WebGL2 single-pass linear-light real-time shader + frame timer
-│   ├── metrics/         # Retinal PSNR/SSIM/CSF-error/Edge/Contrast/Ringing, mismatch sweeps, MNREAD scoring
+│   ├── gpu/             # WebGL2 single-pass linear-light real-time shader + GPU/CPU parity self-test
+│   ├── metrics/         # Retinal PSNR/SSIM/CSF-error/Edge/Contrast/Ringing, mismatch sweeps, 4AFC & MNREAD scoring
 │   ├── stimuli/         # Procedural text/dosage, mobile UI, Sloan/Landolt C, Siemens Star, natural scene
-│   ├── worker/          # Off-main-thread Web Worker compute pipeline
+│   ├── worker/          # Dual-worker pipeline (latest-wins preview worker + cancellable analysis worker)
 │   └── ui/components/   # Dual-mode Optical Lab UI workspaces
-├── tests/               # Analytical optics validation (15 tests) & algorithm/MNREAD tests (6 tests)
+├── tests/               # Analytical optics validation (21 tests) & algorithm/psychophysics tests (14 tests)
 ├── scripts/
-│   ├── cross_validate_reference.py  # Independent Python verification of optical equations (0.00e+00 err)
-│   └── run_benchmark.ts             # Reproducible 6-condition × 9-algorithm benchmark CLI
+│   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)
+│   └── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition × 9-algorithm benchmark CLI
 └── docs/
     ├── RESEARCH_AND_VALIDATION.md   # Literature review, independent findings, benchmark tables & limits
     └── ANDROID_ARCHITECTURE.md      # Rootless Android accessibility filter portability analysis

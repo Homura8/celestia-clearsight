@@ -81,14 +81,34 @@ export const STIMULUS_CATALOG: Array<{
 ];
 
 /**
- * Compute pixel height of a standard 5-arcmin-per-letter-height optotype (x-height / cap-height)
+ * Exact unclamped pixel height of a standard 5-arcmin optotype (x-height / Landolt C outer diameter)
  * for a given angular logMAR at the display's calibrated pixelsPerDegree.
  * At logMAR 0.0 (20/20), optotype subtends 5 arcmin = (5/60) deg.
  */
-export function logMarToPixels(logMar: number, pixelsPerDegree: number): number {
+export function logMarToRawPixels(logMar: number, pixelsPerDegree: number): number {
   const heightArcmin = 5 * Math.pow(10, logMar);
   const heightDeg = heightArcmin / 60;
-  return Math.max(5, heightDeg * pixelsPerDegree);
+  return heightDeg * pixelsPerDegree;
+}
+
+/**
+ * Exact inverse of logMarToRawPixels: converts an actual rendered optotype height or x-height
+ * in CSS pixels back into true angular logMAR at the display's calibrated pixelsPerDegree.
+ */
+export function pixelsToLogMar(sizePx: number, pixelsPerDegree: number): number {
+  const safePx = Math.max(1e-6, sizePx);
+  const safePpd = Math.max(1e-6, pixelsPerDegree);
+  const heightArcmin = (safePx / safePpd) * 60;
+  return Math.log10(heightArcmin / 5);
+}
+
+/**
+ * Compute pixel height of a standard 5-arcmin optotype for illustrative visual charts.
+ * NOTE: Scored psychophysical trials MUST use `logMarToRawPixels` + `pixelsToLogMar` to track
+ * actual rendered angular size and detect display-limited stimuli.
+ */
+export function logMarToPixels(logMar: number, pixelsPerDegree: number): number {
+  return Math.max(5, logMarToRawPixels(logMar, pixelsPerDegree));
 }
 
 function getPalette(polarity: DisplayPolarity) {
@@ -548,8 +568,9 @@ export function drawLandoltC(
   bgColor: string
 ): void {
   const outerR = sizePx * 0.5;
-  const stroke = Math.max(1.2, sizePx / 5);
-  const innerR = Math.max(0.5, outerR - stroke);
+  // Exact ISO 8596 5:1 outer-diameter-to-stroke/gap ratio (never independently clamp stroke!)
+  const stroke = sizePx / 5;
+  const innerR = Math.max(0.25, outerR - stroke);
 
   ctx.save();
   ctx.beginPath();
@@ -562,7 +583,7 @@ export function drawLandoltC(
   ctx.fillStyle = bgColor;
   ctx.fill();
 
-  // Cut exact gap of width = stroke
+  // Cut exact gap of width = stroke = sizePx / 5
   ctx.fillStyle = bgColor;
   const halfGap = stroke * 0.5;
   if (gap === 'right') {
@@ -577,17 +598,40 @@ export function drawLandoltC(
   ctx.restore();
 }
 
+export interface LandoltTrialGeometry {
+  width: number;
+  height: number;
+  nominalOuterPx: number;
+  outerPx: number;
+  gapPx: number;
+  nominalLogMar: number;
+  actualLogMar: number;
+  displayLimited: boolean;
+}
+
 /**
  * Render a single ISO 8596 Landolt C optotype trial onto a canvas at exact 1:1 CSS pixels.
- * Does NOT silently distort optotype size; returns exact rendered geometry for verification.
+ * Enforces exact 5:1 ring-to-gap proportion, reports actual rendered angular logMAR, and
+ * flags display-limited trials when nominal gap falls below physical pixel resolution (<1.5 CSS px)
+ * or minimum renderable diameter (6 CSS px => 1.2 CSS px gap).
  */
 export function renderLandoltTrialCanvas(
   canvas: HTMLCanvasElement,
-  sizePx: number,
+  nominalLogMar: number,
+  pixelsPerDegree: number,
   direction: LandoltDirection,
   polarity: DisplayPolarity
-): { width: number; height: number; outerPx: number; gapPx: number } {
-  const outerPx = Math.max(5, sizePx);
+): LandoltTrialGeometry {
+  const nominalOuterPx = logMarToRawPixels(nominalLogMar, pixelsPerDegree);
+  const MIN_OUTER_PX = 6; // 6 CSS px outer => 1.2 CSS px gap preserving exact 5:1 ISO 8596 ratio
+  const outerPx = Math.max(MIN_OUTER_PX, nominalOuterPx);
+  const gapPx = outerPx / 5;
+  const actualLogMar = pixelsToLogMar(outerPx, pixelsPerDegree);
+  const displayLimited =
+    outerPx > nominalOuterPx + 0.05 ||
+    nominalOuterPx / 5 < 1.5 ||
+    Math.abs(actualLogMar - nominalLogMar) > 0.02;
+
   const dim = Math.max(140, Math.min(280, Math.ceil(outerPx * 3.0)));
   canvas.width = dim;
   canvas.height = dim;
@@ -598,13 +642,23 @@ export function renderLandoltTrialCanvas(
     ctx.fillRect(0, 0, dim, dim);
     drawLandoltC(ctx, dim / 2, dim / 2, outerPx, direction, pal.fg, pal.bg);
   }
-  return { width: dim, height: dim, outerPx, gapPx: outerPx / 5 };
+  return {
+    width: dim,
+    height: dim,
+    nominalOuterPx,
+    outerPx,
+    gapPx,
+    nominalLogMar,
+    actualLogMar,
+    displayLimited,
+  };
 }
 
 /**
  * Standardized 60-character (10.0 standard 6-char words) 3-line reading sentences.
  * Every sentence has strictly 60 characters when line breaks are joined by a single space
  * (matching the MNREAD 60-character / 10-standard-word length specification, Mansfield et al. 1993).
+ * Pool of 40 unique sentences supports 5 conditions x 8 print sizes without sentence reuse.
  */
 export const MNREAD_SENTENCES: string[] = [
   'The morning train\narrived early near\nthe clean station hall.',
@@ -631,46 +685,73 @@ export const MNREAD_SENTENCES: string[] = [
   'Warm summer light\nshone through the\ntall green pine needles.',
   'He repaired that\nbroken bicycle chain\nbefore sunset arrived.',
   'Several bright stars\nappeared quickly in\nthe dark night sky.',
+  'Quiet river currents\ncarried green leaves\npast mossy stones.',
+  'The tall lighthouse\nbeam turned slowly\nover the foggy coast.',
+  'Our small bookstore\nsells classic maps\nand old travel books.',
+  'Fresh lemon slices\nfloated gently in\nthe cold glass pitcher.',
+  'Three young robins\nrested quietly on\nthe mossy orchard wall.',
+  'Heavy winter snow\ncovered every branch\nalong the quiet lane.',
+  'An old brass watch\nticked softly inside\nher leather satchel.',
+  'Golden autumn light\nwarmed the narrow\ncobblestone courtyard.',
+  'The evening ferry\ndeparted calmly from\nthe misty stone pier.',
+  'Two grey squirrels\nclimbed rapidly up\nthe tall cedar trunks.',
+  'Soft acoustic music\nfilled the sunlit\ncorner coffee counter.',
+  'Blue ceramic bowls\nstood neatly stacked\non the pantry shelf.',
+  'Her favorite jacket\nhung neatly beside\nthe heavy front door.',
+  'Clear night skies\nrevealed faint\nconstellations before dawn.',
+  'Small wooden boats\nwaited patiently by\nthe quiet stone dock.',
+  'Warm vanilla steam\nrose softly above\nthe freshly baked pies.',
 ];
 
-/**
- * Render a 3-line standardized reading sentence at calibrated angular logMAR x-height
- * using measured font metrics (actualBoundingBoxAscent of 'x') at 1:1 CSS pixels.
- */
-export function renderMnreadSentenceCanvas(
-  canvas: HTMLCanvasElement,
-  sentence: string,
-  logMar: number,
-  pixelsPerDegree: number,
-  polarity: DisplayPolarity,
-  boldTracked: boolean = false,
-  maxCanvasWidthPx: number = 640
-): {
+export interface MnreadSentenceGeometry {
   width: number;
   height: number;
   targetXHeightPx: number;
   measuredXHeightPx: number;
   fontSizePx: number;
-  clampedToViewport: boolean;
-} {
-  const targetXHeightPx = logMarToPixels(logMar, pixelsPerDegree);
+  nominalLogMar: number;
+  actualLogMar: number;
+  displayLimited: boolean;
+  requiresHorizontalScroll: boolean;
+  clippedAtHardCeiling: boolean;
+}
+
+/**
+ * Render a 3-line standardized reading sentence at calibrated angular logMAR x-height
+ * using measured font metrics (actualBoundingBoxAscent of 'x') at 1:1 CSS pixels.
+ *
+ * CRITICAL: Never clamps the backing canvas width to the viewport width (which would clip text).
+ * Instead sizes the backing canvas to fit all 3 lines completely inside a scrollable container,
+ * only applying a browser-safe hard ceiling (4096 px) with an explicit invalidation flag.
+ */
+export function renderMnreadSentenceCanvas(
+  canvas: HTMLCanvasElement,
+  sentence: string,
+  nominalLogMar: number,
+  pixelsPerDegree: number,
+  polarity: DisplayPolarity,
+  boldTracked: boolean = false,
+  viewportWidthPx: number = 640
+): MnreadSentenceGeometry {
+  const targetXHeightPx = logMarToRawPixels(nominalLogMar, pixelsPerDegree);
   const weight = boldTracked ? '700' : '400';
   const fontFamily = 'Georgia, "Times New Roman", serif';
+  const MIN_FONT_PX = 6;
 
   // Measure actual 'x' ascent to solve exact fontSizePx matching targetXHeightPx
   const probeCanvas = document.createElement('canvas');
   const pctx = probeCanvas.getContext('2d');
-  let fontSizePx = targetXHeightPx / 0.48;
-  let measuredXHeightPx = targetXHeightPx;
+  let ratio = 0.48;
+  let fontSizePx = Math.max(MIN_FONT_PX, targetXHeightPx / ratio);
+  let measuredXHeightPx = fontSizePx * ratio;
 
   if (pctx) {
     pctx.font = `${weight} 100px ${fontFamily}`;
     const m = pctx.measureText('x');
-    const ratio =
-      typeof m.actualBoundingBoxAscent === 'number' && m.actualBoundingBoxAscent > 10
-        ? m.actualBoundingBoxAscent / 100
-        : 0.48;
-    fontSizePx = Math.max(8, targetXHeightPx / ratio);
+    if (typeof m.actualBoundingBoxAscent === 'number' && m.actualBoundingBoxAscent > 10) {
+      ratio = m.actualBoundingBoxAscent / 100;
+    }
+    fontSizePx = Math.max(MIN_FONT_PX, targetXHeightPx / ratio);
     pctx.font = `${weight} ${fontSizePx.toFixed(2)}px ${fontFamily}`;
     const m2 = pctx.measureText('x');
     measuredXHeightPx =
@@ -678,6 +759,12 @@ export function renderMnreadSentenceCanvas(
         ? m2.actualBoundingBoxAscent
         : fontSizePx * ratio;
   }
+
+  const actualLogMar = pixelsToLogMar(measuredXHeightPx, pixelsPerDegree);
+  const displayLimited =
+    Math.abs(actualLogMar - nominalLogMar) > 0.03 ||
+    targetXHeightPx < 4.0 ||
+    targetXHeightPx / ratio < MIN_FONT_PX;
 
   const lines = sentence.split('\n');
   const spacing = boldTracked ? Math.max(0.8, fontSizePx * 0.05) : 0;
@@ -688,14 +775,20 @@ export function renderMnreadSentenceCanvas(
       const w = pctx.measureText(line).width + spacing * Math.max(0, line.length - 1);
       if (w > maxLineW) maxLineW = w;
     }
+  } else {
+    // Fallback text width estimate in headless environments without 2D canvas metrics
+    const longest = Math.max(...lines.map((l) => l.length));
+    maxLineW = longest * (fontSizePx * 0.56 + spacing);
   }
 
   const padX = 24;
   const padY = 20;
   const lineHeight = Math.round(fontSizePx * 1.42);
   const neededWidth = Math.ceil(maxLineW + padX * 2);
-  const clampedToViewport = neededWidth > maxCanvasWidthPx;
-  const estWidth = Math.max(300, Math.min(maxCanvasWidthPx, neededWidth));
+  const HARD_CEILING_PX = 4096;
+  const clippedAtHardCeiling = neededWidth > HARD_CEILING_PX;
+  const requiresHorizontalScroll = neededWidth > viewportWidthPx;
+  const estWidth = Math.max(300, Math.min(HARD_CEILING_PX, neededWidth));
   const estHeight = Math.max(104, Math.ceil(lines.length * lineHeight + padY * 2));
 
   canvas.width = estWidth;
@@ -730,6 +823,10 @@ export function renderMnreadSentenceCanvas(
     targetXHeightPx,
     measuredXHeightPx,
     fontSizePx,
-    clampedToViewport,
+    nominalLogMar,
+    actualLogMar,
+    displayLimited,
+    requiresHorizontalScroll,
+    clippedAtHardCeiling,
   };
 }

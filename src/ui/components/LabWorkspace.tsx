@@ -6,6 +6,10 @@ import {
   designCompactInverseKernel,
 } from '../../algorithms';
 import { WebGl2PrecompRenderer, WebGlRenderStats } from '../../gpu/webglFilter';
+import {
+  BrowserParityReport,
+  runBrowserParityVerification,
+} from '../../gpu/verifyWebglParity';
 import { OpticalConfig, PsfResult } from '../../optics';
 import {
   renderStimulusToCanvas,
@@ -14,7 +18,7 @@ import {
   TypographicBaselineMode,
 } from '../../stimuli/generators';
 import type { SingleProcessResponse } from '../../worker/computeWorker';
-import { Upload, Cpu, Eye, SplitSquareHorizontal, Layers } from 'lucide-react';
+import { AlertTriangle, Upload, Cpu, Eye, SplitSquareHorizontal, Layers } from 'lucide-react';
 
 interface LabWorkspaceProps {
   config: OpticalConfig;
@@ -30,6 +34,7 @@ interface LabWorkspaceProps {
   result: SingleProcessResponse | null;
   psf: PsfResult | null;
   isComputing: boolean;
+  previewStale?: boolean;
   simulateOtherEye: boolean;
   onToggleOtherEye: (v: boolean) => void;
 }
@@ -67,6 +72,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   result,
   psf,
   isComputing,
+  previewStale,
   simulateOtherEye,
   onToggleOtherEye,
 }) => {
@@ -80,6 +86,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const [webglBlend, setWebglBlend] = useState(1.0);
   const [webglStats, setWebglStats] = useState<WebGlRenderStats | null>(null);
   const [webgl1080Stats, setWebgl1080Stats] = useState<WebGlRenderStats | null>(null);
+  const [parityReport, setParityReport] = useState<BrowserParityReport | null>(null);
 
   const origCopyRef = useRef<HTMLCanvasElement | null>(null);
   const displayedRef = useRef<HTMLCanvasElement | null>(null);
@@ -320,7 +327,40 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
         </div>
       </div>
 
+      {/* Optical Model Reliability Banner (propagated across all visual views & KPIs) */}
+      {psf && psf.modelReliability !== 'reliable' && (
+        <div
+          className={psf.modelReliability === 'unreliable' ? 'callout-danger' : 'callout-warn'}
+          role="alert"
+        >
+          <AlertTriangle size={16} />
+          <div>
+            <strong>
+              Optical Model {psf.modelReliability === 'unreliable' ? 'UNRELIABLE' : 'Degraded'} (
+              {(psf.capturedEnergyFraction * 100).toFixed(1)}% PSF energy captured
+              {!psf.nyquistSafe ? `, phase step ${psf.maxPhaseStepRad.toFixed(2)} rad ≥ π` : ''}):
+            </strong>{' '}
+            {psf.reliabilityNotes.join(' ')}{' '}
+            Simulated retinal projections, compensation filters, and KPI scores below are{' '}
+            <strong>
+              {psf.modelReliability === 'unreliable'
+                ? 'not physically valid for ranking or quantitative interpretation'
+                : 'subject to boundary/kernel approximation error'}
+            </strong>
+            .
+          </div>
+        </div>
+      )}
+
+      {previewStale && (
+        <div className="inline-alert">
+          <AlertTriangle size={14} />
+          <span>Updating preview and metrics for your latest optical/algorithm settings…</span>
+        </div>
+      )}
+
       {/* Main Visual Stage */}
+      <div className={previewStale ? 'preview-stale' : undefined}>
       {viewLayout === 'retinal-quad' && (
         <>
           <div className="quad-grid">
@@ -577,7 +617,41 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
             >
               Run 1920×1080 Draw Microbenchmark
             </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => setParityReport(runBrowserParityVerification())}
+            >
+              Run GPU &amp; Canvas Parity Self-Test
+            </button>
           </div>
+
+          {parityReport && (
+            <div className={parityReport.allPassed ? 'callout-ok' : 'callout-danger'}>
+              <div>
+                <strong>
+                  Browser GPU &amp; Canvas Parity Self-Test:{' '}
+                  {parityReport.allPassed ? 'ALL PASSED' : 'FAILED'}
+                </strong>{' '}
+                <span className="mono">
+                  (GPU: {parityReport.rendererInfo})
+                </span>
+                <div className="mono" style={{ fontSize: 11.5, marginTop: 4 }}>
+                  Strength=0 max err: {parityReport.zeroStrengthMaxByteErr}/255 • Blend=0 max err:{' '}
+                  {parityReport.zeroBlendMaxByteErr}/255 • Asymmetric Coma GPU vs CPU max err:{' '}
+                  {parityReport.asymmetricComaMaxByteErr}/255 (mean{' '}
+                  {parityReport.asymmetricComaMeanByteErr.toFixed(3)}, centroid Δ=
+                  {parityReport.asymmetricComaCentroidDiffPx.toFixed(4)} px) • MNREAD 390px
+                  viewport canvas width: {parityReport.mnreadNarrowCanvasWidth}px (scroll=
+                  {String(parityReport.mnreadRequiresHorizontalScroll)}, clipped=
+                  {String(parityReport.mnreadClippedAtHardCeiling)}, rightInkOk=
+                  {String(parityReport.mnreadRightmostInkBeforeMargin)}) • Landolt C low-PPD
+                  displayLimited={String(parityReport.landoltDisplayLimitedDetected)} (actual{' '}
+                  {parityReport.landoltActualLogMarWhenClamped.toFixed(2)} logMAR)
+                </div>
+              </div>
+            </div>
+          )}
 
           {webglStats && (
             <div className="gpu-badges">
@@ -617,7 +691,18 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
       {um && cm && result && (
         <section className="metrics-strip">
           <div className="metrics-strip-header">
-            <h3>Simulated Retinal & Physicality Metrics</h3>
+            <h3>
+              Simulated Retinal &amp; Physicality Metrics{' '}
+              {psf && psf.modelReliability !== 'reliable' && (
+                <span
+                  className={
+                    psf.modelReliability === 'unreliable' ? 'badge badge-danger' : 'badge badge-warn'
+                  }
+                >
+                  Model {psf.modelReliability} ({(psf.capturedEnergyFraction * 100).toFixed(0)}% PSF)
+                </span>
+              )}
+            </h3>
             <span className="metrics-caveat">
               Model-predicted retinal projection (not a substitute for uncorrected human reading tests — use the Readability Lab tab to test real eyes)
             </span>
@@ -674,6 +759,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 };

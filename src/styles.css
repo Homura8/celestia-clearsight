@@ -1350,6 +1350,34 @@ button:disabled {
   font-size: 13px;
 }
 
+.callout-danger {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.badge-danger {
+  background: rgba(220, 38, 38, 0.16);
+  color: #b91c1c;
+  border: 1px solid rgba(220, 38, 38, 0.4);
+}
+
+.badge.mono {
+  text-transform: none;
+}
+
+.preview-stale {
+  opacity: 0.58;
+  transition: opacity 0.12s ease;
+}
+
 .dpad {
   display: flex;
   flex-direction: column;

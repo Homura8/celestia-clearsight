@@ -13,14 +13,18 @@ import {
 } from './optics';
 import { renderStimulusToCanvas, StimulusId } from './stimuli/generators';
 import {
-  computeOpticalFingerprint,
+  CalibrationDeviceMeta,
+  computeFullSessionFingerprint,
   sanitizeStoredProfile,
 } from './optics/profileValidation';
 import { ComputeWorkerClient, SupersededRequestError } from './worker/client';
 import type { BenchmarkRow, SingleProcessResponse } from './worker/computeWorker';
 import { OpticalSidebar } from './ui/components/OpticalSidebar';
 import { LabWorkspace } from './ui/components/LabWorkspace';
-import { DiagnosticsWorkspace } from './ui/components/DiagnosticsWorkspace';
+import {
+  BenchmarkReliabilityMeta,
+  DiagnosticsWorkspace,
+} from './ui/components/DiagnosticsWorkspace';
 import { CalibrationWorkspace } from './ui/components/CalibrationWorkspace';
 import { ReadabilityWorkspace } from './ui/components/ReadabilityWorkspace';
 import { ScienceWorkspace } from './ui/components/ScienceWorkspace';
@@ -60,6 +64,9 @@ export const App: React.FC = () => {
   const [config, setConfig] = useState<OpticalConfig>(initial.config);
   const [algorithmId, setAlgorithmId] = useState<AlgorithmId>(initial.algorithmId);
   const [algoParams, setAlgoParams] = useState<AlgorithmParams>(initial.algoParams);
+  const [calibrationMeta, setCalibrationMeta] = useState<CalibrationDeviceMeta | undefined>(
+    initial.calibrationMeta
+  );
 
   const [stimulusId, setStimulusId] = useState<StimulusId>('reading-safety');
   const [customText, setCustomText] = useState(
@@ -69,11 +76,13 @@ export const App: React.FC = () => {
   const [simulateOtherEye, setSimulateOtherEye] = useState(false);
 
   const [result, setResult] = useState<SingleProcessResponse | null>(null);
+  const [resultKey, setResultKey] = useState<string | null>(null);
   const [psf, setPsf] = useState<PsfResult | null>(null);
   const [isComputing, setIsComputing] = useState(false);
   const [workerError, setWorkerError] = useState<string | null>(null);
 
   const [benchmarkRows, setBenchmarkRows] = useState<BenchmarkRow[] | null>(null);
+  const [benchmarkMeta, setBenchmarkMeta] = useState<BenchmarkReliabilityMeta | null>(null);
   const [benchmarkFingerprint, setBenchmarkFingerprint] = useState<string | null>(null);
   const [isBenchmarking, setIsBenchmarking] = useState(false);
 
@@ -90,19 +99,20 @@ export const App: React.FC = () => {
   const benchSeqRef = useRef(0);
   const sweepSeqRef = useRef(0);
 
-  const activeFingerprint = computeOpticalFingerprint(config);
+  const activeFingerprint = computeFullSessionFingerprint(config, algorithmId, algoParams);
+  const activePreviewKey = `${activeFingerprint}|${stimulusId}|${simulateOtherEye ? '1' : '0'}|${stimulusId === 'custom-text' ? customText : ''}|${uploadedImage?.src ?? ''}`;
 
   // Persist user profile strictly locally
   useEffect(() => {
     try {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ config, algorithmId, algoParams })
+        JSON.stringify({ config, algorithmId, algoParams, calibrationMeta })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [config, algorithmId, algoParams]);
+  }, [config, algorithmId, algoParams, calibrationMeta]);
 
   // Initialize compute worker once
   useEffect(() => {
@@ -138,13 +148,16 @@ export const App: React.FC = () => {
   // Recompute active stimulus & PSF off-thread with latest-wins coalescing
   useEffect(() => {
     const runSeq = ++latestRunSeqRef.current;
-    // Invalidate any in-flight benchmark/sweep responses for older optical configs
+    const targetPreviewKey = activePreviewKey;
+    // Immediately abort any obsolete multi-second benchmark/sweep jobs on the analysis worker
     benchSeqRef.current++;
     sweepSeqRef.current++;
+    workerRef.current?.cancelAnalysisJobs();
     setIsComputing(true);
     setIsBenchmarking(false);
     setIsSweeping(false);
     setBenchmarkRows(null);
+    setBenchmarkMeta(null);
     setBenchmarkFingerprint(null);
     setSensitivityPoints(null);
     setSensitivityFingerprint(null);
@@ -165,6 +178,7 @@ export const App: React.FC = () => {
         });
         if (runSeq === latestRunSeqRef.current) {
           setResult(res);
+          setResultKey(targetPreviewKey);
           setPsf(res.psf);
           setWorkerError(null);
           setIsComputing(false);
@@ -184,7 +198,7 @@ export const App: React.FC = () => {
     }, 65);
 
     return () => window.clearTimeout(timer);
-  }, [config, algorithmId, algoParams, simulateOtherEye, getActiveStimulusRgba]);
+  }, [config, algorithmId, algoParams, simulateOtherEye, activePreviewKey, getActiveStimulusRgba]);
 
   const handleRunBenchmarkAll = async () => {
     const worker = workerRef.current;
@@ -211,6 +225,12 @@ export const App: React.FC = () => {
         });
         if (seq === benchSeqRef.current) {
           setBenchmarkRows(res.rows);
+          setBenchmarkMeta({
+            psfReliability: res.psfReliability,
+            capturedEnergyFraction: res.capturedEnergyFraction,
+            nyquistSafe: res.nyquistSafe,
+            reliabilityNotes: res.reliabilityNotes,
+          });
           setBenchmarkFingerprint(fp);
           setWorkerError(null);
         }
@@ -274,6 +294,7 @@ export const App: React.FC = () => {
     setConfig(DEFAULT_OPTICAL_CONFIG);
     setAlgorithmId('csf-perceptual-admm');
     setAlgoParams(DEFAULT_ALGORITHM_PARAMS);
+    setCalibrationMeta(undefined);
   };
 
   return (
@@ -404,6 +425,7 @@ export const App: React.FC = () => {
               result={result}
               psf={psf}
               isComputing={isComputing}
+              previewStale={result !== null && (isComputing || resultKey !== activePreviewKey)}
               simulateOtherEye={simulateOtherEye}
               onToggleOtherEye={setSimulateOtherEye}
             />
@@ -416,6 +438,7 @@ export const App: React.FC = () => {
               algorithmId={algorithmId}
               algoParams={algoParams}
               benchmarkRows={benchmarkRows}
+              benchmarkMeta={benchmarkMeta}
               benchmarkStale={
                 benchmarkFingerprint !== null && benchmarkFingerprint !== activeFingerprint
               }
@@ -432,7 +455,15 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'calibration' && (
-            <CalibrationWorkspace config={config} onChangeConfig={setConfig} />
+            <CalibrationWorkspace
+              config={config}
+              onChangeConfig={setConfig}
+              algorithmId={algorithmId}
+              onChangeAlgorithm={setAlgorithmId}
+              algoParams={algoParams}
+              calibrationMeta={calibrationMeta}
+              onSaveCalibrationMeta={setCalibrationMeta}
+            />
           )}
 
           {activeTab === 'readability' && (

@@ -16,6 +16,7 @@ import {
   generatePsf,
   linearRgbToRgba,
   OpticalConfig,
+  OpticalModelReliability,
   PsfResult,
   rgbaToLinearRgb,
 } from '../optics';
@@ -67,6 +68,7 @@ export interface SingleProcessResponse {
   preClipMax: number;
   iterationsUsed: number;
   objectiveInitial?: number;
+  objectiveSolverFinal?: number;
   objectiveFinal?: number;
   primalResidual?: number;
   dualResidual?: number;
@@ -92,6 +94,10 @@ export interface BenchmarkAllResponse {
   type: 'benchmark-result';
   requestId: number;
   rows: BenchmarkRow[];
+  psfReliability: OpticalModelReliability;
+  capturedEnergyFraction: number;
+  nyquistSafe: boolean;
+  reliabilityNotes: string[];
 }
 
 export interface SensitivityResponse {
@@ -173,6 +179,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         preClipMax: algOut.preClipMax,
         iterationsUsed: algOut.iterationsUsed,
         objectiveInitial: algOut.objectiveInitial,
+        objectiveSolverFinal: algOut.objectiveSolverFinal,
         objectiveFinal: algOut.objectiveFinal,
         primalResidual: algOut.primalResidual,
         dualResidual: algOut.dualResidual,
@@ -181,7 +188,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       self.postMessage(response);
     } else if (msg.type === 'benchmark-all') {
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const psf = generatePsf(msg.config, { maxKernelSize: 55 });
+      const psf = generatePsf(msg.config, { maxKernelSize: 65 });
       const rows: BenchmarkRow[] = [];
 
       for (const meta of ALGORITHM_CATALOG) {
@@ -220,6 +227,10 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         type: 'benchmark-result',
         requestId: msg.requestId,
         rows,
+        psfReliability: psf.modelReliability,
+        capturedEnergyFraction: psf.capturedEnergyFraction,
+        nyquistSafe: psf.nyquistSafe,
+        reliabilityNotes: psf.reliabilityNotes,
       };
       self.postMessage(response);
     } else if (msg.type === 'sensitivity-sweep') {

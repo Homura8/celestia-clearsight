@@ -82,8 +82,10 @@ export const ScienceWorkspace: React.FC = () => {
           </div>
           <div className="eq-item">
             <strong>ClearSight CSF-Weighted Bounded ADMM:</strong>{' '}
-            <code>min_{'{0≤X≤1}'} ½‖F⁻¹(W_CSF(ω)(K̂X̂ − T̂))‖₂² + λ_TV‖∇X‖₁</code> solved via
-            closed-form Fourier ADMM updates enforcing exact physical display bounds in linear light.
+            <code>min_{'{Z=R(x), 0≤x≤1}'} ½‖F⁻¹(W_CSF(ω)(K̂Ẑ − T̂))‖₂² + λ_TV‖∇Z‖₂,₁</code> solved
+            via 2-block Fourier ADMM with exact Euclidean projection onto the reflect-consistent
+            box set, complete primal/dual residual tracking, and post-solve achromatic chroma
+            damping.
           </div>
         </div>
 
@@ -148,11 +150,12 @@ export const ScienceWorkspace: React.FC = () => {
             </h4>
             <p>
               Full dual-input neural models (118–641 s on ARM CPU) and 5000-step iterative solvers
-              cannot run at 60 fps today. A hybrid two-tier pipeline is viable: precompute a compact
-              personalized spatial FIR kernel (or lightweight tiled GPU HQS pass in Vulkan/OpenGL ES
-              3.0 / Android 13+ AGSL <code>RenderEffect</code>) only when prescription, viewing
-              distance, or ambient-light pupil estimates change, then apply the shader per frame in
-              &lt;2 ms.
+              cannot run at 60 fps today. A hybrid two-tier architecture is a plausible target:
+              precompute a compact personalized spatial FIR kernel (or lightweight tiled GPU HQS
+              pass in Vulkan/OpenGL ES 3.0 / Android 13+ AGSL <code>RenderEffect</code>) only when
+              optical state changes, targeting a &lt;2 ms fragment pass on mobile GPUs (note: the
+              in-browser WebGL2 microbenchmark isolates desktop GPU draw/upload only and does not
+              measure end-to-end Android latency).
             </p>
           </div>
           <div className="limit-box">

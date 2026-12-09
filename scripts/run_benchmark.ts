@@ -164,7 +164,7 @@ function main() {
       displayPpi: 110,
       psfModel: 'wave-polychromatic',
     };
-    const psf = generatePsf(cfg, { maxKernelSize: 55 });
+    const psf = generatePsf(cfg, { maxKernelSize: 65 });
     const res = psf.residual;
 
     console.log(`--- ${preset.name} ---`);
@@ -174,6 +174,15 @@ function main() {
         `PSF Energy=${(psf.capturedEnergyFraction * 100).toFixed(1)}% (${psf.modelReliability}) | ` +
         `1st OTF Null=${psf.mtf.firstNearNullCpd ? psf.mtf.firstNearNullCpd.toFixed(1) + ' cpd' : 'none'}`
     );
+    if (psf.modelReliability !== 'reliable') {
+      console.log(
+        `  [MODEL ${psf.modelReliability.toUpperCase()} — ${
+          psf.modelReliability === 'unreliable'
+            ? 'EXCLUDED FROM VALID RANKING: '
+            : 'CAUTION: '
+        }${psf.reliabilityNotes.join(' ')}]`
+      );
+    }
     console.log(
       'Algorithm         | PSNR(dB) |  SSIM  | CSF-Fid | EdgeRec | Contrast | Ringing | Clip% | Time(ms)'
     );

@@ -261,6 +261,27 @@ def py_solve_pgd_box_tv(target, w, h, kernel, ksize, lam_tv, iters=120, step=0.7
     return x
 
 
+def py_project_reflect_box(v_buf, width, height, pad, fft_w, fft_h):
+    """Independent pure-Python Euclidean projection onto C = { R(x) : x in [0, 1]^(W*H) }."""
+    sums = [0.0] * (width * height)
+    counts = [0] * (width * height)
+    for y in range(fft_h):
+        sy = py_reflect_index(y - pad, height)
+        for x in range(fft_w):
+            sx = py_reflect_index(x - pad, width)
+            p = sy * width + sx
+            sums[p] += v_buf[y * fft_w + x]
+            counts[p] += 1
+    x_star = [0.0 if (s / c) < 0.0 else (1.0 if (s / c) > 1.0 else (s / c)) for s, c in zip(sums, counts)]
+    out = [0.0] * (fft_w * fft_h)
+    for y in range(fft_h):
+        sy = py_reflect_index(y - pad, height)
+        for x in range(fft_w):
+            sx = py_reflect_index(x - pad, width)
+            out[y * fft_w + x] = x_star[sy * width + sx]
+    return out
+
+
 def main():
     ts_probe = r"""
 import {
@@ -278,6 +299,8 @@ import {
 import {
   convolvePlaneFft,
   convolvePlaneReflectAdjoint,
+  createPaddedWorkspace,
+  projectReflectBoxInPlace,
   runAlgorithm,
   DEFAULT_ALGORITHM_PARAMS,
 } from './src/algorithms';
@@ -331,8 +354,15 @@ const optPlane = new Float32Array(ow * oh).fill(0.85);
 for (let y = 4; y < 12; y++) for (let x = 5; x < 11; x++) if (x < 7 || y < 6 || y > 9) optPlane[y * ow + x] = 0.15;
 const optSrc = { width: ow, height: oh, r: new Float32Array(optPlane), g: new Float32Array(optPlane), b: new Float32Array(optPlane) };
 const optPsf = generatePsf({ ...DEFAULT_OPTICAL_CONFIG, psfModel: 'wave-monochromatic' }, { maxKernelSize: 15 });
-const optParams = { ...DEFAULT_ALGORITHM_PARAMS, strength: 0.85, contrastHeadroom: 0.1, tvWeight: 0.008, admmIterations: 28 };
+const optParams = { ...DEFAULT_ALGORITHM_PARAMS, strength: 0.85, contrastHeadroom: 0.1, tvWeight: 0.008, admmIterations: 45 };
 const admmOut = runAlgorithm('bounded-tv-admm', optSrc, { psf: optPsf, luminanceCdM2: 180 }, optParams);
+
+// Part E exact Euclidean reflect-box projection check
+const projWs = createPaddedWorkspace(10, 8, 5);
+const projV = new Float64Array(projWs.fftW * projWs.fftH);
+for (let i = 0; i < projV.length; i++) projV[i] = 0.5 + 0.85 * Math.sin(i * 0.37) + 0.25 * Math.cos(i * 0.19);
+const projZ = new Float64Array(projV.length);
+projectReflectBoxInPlace(projV, projZ, projWs);
 
 console.log(JSON.stringify({
   vertex_m6: spectacleToCornealPower(-6.0, 12),
@@ -368,6 +398,15 @@ console.log(JSON.stringify({
     psfSize: optPsf.size,
     psfVals: Array.from(optPsf.channels[1]),
     admmOut: Array.from(admmOut.displayed.g),
+  },
+  proj: {
+    width: projWs.width,
+    height: projWs.height,
+    pad: projWs.pad,
+    fftW: projWs.fftW,
+    fftH: projWs.fftH,
+    v: Array.from(projV),
+    z: Array.from(projZ),
   },
 }));
 """
@@ -432,13 +471,19 @@ console.log(JSON.stringify({
     obj_admm = py_eval_box_tv_obj(oinfo["admmOut"], target, 16, 16, oinfo["psfVals"], oinfo["psfSize"], lam_tv)
     rel_opt_gap = abs(obj_admm - obj_pgd) / obj_init
 
+    # --- Part E: Exact Euclidean Reflect-Box Projection ---
+    pr = ts_out["proj"]
+    py_proj = py_project_reflect_box(pr["v"], pr["width"], pr["height"], pr["pad"], pr["fftW"], pr["fftH"])
+    max_proj_err = max(abs(a - b) for a, b in zip(pr["z"], py_proj))
+
     pipeline_checks = [
         ("2D Wave PSF Strehl (def+astig+coma)", pinfo["strehl"], py_strehl, 1e-6),
         ("2D Wave PSF Captured Energy", pinfo["captured"], py_captured, 1e-6),
         ("2D Wave PSF Max Pixel Error", max_psf_err, 0.0, 1e-6),
         ("2D Reflect Conv Max Pixel Error", max_conv_err, 0.0, 1e-5),
         ("2D Reflect Adjoint Max Pixel Error", max_adj_err, 0.0, 1e-5),
-        ("Convex Opt ADMM vs Py-PGD Rel Gap", rel_opt_gap, 0.0, 0.015),
+        ("Exact Reflect-Box Proj Max Error", max_proj_err, 0.0, 1e-12),
+        ("Interior Reflect-TV ADMM vs Py-PGD", rel_opt_gap, 0.0, 0.015),
     ]
 
     all_ok = True

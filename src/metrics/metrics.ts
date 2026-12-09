@@ -1,7 +1,7 @@
 import { LinearRgbImage, linearRgbToLuminance, linearToSrgb } from '../optics/chromatic';
 import { normalizedCsfWeight } from '../optics/csf';
 import { fft2d, nextPowerOfTwo } from '../optics/fft';
-import { OpticalConfig, PsfResult } from '../optics/types';
+import { OpticalConfig, OpticalModelReliability, PsfResult } from '../optics/types';
 import { generatePsf } from '../optics/psf';
 import { simulateRetinalImage } from '../algorithms/linearConvolve';
 
@@ -318,6 +318,9 @@ export interface SensitivityPoint {
   unmodifiedSharpness: number;
   compensatedSharpness: number;
   ringingIndex: number;
+  psfReliability: OpticalModelReliability;
+  capturedEnergyFraction: number;
+  nyquistSafe: boolean;
 }
 
 /**
@@ -393,6 +396,9 @@ export function runMismatchSensitivitySweep(
       unmodifiedSharpness: mUnmod.edgeSharpnessRatio,
       compensatedSharpness: mComp.edgeSharpnessRatio,
       ringingIndex: mComp.ringingOvershootIndex,
+      psfReliability: truePsf.modelReliability,
+      capturedEnergyFraction: truePsf.capturedEnergyFraction,
+      nyquistSafe: truePsf.nyquistSafe,
     });
   }
 
@@ -400,28 +406,49 @@ export function runMismatchSensitivitySweep(
 }
 
 /**
- * MNREAD Continuous Reading Performance Measures (University of Minnesota standard).
+ * MNREAD-Style Experimental Reading Performance Measures.
  *
- * Each sentence is 60 characters (= 10 standard words).
- * Standard reference distance is 40 cm; distance correction adds log10(40 / distanceCm) to logMAR.
+ * Each sentence is strictly 60 characters (= 10.0 standard 6-char words, Mansfield et al. 1993).
+ *
+ * Distinction between ClearSight experimental metrics and clinical Calabrèse (2016) ACC:
+ * - Published Calabrèse Reading Accessibility Index (ACC, JAMA Ophthalmology 2016, PMC5369600)
+ *   is defined strictly as the mean reading speed across the 10 largest MNREAD print sizes
+ *   spanning **0.4 to 1.3 logMAR** in 0.1 logMAR steps at **40 cm** viewing distance, divided
+ *   by 200 wpm (normal young-adult reference).
+ * - ClearSight browser sessions typically span smaller ranges (e.g. 0.0–0.7 logMAR at desktop
+ *   distances) and therefore report `experimentalSpeedIndex` (mean wpm / 200 across the tested
+ *   range), reserving `calabreseAcc` strictly for runs covering 0.4–1.3 logMAR at 40 cm.
  */
 export interface MnreadTrial {
-  nominalLogMar: number; // Print size in logMAR at actual viewing distance
+  nominalLogMar: number; // Nominal target print size in logMAR
+  actualLogMar?: number; // Actual rendered angular logMAR (from measured 'x' height & PPD)
+  displayLimited?: boolean; // True when screen pixel pitch cannot faithfully render nominalLogMar
+  clipped?: boolean; // True if canvas hit hard ceiling and clipped text (invalidates trial)
   durationSec: number; // Measured reading time in seconds (must be > 0 unless abandoned)
   errorsWords: number; // Number of words missed/misread (0..10)
   abandoned?: boolean; // True if user could not read the sentence
 }
 
 export interface MnreadSummary {
-  readingAcuityLogMar: number; // Step-aware RA = smallest read + (step/10) * totalErrors
+  readingAcuityLogMar: number; // Step-aware RA using actual rendered logMAR: smallestRead + (step/10) * totalErrors
   maxReadingSpeedWpm: number; // MRS = mean speed on fluent plateau
-  criticalPrintSizeLogMar: number; // CPS = smallest print size sustaining >= 80% of MRS
-  readingAccessibilityIndex: number | null; // True Calabrèse (2016) RAI only if 0.0..0.9 logMAR covered; else null
-  partialSpeedIndex: number; // Mean speed across tested range / 200 wpm (clearly distinct from full RAI)
-  coversFullRaiRange: boolean;
+  criticalPrintSizeLogMar: number; // CPS = smallest actual print size sustaining >= 80% of MRS
+  calabreseAcc: number | null; // Published Calabrèse (2016) ACC (0.4..1.3 logMAR @ 40 cm), null otherwise
+  experimentalSpeedIndex: number; // ClearSight experimental mean speed across tested range / 200 wpm
+  coversCalabreseAccRange: boolean; // True iff 0.4..1.3 logMAR in 0.1 steps @ ~40 cm & unclipped
+  anyDisplayLimited: boolean; // True if any trial was pixel-density limited
+  anyClipped: boolean; // True if any trial hit clipping
   stepSizeLogMar: number;
+  testedRangeLabel: string;
   snellenEquivalent: string;
-  trialSpeedsWpm: Array<{ logMar: number; wpm: number; errors: number }>;
+  trialSpeedsWpm: Array<{
+    nominalLogMar: number;
+    actualLogMar: number;
+    logMar: number;
+    wpm: number;
+    errors: number;
+    displayLimited: boolean;
+  }>;
 }
 
 /**
@@ -440,55 +467,93 @@ export function mnreadDistanceCorrectionLogMar(viewingDistanceCm: number): numbe
   return Math.log10(40 / Math.max(10, viewingDistanceCm));
 }
 
-export function computeMnreadMetrics(trials: MnreadTrial[]): MnreadSummary {
+export function computeMnreadMetrics(
+  trials: MnreadTrial[],
+  viewingDistanceCm?: number
+): MnreadSummary {
   if (trials.length === 0) {
     return {
       readingAcuityLogMar: 1.0,
       maxReadingSpeedWpm: 0,
       criticalPrintSizeLogMar: 1.0,
-      readingAccessibilityIndex: null,
-      partialSpeedIndex: 0,
-      coversFullRaiRange: false,
+      calabreseAcc: null,
+      experimentalSpeedIndex: 0,
+      coversCalabreseAccRange: false,
+      anyDisplayLimited: false,
+      anyClipped: false,
       stepSizeLogMar: 0.1,
+      testedRangeLabel: 'none',
       snellenEquivalent: '20/200',
       trialSpeedsWpm: [],
     };
   }
 
-  // Sort from largest print (highest logMAR) to smallest print (lowest logMAR)
-  const sorted = [...trials].sort((a, b) => b.nominalLogMar - a.nominalLogMar);
+  // Sort from largest actual print (highest logMAR) to smallest actual print
+  const enriched = trials.map((t) => ({
+    ...t,
+    effLogMar: t.actualLogMar ?? t.nominalLogMar,
+  }));
+  const sorted = [...enriched].sort((a, b) => b.effLogMar - a.effLogMar);
+  const anyDisplayLimited = sorted.some((t) => t.displayLimited === true);
+  const anyClipped = sorted.some((t) => t.clipped === true);
+
+  // Use median adjacent nominal step size (robust to single display-limited endpoints)
+  const nomSorted = [...sorted].sort((a, b) => b.nominalLogMar - a.nominalLogMar);
   const stepSizeLogMar =
-    sorted.length >= 2
-      ? Math.max(0.05, Number(Math.abs(sorted[0].nominalLogMar - sorted[1].nominalLogMar).toFixed(3)))
+    nomSorted.length >= 2
+      ? Math.max(0.05, Number(Math.abs(nomSorted[0].nominalLogMar - nomSorted[1].nominalLogMar).toFixed(3)))
       : 0.1;
-  const completed = sorted.filter((t) => !t.abandoned && t.errorsWords < 10 && t.durationSec > 0.1);
+
+  const minEff = sorted[sorted.length - 1].effLogMar;
+  const maxEff = sorted[0].effLogMar;
+  const testedRangeLabel = `${minEff.toFixed(2)}–${maxEff.toFixed(2)} logMAR`;
+
+  const completed = sorted.filter(
+    (t) => !t.abandoned && !t.clipped && t.errorsWords < 10 && t.durationSec > 0.1
+  );
 
   if (completed.length === 0) {
-    const largest = sorted[0].nominalLogMar;
+    const largest = sorted[0].effLogMar;
     return {
       readingAcuityLogMar: Number((largest + stepSizeLogMar).toFixed(3)),
       maxReadingSpeedWpm: 0,
       criticalPrintSizeLogMar: Number((largest + stepSizeLogMar).toFixed(2)),
-      readingAccessibilityIndex: null,
-      partialSpeedIndex: 0,
-      coversFullRaiRange: false,
+      calabreseAcc: null,
+      experimentalSpeedIndex: 0,
+      coversCalabreseAccRange: false,
+      anyDisplayLimited,
+      anyClipped,
       stepSizeLogMar,
+      testedRangeLabel,
       snellenEquivalent: logMarToSnellen(largest + stepSizeLogMar),
-      trialSpeedsWpm: sorted.map((t) => ({ logMar: t.nominalLogMar, wpm: 0, errors: t.errorsWords })),
+      trialSpeedsWpm: sorted.map((t) => ({
+        nominalLogMar: t.nominalLogMar,
+        actualLogMar: t.effLogMar,
+        logMar: t.effLogMar,
+        wpm: 0,
+        errors: t.errorsWords,
+        displayLimited: Boolean(t.displayLimited),
+      })),
     };
   }
 
   // Reading speed per MNREAD formula (60-char = 10 standard words): WPM = 60 * (10 - errors) / durationSec
   const trialSpeedsWpm = sorted.map((t) => {
-    const correctWords = t.abandoned ? 0 : Math.max(0, 10 - t.errorsWords);
-    const wpm = !t.abandoned && t.durationSec > 0.1 ? (60 * correctWords) / t.durationSec : 0;
-    return { logMar: t.nominalLogMar, wpm, errors: t.errorsWords };
+    const correctWords = t.abandoned || t.clipped ? 0 : Math.max(0, 10 - t.errorsWords);
+    const wpm = !t.abandoned && !t.clipped && t.durationSec > 0.1 ? (60 * correctWords) / t.durationSec : 0;
+    return {
+      nominalLogMar: t.nominalLogMar,
+      actualLogMar: t.effLogMar,
+      logMar: t.effLogMar,
+      wpm,
+      errors: t.errorsWords,
+      displayLimited: Boolean(t.displayLimited),
+    };
   });
 
-  // Step-aware Reading Acuity:
-  // Each standard word corresponds to (stepSizeLogMar / 10) logMAR (= 0.01 logMAR at standard 0.1 step)
+  // Step-aware Reading Acuity using ACTUAL rendered smallest read print size:
   const perWordPenalty = stepSizeLogMar / 10;
-  const smallestRead = completed[completed.length - 1].nominalLogMar;
+  const smallestRead = completed[completed.length - 1].effLogMar;
   const totalErrors = completed.reduce((acc, t) => acc + Math.max(0, Math.min(10, t.errorsWords)), 0);
   const readingAcuityLogMar = Number((smallestRead + perWordPenalty * totalErrors).toFixed(3));
 
@@ -499,37 +564,54 @@ export function computeMnreadMetrics(trials: MnreadTrial[]): MnreadSummary {
   const topK = speedsDesc.slice(0, Math.min(3, speedsDesc.length));
   const maxReadingSpeedWpm = topK.reduce((a, b) => a + b, 0) / topK.length;
 
-  // Critical Print Size (CPS): smallest print size supporting >= 80% of MRS
+  // Critical Print Size (CPS): smallest actual print size supporting >= 80% of MRS
   const thresholdWpm = 0.8 * maxReadingSpeedWpm;
-  let criticalPrintSizeLogMar = completed[0].nominalLogMar;
+  let criticalPrintSizeLogMar = completed[0].effLogMar;
   for (const row of trialSpeedsWpm) {
     if (row.wpm >= thresholdWpm) {
-      criticalPrintSizeLogMar = row.logMar;
+      criticalPrintSizeLogMar = row.actualLogMar;
     }
   }
 
-  // True Calabrèse (2016) RAI requires all 10 standard print sizes 0.0..0.9 logMAR in 0.1 steps.
-  const maxTested = sorted[0].nominalLogMar;
-  const minTested = sorted[sorted.length - 1].nominalLogMar;
-  const coversFullRaiRange =
-    Math.abs(stepSizeLogMar - 0.1) < 0.01 && maxTested >= 0.89 && minTested <= 0.01 && sorted.length >= 10;
+  // Published Calabrèse et al. (2016, PMC5369600) Reading Accessibility Index (ACC):
+  // Exact 10 print sizes 0.4, 0.5, ..., 1.3 logMAR at 40 cm viewing distance.
+  const CALABRESE_SIZES = [1.3, 1.2, 1.1, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4];
+  const distanceIs40Cm =
+    viewingDistanceCm !== undefined && Math.abs(viewingDistanceCm - 40) <= 2.0;
+  const calabreseMatches = CALABRESE_SIZES.map((targetLm) =>
+    trialSpeedsWpm.find((row) => Math.abs(row.actualLogMar - targetLm) <= 0.025)
+  );
+  const coversCalabreseAccRange =
+    distanceIs40Cm && !anyClipped && calabreseMatches.every((m) => m !== undefined);
 
-  const everydayTrials = trialSpeedsWpm.filter((t) => t.logMar >= -0.01 && t.logMar <= 0.91);
-  const meanEverydayWpm =
-    everydayTrials.length > 0
-      ? everydayTrials.reduce((a, b) => a + b.wpm, 0) / everydayTrials.length
-      : maxReadingSpeedWpm;
-  const partialSpeedIndex = Number((meanEverydayWpm / 200).toFixed(3));
-  const readingAccessibilityIndex = coversFullRaiRange ? partialSpeedIndex : null;
+  const calabreseAcc = coversCalabreseAccRange
+    ? Number(
+        (
+          calabreseMatches.reduce((acc, m) => acc + (m?.wpm ?? 0), 0) /
+          (CALABRESE_SIZES.length * 200)
+        ).toFixed(3)
+      )
+    : null;
+
+  // ClearSight Experimental Speed Index (mean reading speed across tested range / 200 wpm)
+  const validRows = trialSpeedsWpm;
+  const meanTestedWpm =
+    validRows.length > 0
+      ? validRows.reduce((a, b) => a + b.wpm, 0) / validRows.length
+      : 0;
+  const experimentalSpeedIndex = Number((meanTestedWpm / 200).toFixed(3));
 
   return {
     readingAcuityLogMar,
     maxReadingSpeedWpm: Math.round(maxReadingSpeedWpm),
     criticalPrintSizeLogMar: Number(criticalPrintSizeLogMar.toFixed(2)),
-    readingAccessibilityIndex,
-    partialSpeedIndex,
-    coversFullRaiRange,
+    calabreseAcc,
+    experimentalSpeedIndex,
+    coversCalabreseAccRange,
+    anyDisplayLimited,
+    anyClipped,
     stepSizeLogMar,
+    testedRangeLabel,
     snellenEquivalent: logMarToSnellen(readingAcuityLogMar),
     trialSpeedsWpm,
   };

@@ -46,10 +46,11 @@ export interface AlgorithmResult {
   preClipMax: number; // Maximum raw unconstrained intensity before range enforcement
   clippedFraction: number; // Fraction of pixels hitting 0 or 1 display limits
   iterationsUsed: number;
-  objectiveInitial?: number; // Initial convex objective (iterative solvers)
-  objectiveFinal?: number; // Final convex objective (iterative solvers)
-  primalResidual?: number; // ADMM ||X - Z||_2 / sqrt(N)
-  dualResidual?: number; // ADMM rho * ||Z_k - Z_{k-1}||_2 / sqrt(N)
+  objectiveInitial?: number; // Initial padded reflect-consistent convex objective F(R * target)
+  objectiveSolverFinal?: number; // Convex objective F(Z^K) of final ADMM iterate before post-processing
+  objectiveFinal?: number; // Convex objective F(R * displayed) of actual returned output after any post-processing
+  primalResidual?: number; // Complete 2-block ADMM RMS primal residual sqrt((||X-Z||^2 + ||DxX-Wx||^2 + ||DyX-Wy||^2) / (3N))
+  dualResidual?: number; // Complete 2-block ADMM RMS dual residual ||rho_Z*dZ + rho_W*div(dW)|| / sqrt(N)
   converged?: boolean;
   notes?: string;
 }

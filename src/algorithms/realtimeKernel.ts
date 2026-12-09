@@ -9,6 +9,7 @@ export interface CompactInverseKernel {
   size: number; // Odd spatial kernel size (e.g., 15)
   channels: [Float32Array, Float32Array, Float32Array]; // R, G, B FIR filter weights (each sums to 1.0)
   headroom: number;
+  isIdentity: boolean; // True when strength == 0 (bypass soft-knee on both CPU & GPU for exact identity)
 }
 
 /**
@@ -16,7 +17,7 @@ export interface CompactInverseKernel {
  * using CSF-weighted Tikhonov inversion + radial Hann windowing + exact DC gain preservation.
  *
  * Designed specifically to run in a single GPU fragment shader pass (WebGL2 in browser,
- * OpenGL ES / Vulkan / AGSL RenderEffect on Android) at 60 fps (<2 ms/frame).
+ * OpenGL ES / Vulkan / AGSL RenderEffect on Android).
  */
 export function designCompactInverseKernel(
   psf: PsfResult,
@@ -36,7 +37,7 @@ export function designCompactInverseKernel(
   if (strength <= 1e-4) {
     const delta = new Float32Array(oddSize * oddSize);
     delta[halfFir * oddSize + halfFir] = 1.0;
-    return { size: oddSize, channels: [delta, delta, delta], headroom: 0 };
+    return { size: oddSize, channels: [delta, delta, delta], headroom: 0, isIdentity: true };
   }
 
   const baseReg = Math.max(0.008, params.wienerReg * Math.pow(1.45 - 0.9 * strength, 2.0));
@@ -137,6 +138,7 @@ export function designCompactInverseKernel(
     size: oddSize,
     channels,
     headroom: Math.max(0, Math.min(0.14, params.contrastHeadroom * 0.65 * strength)),
+    isIdentity: false,
   };
 }
 

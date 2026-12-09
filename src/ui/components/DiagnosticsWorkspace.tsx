@@ -1,9 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlgorithmId, AlgorithmParams } from '../../algorithms';
 import { SensitivityPoint } from '../../metrics/metrics';
-import { OpticalConfig, PsfResult } from '../../optics';
+import { OpticalConfig, OpticalModelReliability, PsfResult } from '../../optics';
 import type { BenchmarkRow } from '../../worker/computeWorker';
-import { Activity, BarChart3, Play, ShieldAlert } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, Play, ShieldAlert } from 'lucide-react';
+
+export interface BenchmarkReliabilityMeta {
+  psfReliability: OpticalModelReliability;
+  capturedEnergyFraction: number;
+  nyquistSafe: boolean;
+  reliabilityNotes: string[];
+}
 
 interface DiagnosticsWorkspaceProps {
   config: OpticalConfig;
@@ -11,6 +18,7 @@ interface DiagnosticsWorkspaceProps {
   algorithmId: AlgorithmId;
   algoParams: AlgorithmParams;
   benchmarkRows: BenchmarkRow[] | null;
+  benchmarkMeta?: BenchmarkReliabilityMeta | null;
   benchmarkStale?: boolean;
   isBenchmarking: boolean;
   onRunBenchmarkAll: () => void;
@@ -28,6 +36,7 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
   psf,
   algorithmId,
   benchmarkRows,
+  benchmarkMeta,
   benchmarkStale,
   isBenchmarking,
   onRunBenchmarkAll,
@@ -360,6 +369,27 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
           </button>
         </div>
 
+        {benchmarkMeta && benchmarkMeta.psfReliability !== 'reliable' && (
+          <div
+            className={
+              benchmarkMeta.psfReliability === 'unreliable' ? 'callout-danger' : 'callout-warn'
+            }
+            style={{ marginBottom: 12 }}
+          >
+            <AlertTriangle size={15} />
+            <span>
+              <strong>
+                Benchmark PSF Model is {benchmarkMeta.psfReliability.toUpperCase()} (
+                {(benchmarkMeta.capturedEnergyFraction * 100).toFixed(1)}% energy captured
+                {!benchmarkMeta.nyquistSafe ? ', phase-sampling limit exceeded' : ''}):
+              </strong>{' '}
+              {benchmarkMeta.psfReliability === 'unreliable'
+                ? 'Algorithm rankings below are NOT physically valid because substantial optical blur falls outside the 65×65 kernel or aliases the pupil grid.'
+                : 'Quantitative comparisons below have reduced boundary accuracy.'}
+            </span>
+          </div>
+        )}
+
         {benchmarkRows ? (
           <div className="table-scroll">
             <table className="data-table">
@@ -456,6 +486,7 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
               <thead>
                 <tr>
                   <th>True-Eye Perturbation</th>
+                  <th>PSF Model</th>
                   <th>Unmodified SSIM</th>
                   <th>Compensated SSIM</th>
                   <th>Δ SSIM</th>
@@ -470,6 +501,19 @@ export const DiagnosticsWorkspace: React.FC<DiagnosticsWorkspaceProps> = ({
                     <tr key={pt.deltaLabel} className={pt.deltaValue === 0 ? 'row-active' : ''}>
                       <td className="mono">
                         <strong>{pt.deltaLabel}</strong> {pt.deltaValue === 0 ? '(Matched)' : ''}
+                      </td>
+                      <td className="mono">
+                        <span
+                          className={
+                            pt.psfReliability === 'reliable'
+                              ? 'badge badge-ok'
+                              : pt.psfReliability === 'degraded'
+                                ? 'badge badge-warn'
+                                : 'badge badge-danger'
+                          }
+                        >
+                          {pt.psfReliability} ({(pt.capturedEnergyFraction * 100).toFixed(0)}%)
+                        </span>
                       </td>
                       <td className="mono">{pt.unmodifiedSsim.toFixed(4)}</td>
                       <td className="mono">{pt.compensatedSsim.toFixed(4)}</td>

@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  DEFAULT_ALGORITHM_PARAMS,
-  runRealtimeFirPrecompensation,
+  ALGORITHM_CATALOG,
+  AlgorithmId,
+  AlgorithmParams,
+  runAlgorithm,
 } from '../../algorithms';
 import {
   buildCalibrationConfigForResidual,
@@ -9,46 +11,132 @@ import {
   generatePsf,
   linearRgbToRgba,
   OpticalConfig,
+  OpticalModelReliability,
   rgbaToLinearRgb,
   verifyCalibrationResidualMD,
 } from '../../optics';
-import { CheckCircle2, Crosshair, Ruler, SlidersHorizontal } from 'lucide-react';
+import { CalibrationDeviceMeta } from '../../optics/profileValidation';
+import { AlertTriangle, CheckCircle2, Crosshair, Ruler, SlidersHorizontal } from 'lucide-react';
 
 interface CalibrationWorkspaceProps {
   config: OpticalConfig;
   onChangeConfig: (next: OpticalConfig) => void;
+  algorithmId: AlgorithmId;
+  onChangeAlgorithm: (id: AlgorithmId) => void;
+  algoParams: AlgorithmParams;
+  calibrationMeta?: CalibrationDeviceMeta;
+  onSaveCalibrationMeta: (meta: CalibrationDeviceMeta) => void;
 }
 
-const CARD_WIDTH_MM = 85.6; // ISO/IEC 7810 ID-1 standard credit/ID card width
+const CARD_LONG_MM = 85.6; // ISO/IEC 7810 ID-1 standard credit/ID card long edge
+const CARD_SHORT_MM = 53.98; // ISO/IEC 7810 ID-1 standard credit/ID card short edge (fits narrow phones)
 const SWEEP_W = 220;
 const SWEEP_H = 92;
+const MIN_PPI = 60;
+const MAX_PPI = 320;
+
+interface PatchDiagnostics {
+  reliability: OpticalModelReliability;
+  capturedPct: number;
+  nyquistSafe: boolean;
+}
 
 export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   config,
   onChangeConfig,
+  algorithmId,
+  onChangeAlgorithm,
+  algoParams,
+  calibrationMeta,
+  onSaveCalibrationMeta,
 }) => {
-  const [cardWidthPx, setCardWidthPx] = useState<number>(() =>
-    Math.round((config.displayPpi * CARD_WIDTH_MM) / 25.4)
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
   );
+  const [browserZoomScale, setBrowserZoomScale] = useState<number>(() =>
+    typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.scale : 1
+  );
+  const [cardEdgeMode, setCardEdgeMode] = useState<'long' | 'short'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 480 ? 'short' : 'long'
+  );
+
+  const refMm = cardEdgeMode === 'long' ? CARD_LONG_MM : CARD_SHORT_MM;
+  const minBarPx = Math.round((MIN_PPI * refMm) / 25.4);
+  const maxBarPx = Math.round((MAX_PPI * refMm) / 25.4);
+
+  const [barWidthPx, setBarWidthPx] = useState<number>(() =>
+    Math.max(minBarPx, Math.min(maxBarPx, Math.round((config.displayPpi * refMm) / 25.4)))
+  );
+
+  // Keep barWidthPx synchronized when switching between 85.60 mm and 53.98 mm edge modes
+  const handleSwitchEdgeMode = (nextMode: 'long' | 'short') => {
+    const curPpi = Math.max(MIN_PPI, Math.min(MAX_PPI, Math.round((barWidthPx * 25.4) / refMm)));
+    const nextMm = nextMode === 'long' ? CARD_LONG_MM : CARD_SHORT_MM;
+    const nextMin = Math.round((MIN_PPI * nextMm) / 25.4);
+    const nextMax = Math.round((MAX_PPI * nextMm) / 25.4);
+    setCardEdgeMode(nextMode);
+    setBarWidthPx(Math.max(nextMin, Math.min(nextMax, Math.round((curPpi * nextMm) / 25.4))));
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      setViewportWidth(window.innerWidth);
+      if (window.visualViewport) setBrowserZoomScale(window.visualViewport.scale);
+    };
+    window.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+    };
+  }, []);
+
   const [selectedClockDeg, setSelectedClockDeg] = useState<number | null>(null);
   // Explicit user-selected experimental test cylinder (never invented silently on spoke click!)
   const [testCylinderD, setTestCylinderD] = useState<number>(0);
   const [duochromeChoice, setDuochromeChoice] = useState<'red' | 'green' | 'equal' | null>(null);
   const [selectedSweepD, setSelectedSweepD] = useState<number | null>(null);
   const [appliedBanner, setAppliedBanner] = useState<string | null>(null);
+  const [patchDiags, setPatchDiags] = useState<Record<number, PatchDiagnostics>>({});
 
   const sweepCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
   const candidateDiopters = [0.0, 0.5, 1.0, 1.5, 2.0];
 
-  const derivedPpi = Math.max(72, Math.min(320, Math.round((cardWidthPx * 25.4) / CARD_WIDTH_MM)));
+  const derivedPpi = Math.max(MIN_PPI, Math.min(MAX_PPI, Math.round((barWidthPx * 25.4) / refMm)));
   const derivedPpd = computePixelsPerDegree(derivedPpi, config.viewingDistanceCm);
+
+  const cardExceedsViewport = barWidthPx > viewportWidth - 48;
+  const zoomWarning = Math.abs(browserZoomScale - 1) > 0.02;
+  const deviceChangedWarning =
+    calibrationMeta !== undefined &&
+    typeof window !== 'undefined' &&
+    (Math.abs(calibrationMeta.dpr - (window.devicePixelRatio || 1)) > 0.05 ||
+      calibrationMeta.screenW !== window.screen.width ||
+      calibrationMeta.screenH !== window.screen.height);
 
   const applyPpi = () => {
     onChangeConfig({ ...config, displayPpi: derivedPpi });
+    if (typeof window !== 'undefined') {
+      onSaveCalibrationMeta({
+        dpr: window.devicePixelRatio || 1,
+        screenW: window.screen.width,
+        screenH: window.screen.height,
+        calibratedAtIso: new Date().toISOString(),
+      });
+    }
     setAppliedBanner(
-      `Saved calibrated display density: ${derivedPpi} CSS PPI (${derivedPpd.toFixed(1)} px/deg at ${config.viewingDistanceCm} cm).`
+      `Saved calibrated display density: ${derivedPpi} CSS PPI (${derivedPpd.toFixed(1)} px/deg at ${config.viewingDistanceCm} cm) using ${refMm.toFixed(2)} mm reference.`
     );
   };
+
+  // Match preview algorithm to the user's active personalized algorithm so clicking a patch
+  // reproduces the EXACT perceptual result in the Optical Lab!
+  const activeMeta = ALGORITHM_CATALOG.find((a) => a.id === algorithmId);
+  const isPersonalizedActive = activeMeta?.personalized === true;
+  const effectivePreviewAlgId: AlgorithmId = isPersonalizedActive ? algorithmId : 'realtime-fir';
+  const effectivePreviewAlgName =
+    ALGORITHM_CATALOG.find((a) => a.id === effectivePreviewAlgId)?.shortName ?? effectivePreviewAlgId;
 
   // Sign convention for ResidualRefractiveState:
   // +M_res = myopic excess converging power (red sharper on duochrome)
@@ -57,7 +145,8 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   const activeTestCyl = selectedClockDeg !== null ? testCylinderD : 0;
   const activeAxis = selectedClockDeg ?? 0;
 
-  // Render live 5-patch perceptual pre-compensation sweep at exact 1:1 CSS pixels
+  // Render live 5-patch perceptual pre-compensation sweep at exact 1:1 CSS pixels using
+  // the EXACT active PSF model, kernel cap (65), algorithm, and parameters!
   useEffect(() => {
     const baseCanvas = document.createElement('canvas');
     baseCanvas.width = SWEEP_W;
@@ -79,6 +168,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
 
     const srcRgba = ctx.getImageData(0, 0, SWEEP_W, SWEEP_H).data;
     const linearSrc = rgbaToLinearRgb(srcRgba, SWEEP_W, SWEEP_H);
+    const nextDiags: Record<number, PatchDiagnostics> = {};
 
     candidateDiopters.forEach((magD, idx) => {
       const targetCanvas = sweepCanvasRefs.current[idx];
@@ -90,34 +180,41 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
 
       if (magD === 0 && activeTestCyl === 0) {
         tctx.drawImage(baseCanvas, 0, 0);
+        nextDiags[magD] = { reliability: 'reliable', capturedPct: 100, nyquistSafe: true };
         return;
       }
 
-      // Build exact corneal/relaxed OpticalConfig whose verified residual M_res == residualSign * magD
+      // Build exact corneal/relaxed OpticalConfig preserving the user's active psfModel!
       const targetResidualMD = residualSign * magD;
       const testCfg = buildCalibrationConfigForResidual(
-        { ...config, psfModel: 'wave-polychromatic' },
+        config,
         targetResidualMD,
         activeTestCyl,
         activeAxis
       );
-      const psf = generatePsf(testCfg, { maxKernelSize: 35 });
-      const res = runRealtimeFirPrecompensation(
+      const psf = generatePsf(testCfg, { maxKernelSize: 65 });
+      nextDiags[magD] = {
+        reliability: psf.modelReliability,
+        capturedPct: psf.capturedEnergyFraction * 100,
+        nyquistSafe: psf.nyquistSafe,
+      };
+      const res = runAlgorithm(
+        effectivePreviewAlgId,
         linearSrc,
-        psf,
-        { ...DEFAULT_ALGORITHM_PARAMS, strength: 0.85 },
-        config.displayLuminanceCdM2
+        { psf, luminanceCdM2: config.displayLuminanceCdM2 },
+        algoParams
       );
       const outRgba = linearRgbToRgba(res.displayed);
       tctx.putImageData(new ImageData(new Uint8ClampedArray(outRgba), SWEEP_W, SWEEP_H), 0, 0);
     });
-  }, [config, residualSign, activeTestCyl, activeAxis]);
+
+    setPatchDiags(nextDiags);
+  }, [config, residualSign, activeTestCyl, activeAxis, effectivePreviewAlgId, algoParams]);
 
   const applySelfCalibration = (magD: number) => {
     setSelectedSweepD(magD);
     const targetResidualMD = residualSign * magD;
-    // Apply the EXACT same corneal/relaxed optical state that rendered the chosen sweep patch
-    // so vertex-distance and age-accommodation assumptions do not silently alter the chosen blur!
+    // Apply the EXACT same optical config AND algorithm that rendered the selected sweep patch!
     const nextConfig = buildCalibrationConfigForResidual(
       config,
       targetResidualMD,
@@ -126,12 +223,26 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
     );
     const verifiedM = verifyCalibrationResidualMD(nextConfig);
     onChangeConfig(nextConfig);
+    if (!isPersonalizedActive && (magD !== 0 || activeTestCyl !== 0)) {
+      onChangeAlgorithm(effectivePreviewAlgId);
+    }
+    const diag = patchDiags[magD];
+    const relNote =
+      diag && diag.reliability !== 'reliable'
+        ? ` [Warning: PSF model is ${diag.reliability} at this defocus (${diag.capturedPct.toFixed(0)}% energy captured).]`
+        : '';
     setAppliedBanner(
-      `Applied experimental perceptual filter state: M_res = ${verifiedM >= 0 ? '+' : ''}${verifiedM.toFixed(2)} D` +
+      `Applied matching perceptual filter (${effectivePreviewAlgName}, ${config.psfModel}, strength ${Math.round(algoParams.strength * 100)}%): ` +
+        `M_res = ${verifiedM >= 0 ? '+' : ''}${verifiedM.toFixed(2)} D` +
         (activeTestCyl !== 0 ? `, C = ${activeTestCyl.toFixed(2)} D × ${activeAxis}°` : '') +
-        ` at ${config.viewingDistanceCm} cm (corneal plane, relaxed model — experimental filter tuning only, NOT a clinical glasses prescription).`
+        ` at ${config.viewingDistanceCm} cm (corneal plane, relaxed model — experimental filter tuning only, NOT a clinical prescription).${relNote}`
     );
   };
+
+  const cardHeightPx =
+    cardEdgeMode === 'long'
+      ? Math.round(barWidthPx * (CARD_SHORT_MM / CARD_LONG_MM))
+      : Math.round(barWidthPx * (CARD_LONG_MM / CARD_SHORT_MM));
 
   return (
     <div className="workspace">
@@ -157,47 +268,104 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
               <Ruler size={16} /> 1. Physical Screen Density Calibration (CSS PPI &amp; PPD)
             </h3>
             <p className="sub-caption">
-              Hold a standard credit/ID card (85.60 mm wide, ISO/IEC 7810 ID-1) directly against
-              the outline below and adjust the slider until the edges match physically. Accurate
-              CSS-pixel density is required for 1:1 calibrated PSF blur and angular logMAR sizing.
+              Hold a standard ISO/IEC 7810 ID-1 credit/ID card (85.60 mm × 53.98 mm) against the
+              outline below and adjust until edges match physically. On narrow smartphone screens,
+              use <strong>Short Edge (53.98 mm)</strong> so the reference fits inside your screen.
             </p>
           </div>
-          <button type="button" className="btn-primary" onClick={applyPpi}>
-            Apply {derivedPpi} PPI
-          </button>
+          <div className="btn-group">
+            <div className="segmented-xs" role="group" aria-label="Credit card orientation">
+              <button
+                type="button"
+                className={cardEdgeMode === 'long' ? 'active' : ''}
+                onClick={() => handleSwitchEdgeMode('long')}
+              >
+                Long Edge (85.6 mm)
+              </button>
+              <button
+                type="button"
+                className={cardEdgeMode === 'short' ? 'active' : ''}
+                onClick={() => handleSwitchEdgeMode('short')}
+              >
+                Short Edge (54.0 mm)
+              </button>
+            </div>
+            <button type="button" className="btn-primary" onClick={applyPpi}>
+              Apply {derivedPpi} PPI
+            </button>
+          </div>
         </div>
 
+        {(zoomWarning || deviceChangedWarning || cardExceedsViewport) && (
+          <div className="callout-warn" style={{ marginBottom: 10 }}>
+            <AlertTriangle size={15} />
+            <div>
+              {zoomWarning && (
+                <div>
+                  <strong>Browser pinch/zoom detected ({browserZoomScale.toFixed(2)}×):</strong>{' '}
+                  Reset browser zoom to 100% before calibrating or running angular tests.
+                </div>
+              )}
+              {deviceChangedWarning && (
+                <div>
+                  <strong>Display geometry changed since last calibration:</strong> Stored PPI was
+                  calibrated on a different screen/DPR ({calibrationMeta?.screenW}×
+                  {calibrationMeta?.screenH}, DPR {calibrationMeta?.dpr.toFixed(2)}). Please
+                  re-calibrate on this screen.
+                </div>
+              )}
+              {cardExceedsViewport && (
+                <div>
+                  <strong>Reference exceeds viewport width ({viewportWidth} CSS px):</strong>{' '}
+                  {cardEdgeMode === 'long'
+                    ? 'Switch to Short Edge (54.0 mm) above so the card fits physically on this screen.'
+                    : 'Use landscape orientation or a wider screen for this PPI range.'}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="cal-card-stage">
-          <div
-            className="credit-card-box"
-            style={{
-              width: `${cardWidthPx}px`,
-              height: `${Math.round(cardWidthPx * (53.98 / 85.6))}px`,
-            }}
-          >
-            <div className="card-chip" />
-            <div className="card-meta">
-              <strong>ISO/IEC 7810 ID-1 Reference</strong>
-              <span className="mono">85.60 mm × 53.98 mm</span>
-              <span className="mono">
-                {cardWidthPx} CSS px → {derivedPpi} PPI • {derivedPpd.toFixed(1)} px/deg @{' '}
-                {config.viewingDistanceCm} cm
-              </span>
+          <div className="physical-canvas-frame">
+            <div
+              className="credit-card-box"
+              style={{
+                width: `${barWidthPx}px`,
+                height: `${Math.min(340, cardHeightPx)}px`,
+                flexShrink: 0,
+                maxWidth: 'none',
+              }}
+            >
+              <div className="card-chip" />
+              <div className="card-meta">
+                <strong>
+                  ISO/IEC 7810 ID-1 ({cardEdgeMode === 'long' ? 'Horizontal 85.60 mm' : 'Vertical Short Edge 53.98 mm'})
+                </strong>
+                <span className="mono">
+                  Matched width = {refMm.toFixed(2)} mm ({barWidthPx} CSS px)
+                </span>
+                <span className="mono">
+                  {derivedPpi} CSS PPI • {derivedPpd.toFixed(1)} px/deg @ {config.viewingDistanceCm} cm
+                </span>
+              </div>
             </div>
           </div>
 
           <label className="control-row cal-slider">
             <div className="control-label">
-              <span>Adjust Card Width to Match Physical Card</span>
-              <span className="mono">{cardWidthPx} CSS px</span>
+              <span>Adjust Width to Match Physical {refMm.toFixed(2)} mm Edge</span>
+              <span className="mono">
+                {barWidthPx} CSS px ({derivedPpi} PPI)
+              </span>
             </div>
             <input
               type="range"
-              min={220}
-              max={640}
+              min={minBarPx}
+              max={maxBarPx}
               step={1}
-              value={cardWidthPx}
-              onChange={(e) => setCardWidthPx(parseInt(e.target.value, 10))}
+              value={barWidthPx}
+              onChange={(e) => setBarWidthPx(parseInt(e.target.value, 10))}
             />
           </label>
         </div>
@@ -337,16 +505,19 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         </section>
       </div>
 
-      {/* Section 3: Live Perceptual Residual-Defocus Sweep (Strict 1:1 CSS Pixels) */}
+      {/* Section 3: Live Perceptual Residual-Defocus Sweep (Exact Active Filter & Strict 1:1 CSS Pixels) */}
       <section className="card">
         <div className="card-header">
           <div>
             <h3>3. Direct Uncorrected Residual-Defocus Sweep (1:1 Calibrated Scale)</h3>
             <p className="sub-caption">
-              Each tile is pre-compensated for the exact stated residual defocus at{' '}
-              <strong>{config.viewingDistanceCm} cm</strong> and rendered at strict 1:1 CSS pixels (
-              {SWEEP_W}×{SWEEP_H} px, zero CSS stretching). Clicking a tile applies that exact
-              residual filter state.
+              Each tile is rendered with your exact active filter pipeline (
+              <strong>{effectivePreviewAlgName}</strong>, <span className="mono">{config.psfModel}</span>,
+              strength <span className="mono">{Math.round(algoParams.strength * 100)}%</span>, 65 px
+              max PSF support) at strict 1:1 CSS pixels ({SWEEP_W}×{SWEEP_H} px). Clicking a tile
+              applies that identical filter state.
+              {!isPersonalizedActive &&
+                ' (Active algorithm is a non-personalized baseline; selecting a non-zero tile switches to RT-FIR to match the preview.)'}
             </p>
           </div>
         </div>
@@ -354,6 +525,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         <div className="sweep-grid-physical">
           {candidateDiopters.map((d, idx) => {
             const signed = residualSign * d;
+            const diag = patchDiags[d];
             return (
               <button
                 key={d}
@@ -367,7 +539,17 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
                       ? 'Unmodified (0.00 D)'
                       : `M_res = ${signed >= 0 ? '+' : ''}${signed.toFixed(2)} D`}
                   </strong>
-                  {selectedSweepD === d && <span className="badge badge-ok">Applied</span>}
+                  <div className="btn-group">
+                    {diag && diag.reliability !== 'reliable' && (
+                      <span
+                        className={diag.reliability === 'unreliable' ? 'badge badge-danger' : 'badge badge-warn'}
+                        title={`PSF energy captured: ${diag.capturedPct.toFixed(1)}%`}
+                      >
+                        {diag.reliability}
+                      </span>
+                    )}
+                    {selectedSweepD === d && <span className="badge badge-ok">Applied</span>}
+                  </div>
                 </div>
                 <canvas
                   ref={(el) => {

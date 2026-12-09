@@ -31,10 +31,10 @@ precision highp float;
 
 uniform sampler2D uSource;
 uniform sampler2D uKernel; // 15x15 RGBA32F (r=kR, g=kG, b=kB)
-uniform vec2 uTexelSize;
+uniform ivec2 uSrcSize;
 uniform int uKernelSize;
 uniform float uHeadroom;
-uniform float uBlend; // 0 = original, 1 = pre-compensated
+uniform float uBlend; // 0 = exact unmodified identity (bypasses soft-knee), 1 = pre-compensated
 
 in vec2 vUv;
 out vec4 fragColor;
@@ -72,23 +72,27 @@ void main() {
   float cLow = uHeadroom * 0.65;
   float cSpan = 1.0 - uHeadroom - cLow;
 
-  vec3 origSrgb = texture(uSource, vUv).rgb;
-  vec3 origLin = srgbToLinear(origSrgb);
-  if (uBlend <= 0.001) {
+  // Exact integer canvas coordinates (x = 0..w-1 left-to-right, y = 0..h-1 top-to-bottom)
+  ivec2 px = ivec2(int(gl_FragCoord.x), (uSrcSize.y - 1) - int(gl_FragCoord.y));
+  ivec2 maxCoord = uSrcSize - ivec2(1);
+
+  vec3 origSrgb = texelFetch(uSource, clamp(px, ivec2(0), maxCoord), 0).rgb;
+  if (uBlend <= 0.0001) {
     fragColor = vec4(origSrgb, 1.0);
     return;
   }
+  vec3 origLin = srgbToLinear(origSrgb);
 
   vec3 acc = vec3(0.0);
-  // Exact 2D spatial CONVOLUTION: (I * g)(u, v) = sum_{dx, dy} I(u - dx, v - dy) * g(dx, dy)
+  // Exact 2D spatial CONVOLUTION: (I * g)[x, y] = sum_{dx, dy} I[x - dx, y - dy] * g[dx, dy]
   for (int ky = 0; ky < 15; ky++) {
     if (ky >= uKernelSize) break;
-    float dy = float(ky - halfK);
+    int dy = ky - halfK;
     for (int kx = 0; kx < 15; kx++) {
       if (kx >= uKernelSize) break;
-      float dx = float(kx - halfK);
-      vec2 sampleUv = clamp(vUv - vec2(dx, dy) * uTexelSize, vec2(0.0), vec2(1.0));
-      vec3 sampleLin = cLow + cSpan * srgbToLinear(texture(uSource, sampleUv).rgb);
+      int dx = kx - halfK;
+      ivec2 sampleCoord = clamp(px - ivec2(dx, dy), ivec2(0), maxCoord);
+      vec3 sampleLin = cLow + cSpan * srgbToLinear(texelFetch(uSource, sampleCoord, 0).rgb);
       vec3 w = texelFetch(uKernel, ivec2(kx, ky), 0).rgb;
       acc += sampleLin * w;
     }
@@ -236,10 +240,12 @@ export class WebGl2PrecompRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, kSize, kSize, 0, gl.RGBA, gl.FLOAT, kData);
     gl.uniform1i(gl.getUniformLocation(this.program, 'uKernel'), 1);
 
-    gl.uniform2f(gl.getUniformLocation(this.program, 'uTexelSize'), 1 / w, 1 / h);
+    gl.uniform2i(gl.getUniformLocation(this.program, 'uSrcSize'), w, h);
     gl.uniform1i(gl.getUniformLocation(this.program, 'uKernelSize'), kSize);
     gl.uniform1f(gl.getUniformLocation(this.program, 'uHeadroom'), kernel.headroom);
-    gl.uniform1f(gl.getUniformLocation(this.program, 'uBlend'), blend);
+    // Bypass soft-knee completely when kernel is exact identity (strength == 0)
+    const effectiveBlend = kernel.isIdentity ? 0.0 : Math.max(0, Math.min(1, blend));
+    gl.uniform1f(gl.getUniformLocation(this.program, 'uBlend'), effectiveBlend);
 
     // Measure texture upload + draw + sync (closer to dynamic frame update cost)
     gl.activeTexture(gl.TEXTURE0);
@@ -271,6 +277,26 @@ export class WebGl2PrecompRenderer {
       rendererInfo: this.rendererInfo,
       benchmarkCaveat: caveat,
     };
+  }
+
+  /**
+   * Read back rendered WebGL2 RGBA framebuffer pixels in top-to-bottom canvas row order
+   * (for live GPU vs. CPU numerical parity verification).
+   */
+  public readPixelsTopDown(): Uint8ClampedArray | null {
+    const gl = this.gl;
+    if (!gl) return null;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const bottomUp = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bottomUp);
+    const topDown = new Uint8ClampedArray(w * h * 4);
+    const rowBytes = w * 4;
+    for (let y = 0; y < h; y++) {
+      const srcOff = (h - 1 - y) * rowBytes;
+      topDown.set(bottomUp.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+    }
+    return topDown;
   }
 
   public dispose(): void {

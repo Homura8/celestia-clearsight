@@ -6,8 +6,8 @@ import {
   createPaddedWorkspace,
   cropPaddedPlane,
   kernelToOtf,
+  projectReflectBoxInPlace,
   reflectPadPlane,
-  syncReflectHaloInPlace,
 } from './linearConvolve';
 import { AlgorithmParams, AlgorithmResult } from './types';
 
@@ -65,21 +65,26 @@ function evaluateAdmmObjective(
 }
 
 /**
- * Solve the physically box-constrained convex pre-compensation problem for a single linear plane:
+ * Solve the convex reflection-consistent box-constrained pre-compensation problem for a single plane:
  *
- *   min_{0 <= X <= 1}  0.5 * || F^{-1}( W(w) * (K(w)*X(w) - T(w)) ) ||_2^2 + lambda_TV * ||nabla X||_1
+ *   min_{Z in C}  0.5 * || F^{-1}( W(w) * (K(w)*Z(w) - T(w)) ) ||_2^2 + lambda_TV * ||nabla_circ Z||_{2,1}
+ *   where C = { Z = R(x) : x in [0, 1]^(W*H) } is the closed convex set of reflect-padded
+ *   physically realizable display signals, and T = R(target).
  *
- * Solved via Alternating Direction Method of Multipliers (ADMM / Half-Quadratic Splitting):
- *   Variables:
- *     X: primal image updated analytically in Fourier domain (1 FFT + 1 IFFT per iteration)
- *     Z: box-constrained projection onto [0, 1] (enforces physical display bounds inside optimization!)
- *     Wx, Wy: gradient auxiliary variables updated via L1 soft thresholding (controls Gibbs ringing!)
+ * Relationship to the production forward operator:
+ *   For every Z = R(x) in C, the interior crop of (K * Z) equals the exact production
+ *   reflect-padded forward simulation operator A(x) = Crop(CircularConv(K, ReflectPad(x))).
+ *   Because the padded Fourier data term also weights the reflected halo residual and periodic
+ *   TV across the padded grid, the minimizer is a well-posed convex approximation close to (not
+ *   algebraically identical to) the interior-only reflect-Neumann problem.
  *
- * When `useCsfWeighting = false`: implements Montalto et al. (2015) / PyOLimp HQS-PC bounded TV solver.
- * When `useCsfWeighting = true`: implements ClearSight Perceptual CSF-Weighted Bounded ADMM,
- * weighting spatial frequencies by Barten's human Contrast Sensitivity Function W_CSF(u) so display
- * dynamic range is focused on human-visible reading frequencies rather than wasted on OTF nulls
- * or frequencies above visual resolution.
+ * Solved via standard 2-block convex ADMM (X vs. (Z, Wx, Wy)):
+ *   - X-update: exact closed-form Fourier solve (1 FFT + 1 IFFT per iteration)
+ *   - Z-update: exact Euclidean projection Pi_C(X + U_Z) onto the closed convex set C
+ *               via `projectReflectBoxInPlace` (restoring standard ADMM convergence guarantees)
+ *   - W-update: exact isotropic L2,1 proximal soft-thresholding for total variation
+ *   - Residuals: complete 2-block primal residual (X - Z and nabla X - W) and
+ *                complete dual residual (rho_Z * dZ + rho_W * nabla^T dW).
  */
 function solveBoundedAdmmPlane(
   src: Float32Array,
@@ -96,9 +101,10 @@ function solveBoundedAdmmPlane(
   rawMax: number;
   clippedCount: number;
   objectiveInitial: number;
-  objectiveFinal: number;
+  objectiveSolverFinal: number;
   primalResidual: number;
   dualResidual: number;
+  evalFinalPlaneObjective: (finalPlane: Float32Array) => number;
 } {
   const ws = createPaddedWorkspace(width, height, kernelSize);
   const { fftW, fftH } = ws;
@@ -195,11 +201,16 @@ function solveBoundedAdmmPlane(
   const xCur = new Float64Array(targetPad);
   const zCur = new Float64Array(targetPad);
   const zPrev = new Float64Array(targetPad);
+  const vZ = new Float64Array(total);
   const uZ = new Float64Array(total);
   const wX = new Float64Array(total);
   const wY = new Float64Array(total);
+  const wXPrev = new Float64Array(total);
+  const wYPrev = new Float64Array(total);
   const uX = new Float64Array(total);
   const uY = new Float64Array(total);
+  const sumScratch = new Float64Array(width * height);
+  const countScratch = new Float64Array(width * height);
 
   const objectiveInitial = evaluateAdmmObjective(
     zCur,
@@ -216,7 +227,7 @@ function solveBoundedAdmmPlane(
   const bufRe = new Float64Array(total);
   const bufIm = new Float64Array(total);
   const tvThresh = lambdaTv / rhoW;
-  const iterations = Math.max(3, Math.min(40, Math.round(params.admmIterations)));
+  const iterations = Math.max(3, Math.min(80, Math.round(params.admmIterations)));
 
   let rawMin = Infinity;
   let rawMax = -Infinity;
@@ -264,30 +275,23 @@ function solveBoundedAdmmPlane(
       }
     }
 
-    // --- Step 2: Z-update (exact [0, 1] physical display projection) + reflect halo sync ---
+    // --- Step 2: Z-update (exact Euclidean projection onto C = { R(x) : x in [0, 1]^(W*H) }) ---
     zPrev.set(zCur);
     for (let i = 0; i < total; i++) {
-      const v = xCur[i] + uZ[i];
-      const zNew = v < 0 ? 0 : v > 1 ? 1 : v;
-      zCur[i] = zNew;
+      vZ[i] = xCur[i] + uZ[i];
     }
-    // Keep padded boundary halo mirror-consistent with cropped interior so K*Z matches
-    // the production reflect-padded forward simulation operator at borders.
-    syncReflectHaloInPlace(zCur, ws);
+    projectReflectBoxInPlace(vZ, zCur, ws, sumScratch, countScratch);
 
     let pNorm2 = 0;
-    let dNorm2 = 0;
     for (let i = 0; i < total; i++) {
       const diffXZ = xCur[i] - zCur[i];
       uZ[i] += diffXZ;
       pNorm2 += diffXZ * diffXZ;
-      const diffZ = zCur[i] - zPrev[i];
-      dNorm2 += diffZ * diffZ;
     }
-    primalResidual = Math.sqrt(pNorm2 / total);
-    dualResidual = rhoZ * Math.sqrt(dNorm2 / total);
 
-    // --- Step 3: W-update (isotropic TV shrinkage for directional ringing suppression) ---
+    // --- Step 3: W-update (exact isotropic TV L2,1 proximal operator) ---
+    wXPrev.set(wX);
+    wYPrev.set(wY);
     for (let y = 0; y < fftH; y++) {
       const yNext = y === fftH - 1 ? 0 : y + 1;
       const rowOff = y * fftW;
@@ -311,13 +315,39 @@ function solveBoundedAdmmPlane(
         }
         wX[idx] = wxNew;
         wY[idx] = wyNew;
-        uX[idx] = vx - wxNew;
-        uY[idx] = vy - wyNew;
+        const rx = gx - wxNew;
+        const ry = gy - wyNew;
+        uX[idx] += rx;
+        uY[idx] += ry;
+        pNorm2 += rx * rx + ry * ry;
       }
     }
+
+    // Complete 2-block ADMM primal & dual residuals (Boyd et al., 2011 Eq. 3.12):
+    //   r^k = [X^k - Z^k; Dx X^k - Wx^k; Dy X^k - Wy^k]
+    //   s^k = rho_Z * (Z^k - Z^{k-1}) + rho_W * (Dx^T (Wx^k - Wx^{k-1}) + Dy^T (Wy^k - Wy^{k-1}))
+    let dNorm2 = 0;
+    for (let y = 0; y < fftH; y++) {
+      const yPrev = y === 0 ? fftH - 1 : y - 1;
+      const rowOff = y * fftW;
+      const prevRowOff = yPrev * fftW;
+      for (let x = 0; x < fftW; x++) {
+        const xPrev = x === 0 ? fftW - 1 : x - 1;
+        const idx = rowOff + x;
+        const idxLeft = rowOff + xPrev;
+        const idxUp = prevRowOff + x;
+
+        const dDivX = (wX[idxLeft] - wXPrev[idxLeft]) - (wX[idx] - wXPrev[idx]);
+        const dDivY = (wY[idxUp] - wYPrev[idxUp]) - (wY[idx] - wYPrev[idx]);
+        const sVal = rhoZ * (zCur[idx] - zPrev[idx]) + rhoW * (dDivX + dDivY);
+        dNorm2 += sVal * sVal;
+      }
+    }
+    primalResidual = Math.sqrt(pNorm2 / (3 * total));
+    dualResidual = Math.sqrt(dNorm2 / total);
   }
 
-  const objectiveFinal = evaluateAdmmObjective(
+  const objectiveSolverFinal = evaluateAdmmObjective(
     zCur,
     fftW,
     fftH,
@@ -344,15 +374,31 @@ function solveBoundedAdmmPlane(
     if (plane[i] <= 0.001 || plane[i] >= 0.999) clippedCount++;
   }
 
+  const evalFinalPlaneObjective = (finalPlane: Float32Array): number => {
+    const finalPad = reflectPadPlane(finalPlane, ws);
+    return evaluateAdmmObjective(
+      finalPad,
+      fftW,
+      fftH,
+      kRe,
+      kIm,
+      tRe,
+      tIm,
+      w2Buf,
+      lambdaTv
+    );
+  };
+
   return {
     plane,
     rawMin,
     rawMax,
     clippedCount,
     objectiveInitial,
-    objectiveFinal,
+    objectiveSolverFinal,
     primalResidual,
     dualResidual,
+    evalFinalPlaneObjective,
   };
 }
 
@@ -388,6 +434,7 @@ export function runBoundedAdmmPrecompensation(
       clippedFraction: 0,
       iterationsUsed: 0,
       objectiveInitial: 0,
+      objectiveSolverFinal: 0,
       objectiveFinal: 0,
       primalResidual: 0,
       dualResidual: 0,
@@ -450,8 +497,16 @@ export function runBoundedAdmmPrecompensation(
     }
   }
 
+  const hasPostProcessing = options.useCsfWeighting || params.strength < 0.2;
   const objectiveInitial = (resR.objectiveInitial + resG.objectiveInitial + resB.objectiveInitial) / 3;
-  const objectiveFinal = (resR.objectiveFinal + resG.objectiveFinal + resB.objectiveFinal) / 3;
+  const objectiveSolverFinal =
+    (resR.objectiveSolverFinal + resG.objectiveSolverFinal + resB.objectiveSolverFinal) / 3;
+  const objectiveFinal = hasPostProcessing
+    ? (resR.evalFinalPlaneObjective(resR.plane) +
+        resG.evalFinalPlaneObjective(resG.plane) +
+        resB.evalFinalPlaneObjective(resB.plane)) /
+      3
+    : objectiveSolverFinal;
   const primalResidual = Math.max(resR.primalResidual, resG.primalResidual, resB.primalResidual);
   const dualResidual = Math.max(resR.dualResidual, resG.dualResidual, resB.dualResidual);
 
@@ -468,11 +523,15 @@ export function runBoundedAdmmPrecompensation(
     preClipMin: Math.min(resR.rawMin, resG.rawMin, resB.rawMin),
     preClipMax: Math.max(resR.rawMax, resG.rawMax, resB.rawMax),
     clippedFraction: (resR.clippedCount + resG.clippedCount + resB.clippedCount) / (3 * n),
-    iterationsUsed: Math.max(3, Math.min(40, Math.round(params.admmIterations))),
+    iterationsUsed: Math.max(3, Math.min(80, Math.round(params.admmIterations))),
     objectiveInitial,
+    objectiveSolverFinal,
     objectiveFinal,
     primalResidual,
     dualResidual,
-    converged: objectiveFinal <= objectiveInitial * 1.001 && primalResidual < 0.08,
+    converged:
+      objectiveSolverFinal <= objectiveInitial * 1.0001 &&
+      primalResidual < 0.03 &&
+      dualResidual < 0.03,
   };
 }

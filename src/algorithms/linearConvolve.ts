@@ -148,8 +148,9 @@ export function convolvePlaneFft(
 /**
  * Synchronize the padded boundary halo of an in-place padded Float64 buffer so that
  * border pixels outside the central [pad, pad+width) x [pad, pad+height) region match
- * mirror/reflect extension of the interior — ensuring ADMM boundary consistency with
- * the production reflect-padded forward optical operator.
+ * mirror/reflect extension of the interior.
+ * Note: For convex ADMM projection onto C = { R*x : x in [0, 1]^(W*H) }, use
+ * `projectReflectBoxInPlace` instead, which computes the exact Euclidean projection.
  */
 export function syncReflectHaloInPlace(buf: Float64Array, ws: PaddedWorkspace): void {
   const { width, height, pad, fftW, fftH } = ws;
@@ -162,6 +163,60 @@ export function syncReflectHaloInPlace(buf: Float64Array, ws: PaddedWorkspace): 
       if (isInteriorY && x >= pad && x < pad + width) continue;
       const sx = reflectIndex(x - pad, width) + pad;
       buf[dstRow + x] = buf[srcRow + sx];
+    }
+  }
+}
+
+/**
+ * Exact Euclidean projection Pi_C(v) = argmin_{Z in C} 0.5 * ||Z - v||_2^2
+ * onto the closed convex reflection-consistent box set:
+ *   C = { Z = R(x) : x in [0, 1]^(width * height) }
+ *
+ * Because each interior pixel p = (sy, sx) maps orthogonally to a disjoint equivalence class
+ * S_p of m_p reflected copies on the padded grid, the exact Euclidean minimizer is:
+ *   x*_p = clip_{[0, 1]}((1 / m_p) * sum_{q in S_p} v_q),   Z* = R(x*).
+ *
+ * Unlike overwriting halo pixels from the interior, this is the exact non-expansive proximal
+ * operator prox_{iota_C}, preserving standard 2-block convex ADMM convergence theory.
+ */
+export function projectReflectBoxInPlace(
+  vBuf: Float64Array,
+  outZ: Float64Array,
+  ws: PaddedWorkspace,
+  sumScratch?: Float64Array,
+  countScratch?: Float64Array
+): void {
+  const { width, height, pad, fftW, fftH } = ws;
+  const n = width * height;
+  const sums = sumScratch && sumScratch.length === n ? sumScratch : new Float64Array(n);
+  const counts = countScratch && countScratch.length === n ? countScratch : new Float64Array(n);
+  sums.fill(0);
+  counts.fill(0);
+
+  for (let y = 0; y < fftH; y++) {
+    const sy = reflectIndex(y - pad, height);
+    const dstRow = sy * width;
+    const srcRow = y * fftW;
+    for (let x = 0; x < fftW; x++) {
+      const sx = reflectIndex(x - pad, width);
+      const p = dstRow + sx;
+      sums[p] += vBuf[srcRow + x];
+      counts[p] += 1;
+    }
+  }
+
+  for (let p = 0; p < n; p++) {
+    const avg = sums[p] / counts[p];
+    sums[p] = avg < 0 ? 0 : avg > 1 ? 1 : avg;
+  }
+
+  for (let y = 0; y < fftH; y++) {
+    const sy = reflectIndex(y - pad, height);
+    const srcRow = sy * width;
+    const dstRow = y * fftW;
+    for (let x = 0; x < fftW; x++) {
+      const sx = reflectIndex(x - pad, width);
+      outZ[dstRow + x] = sums[srcRow + sx];
     }
   }
 }

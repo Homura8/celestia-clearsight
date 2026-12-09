@@ -36,38 +36,43 @@ export class SupersededRequestError extends Error {
 }
 
 /**
- * Latest-wins promise client for the ClearSight Optical Compute Worker.
+ * Dual-worker latest-wins promise client for the ClearSight Optical Compute Worker.
  *
- * Prevents obsolete slider-drag computations from piling up in the worker FIFO queue:
- * - At most ONE `process-single` request is in-flight at a time.
- * - Any newer `process-single` arriving while busy supersedes any previously queued waiting
- *   request (never accumulating stale backlog).
- * - Automatically respawns the worker on unexpected runtime error so the UI can recover cleanly.
+ * Isolates interactive single-frame previews from heavy multi-algorithm analysis:
+ * - `previewWorker` handles `process-single` with strict single-slot latest-wins coalescing
+ *   (at most 1 in-flight + 1 waiting slot; obsolete slider-drag frames are immediately dropped).
+ * - `analysisWorker` handles heavy `benchmark-all` and `sensitivity-sweep` jobs; starting a
+ *   new analysis job or calling `cancelAnalysisJobs()` immediately terminates any stale in-flight
+ *   heavy job and respawns a clean worker so stale multi-second jobs never accumulate or block previews.
+ * - Both workers automatically respawn on unexpected runtime errors so the UI recovers cleanly.
  */
 export class ComputeWorkerClient {
-  private worker!: Worker;
+  private previewWorker!: Worker;
+  private analysisWorker!: Worker;
   private nextId = 1;
-  private pending = new Map<number, PendingEntry>();
+  private previewPending = new Map<number, PendingEntry>();
+  private analysisPending = new Map<number, PendingEntry>();
   private singleInFlightId: number | null = null;
   private latestQueuedSingle: QueuedSingle | null = null;
   private disposed = false;
 
   constructor() {
-    this.spawnWorker();
+    this.spawnPreviewWorker();
+    this.spawnAnalysisWorker();
   }
 
-  private spawnWorker(): void {
-    this.worker = new Worker(new URL('./computeWorker.ts', import.meta.url), {
+  private spawnPreviewWorker(): void {
+    this.previewWorker = new Worker(new URL('./computeWorker.ts', import.meta.url), {
       type: 'module',
     });
-    this.worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+    this.previewWorker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
       const msg = ev.data;
-      const entry = this.pending.get(msg.requestId);
+      const entry = this.previewPending.get(msg.requestId);
       if (this.singleInFlightId === msg.requestId) {
         this.singleInFlightId = null;
       }
       if (entry) {
-        this.pending.delete(msg.requestId);
+        this.previewPending.delete(msg.requestId);
         if (msg.type === 'error') {
           entry.reject(new Error(msg.message));
         } else {
@@ -76,25 +81,72 @@ export class ComputeWorkerClient {
       }
       this.flushLatestSingle();
     };
-    this.worker.onerror = (ev) => {
-      const err = new Error(ev.message || 'Compute worker crashed unexpectedly');
-      for (const entry of this.pending.values()) entry.reject(err);
-      this.pending.clear();
+    this.previewWorker.onerror = (ev) => {
+      const err = new Error(ev.message || 'Preview compute worker crashed unexpectedly');
+      for (const entry of this.previewPending.values()) entry.reject(err);
+      this.previewPending.clear();
       this.singleInFlightId = null;
       if (this.latestQueuedSingle) {
         this.latestQueuedSingle.reject(err);
         this.latestQueuedSingle = null;
       }
-      // Respawn cleanly so subsequent user actions recover automatically
       if (!this.disposed) {
         try {
-          this.worker.terminate();
+          this.previewWorker.terminate();
         } catch {
           // ignore
         }
-        this.spawnWorker();
+        this.spawnPreviewWorker();
       }
     };
+  }
+
+  private spawnAnalysisWorker(): void {
+    this.analysisWorker = new Worker(new URL('./computeWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    this.analysisWorker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+      const msg = ev.data;
+      const entry = this.analysisPending.get(msg.requestId);
+      if (entry) {
+        this.analysisPending.delete(msg.requestId);
+        if (msg.type === 'error') {
+          entry.reject(new Error(msg.message));
+        } else {
+          entry.resolve(msg);
+        }
+      }
+    };
+    this.analysisWorker.onerror = (ev) => {
+      const err = new Error(ev.message || 'Analysis compute worker crashed unexpectedly');
+      for (const entry of this.analysisPending.values()) entry.reject(err);
+      this.analysisPending.clear();
+      if (!this.disposed) {
+        try {
+          this.analysisWorker.terminate();
+        } catch {
+          // ignore
+        }
+        this.spawnAnalysisWorker();
+      }
+    };
+  }
+
+  /**
+   * Immediately abort any in-flight benchmark or sensitivity sweep job on the analysis worker
+   * and respawn a fresh worker so obsolete multi-second jobs never accumulate.
+   */
+  public cancelAnalysisJobs(): void {
+    if (this.disposed || this.analysisPending.size === 0) return;
+    const err = new SupersededRequestError();
+    for (const entry of this.analysisPending.values()) entry.reject(err);
+    this.analysisPending.clear();
+    try {
+      this.analysisWorker.terminate();
+    } catch {
+      // ignore
+    }
+    this.spawnAnalysisWorker();
   }
 
   private flushLatestSingle(): void {
@@ -104,30 +156,34 @@ export class ComputeWorkerClient {
 
     const requestId = this.nextId++;
     this.singleInFlightId = requestId;
-    this.pending.set(requestId, {
+    this.previewPending.set(requestId, {
       kind: 'process-single',
       resolve: next.resolve as (v: WorkerResponse) => void,
       reject: next.reject,
     });
-    this.worker.postMessage({
+    this.previewWorker.postMessage({
       type: 'process-single',
       requestId,
       ...next.args,
     });
   }
 
-  private sendDirect<T extends WorkerResponse>(payload: Omit<WorkerRequest, 'requestId'>): Promise<T> {
+  private sendAnalysisLatestWins<T extends WorkerResponse>(
+    payload: Omit<WorkerRequest, 'requestId'>
+  ): Promise<T> {
     if (this.disposed) {
       return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
     }
+    // Cancel any obsolete in-flight analysis job before starting the new one
+    this.cancelAnalysisJobs();
     const requestId = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(requestId, {
+      this.analysisPending.set(requestId, {
         kind: payload.type,
         resolve: resolve as (v: WorkerResponse) => void,
         reject,
       });
-      this.worker.postMessage({ ...payload, requestId });
+      this.analysisWorker.postMessage({ ...payload, requestId });
     });
   }
 
@@ -135,7 +191,6 @@ export class ComputeWorkerClient {
     if (this.disposed) {
       return Promise.reject(new Error('ComputeWorkerClient has been disposed'));
     }
-    // Supersede any previously queued (not yet started) single-frame request immediately
     if (this.latestQueuedSingle) {
       this.latestQueuedSingle.reject(new SupersededRequestError());
       this.latestQueuedSingle = null;
@@ -153,7 +208,7 @@ export class ComputeWorkerClient {
     config: OpticalConfig;
     params: AlgorithmParams;
   }): Promise<BenchmarkAllResponse> {
-    return this.sendDirect<BenchmarkAllResponse>({
+    return this.sendAnalysisLatestWins<BenchmarkAllResponse>({
       type: 'benchmark-all',
       ...args,
     });
@@ -168,7 +223,7 @@ export class ComputeWorkerClient {
     params: AlgorithmParams;
     axis: 'defocusD' | 'distanceCm' | 'pupilMm';
   }): Promise<SensitivityResponse> {
-    return this.sendDirect<SensitivityResponse>({
+    return this.sendAnalysisLatestWins<SensitivityResponse>({
       type: 'sensitivity-sweep',
       ...args,
     });
@@ -177,13 +232,24 @@ export class ComputeWorkerClient {
   public dispose(): void {
     this.disposed = true;
     const err = new SupersededRequestError();
-    for (const entry of this.pending.values()) entry.reject(err);
-    this.pending.clear();
+    for (const entry of this.previewPending.values()) entry.reject(err);
+    this.previewPending.clear();
+    for (const entry of this.analysisPending.values()) entry.reject(err);
+    this.analysisPending.clear();
     if (this.latestQueuedSingle) {
       this.latestQueuedSingle.reject(err);
       this.latestQueuedSingle = null;
     }
     this.singleInFlightId = null;
-    this.worker.terminate();
+    try {
+      this.previewWorker.terminate();
+    } catch {
+      // ignore
+    }
+    try {
+      this.analysisWorker.terminate();
+    } catch {
+      // ignore
+    }
   }
 }

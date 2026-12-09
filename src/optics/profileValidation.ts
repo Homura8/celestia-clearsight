@@ -67,10 +67,18 @@ function sanitizeHoa(raw: unknown): HigherOrderAberrations {
   };
 }
 
+export interface CalibrationDeviceMeta {
+  dpr: number;
+  screenW: number;
+  screenH: number;
+  calibratedAtIso?: string;
+}
+
 export interface StoredProfile {
   config: OpticalConfig;
   algorithmId: AlgorithmId;
   algoParams: AlgorithmParams;
+  calibrationMeta?: CalibrationDeviceMeta;
 }
 
 /**
@@ -198,7 +206,31 @@ export function sanitizeStoredProfile(raw: unknown): StoredProfile {
     ),
   };
 
-  return { config, algorithmId, algoParams };
+  let calibrationMeta: CalibrationDeviceMeta | undefined;
+  if (obj.calibrationMeta && typeof obj.calibrationMeta === 'object') {
+    const cm = obj.calibrationMeta as Record<string, unknown>;
+    if (
+      typeof cm.dpr === 'number' &&
+      Number.isFinite(cm.dpr) &&
+      cm.dpr > 0 &&
+      typeof cm.screenW === 'number' &&
+      Number.isFinite(cm.screenW) &&
+      cm.screenW > 0 &&
+      typeof cm.screenH === 'number' &&
+      Number.isFinite(cm.screenH) &&
+      cm.screenH > 0
+    ) {
+      calibrationMeta = {
+        dpr: finiteClamp(cm.dpr, 1, 0.25, 8),
+        screenW: Math.round(finiteClamp(cm.screenW, 1440, 200, 16384)),
+        screenH: Math.round(finiteClamp(cm.screenH, 900, 200, 16384)),
+        calibratedAtIso:
+          typeof cm.calibratedAtIso === 'string' ? cm.calibratedAtIso.slice(0, 40) : undefined,
+      };
+    }
+  }
+
+  return { config, algorithmId, algoParams, calibrationMeta };
 }
 
 /**
@@ -222,4 +254,25 @@ export function computeOpticalFingerprint(config: OpticalConfig): string {
     sc: config.enableStilesCrawford,
     hoa: config.hoa,
   });
+}
+
+/**
+ * Deterministic fingerprint of algorithm selection and solver parameters.
+ */
+export function computeParamsFingerprint(
+  algorithmId: AlgorithmId,
+  algoParams: AlgorithmParams
+): string {
+  return JSON.stringify({ algorithmId, algoParams });
+}
+
+/**
+ * Combined optical + algorithm parameter fingerprint for full session/analysis consistency.
+ */
+export function computeFullSessionFingerprint(
+  config: OpticalConfig,
+  algorithmId: AlgorithmId,
+  algoParams: AlgorithmParams
+): string {
+  return `${computeOpticalFingerprint(config)}|${computeParamsFingerprint(algorithmId, algoParams)}`;
 }

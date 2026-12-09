@@ -4,12 +4,16 @@ import {
   convolvePlaneCircular,
   convolvePlaneFft,
   convolvePlaneReflectAdjoint,
+  createPaddedWorkspace,
   DEFAULT_ALGORITHM_PARAMS,
   designCompactInverseKernel,
+  projectReflectBoxInPlace,
   reflectIndex,
+  reflectPadPlane,
   runAlgorithm,
   runRealtimeFirPrecompensation,
   simulateRetinalImage,
+  syncReflectHaloInPlace,
   type AlgorithmId,
 } from '../src/algorithms';
 import {
@@ -21,6 +25,7 @@ import {
 } from '../src/metrics/metrics';
 import {
   binomialTailProbability,
+  drawIidUniform,
   fisherYatesShuffle,
   scoreLandolt4Afc,
 } from '../src/metrics/psychophysics';
@@ -32,7 +37,11 @@ import {
   type LinearRgbImage,
   type OpticalConfig,
 } from '../src/optics';
-import { MNREAD_SENTENCES } from '../src/stimuli/generators';
+import {
+  logMarToRawPixels,
+  MNREAD_SENTENCES,
+  pixelsToLogMar,
+} from '../src/stimuli/generators';
 
 /**
  * Deterministic high-contrast synthetic text-like bar & glyph pattern (64x64) in linear light.
@@ -257,46 +266,151 @@ describe('MNREAD reading performance scoring & visual acuity conversions', () =>
     expect(summary.readingAcuityLogMar).toBeCloseTo(0.14, 3);
     expect(summary.maxReadingSpeedWpm).toBeGreaterThanOrEqual(195);
     expect(summary.criticalPrintSizeLogMar).toBeCloseTo(0.3, 2);
-    // Partial range (0.1..0.6) MUST NOT report clinical full-range RAI
-    expect(summary.coversFullRaiRange).toBe(false);
-    expect(summary.readingAccessibilityIndex).toBeNull();
+    // Partial range (0.1..0.6) MUST NOT report published Calabrèse (2016) ACC
+    expect(summary.coversCalabreseAccRange).toBe(false);
+    expect(summary.calabreseAcc).toBeNull();
+    expect(summary.experimentalSpeedIndex).toBeGreaterThan(0);
+
+    // Published Calabrèse (2016, PMC5369600) ACC requires 0.4..1.3 logMAR in 0.1 steps at 40 cm
+    const calabreseTrials = [1.3, 1.2, 1.1, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4].map((lm) => ({
+      nominalLogMar: lm,
+      actualLogMar: lm,
+      durationSec: 3.0, // 200 wpm
+      errorsWords: 0,
+    }));
+    const acc40 = computeMnreadMetrics(calabreseTrials, 40);
+    expect(acc40.coversCalabreseAccRange).toBe(true);
+    expect(acc40.calabreseAcc).toBeCloseTo(1.0, 3);
+
+    // Same sizes at 70 cm MUST NOT report clinical 40 cm Calabrèse ACC
+    const acc70 = computeMnreadMetrics(calabreseTrials, 70);
+    expect(acc70.coversCalabreseAccRange).toBe(false);
+    expect(acc70.calabreseAcc).toBeNull();
+
+    // Incorrect legacy range 0.0..0.9 at 40 cm MUST NOT qualify as Calabrèse ACC
+    const wrongRangeTrials = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.0].map((lm) => ({
+      nominalLogMar: lm,
+      actualLogMar: lm,
+      durationSec: 3.0,
+      errorsWords: 0,
+    }));
+    const wrongAcc = computeMnreadMetrics(wrongRangeTrials, 40);
+    expect(wrongAcc.coversCalabreseAccRange).toBe(false);
+    expect(wrongAcc.calabreseAcc).toBeNull();
+
+    // Display-limited actualLogMar scoring MUST score RA & CPS on actual rendered size
+    const dlSummary = computeMnreadMetrics([
+      { nominalLogMar: 0.4, actualLogMar: 0.4, durationSec: 3.0, errorsWords: 0 },
+      { nominalLogMar: 0.3, actualLogMar: 0.3, durationSec: 3.0, errorsWords: 0 },
+      {
+        nominalLogMar: 0.0,
+        actualLogMar: 0.2,
+        displayLimited: true,
+        durationSec: 3.0,
+        errorsWords: 0,
+      },
+    ]);
+    expect(dlSummary.anyDisplayLimited).toBe(true);
+    expect(dlSummary.readingAcuityLogMar).toBeCloseTo(0.2, 3);
+    expect(dlSummary.criticalPrintSizeLogMar).toBeCloseTo(0.2, 2);
   });
 
-  it('verifies all 24 standardized reading sentences have strictly 60 characters (= 10.0 standard words)', () => {
-    expect(MNREAD_SENTENCES.length).toBeGreaterThanOrEqual(24);
+  it('verifies all 40 unique standardized reading sentences have strictly 60 characters (= 10.0 standard words)', () => {
+    expect(MNREAD_SENTENCES.length).toBeGreaterThanOrEqual(40);
+    expect(new Set(MNREAD_SENTENCES).size).toBe(MNREAD_SENTENCES.length);
     for (const s of MNREAD_SENTENCES) {
       const normalized = s.replace(/\n/g, ' ');
       expect(normalized.length).toBe(60);
     }
+
+    // Exact roundtrip of unclamped logMAR <-> CSS pixel angular conversion
+    for (const lm of [-0.15, 0.0, 0.3, 0.7]) {
+      const px = logMarToRawPixels(lm, 60);
+      expect(pixelsToLogMar(px, 60)).toBeCloseTo(lm, 10);
+    }
   });
 
-  it('enforces statistically defensible 4AFC Landolt C scoring and blocks post-failure lucky jumps', () => {
-    // 5 trials, pass >= 4 at p=0.25 -> exact false positive rate 1.5625%
+  it('enforces 4AFC Landolt C censoring, display-limit scoring, non-uniform spacing, and i.i.d. draws', () => {
+    // 5 i.i.d. trials, pass >= 4 at p=0.25 -> exact false positive rate 1.5625%
     expect(binomialTailProbability(5, 4, 0.25)).toBeCloseTo(0.015625, 8);
     expect(binomialTailProbability(3, 2, 0.25)).toBeCloseTo(0.15625, 8);
 
-    const levels = [0.6, 0.45, 0.3, 0.15, 0.0, -0.1];
-    // Observer passes 0.6 (5/5) & 0.45 (4/5), fails 0.3 (1/5), then gets lucky 4/5 at 0.15
+    const levels = [0.6, 0.45, 0.3, 0.15, 0.0, -0.15];
+    // Observer passes 0.6 (5/5) & 0.45 (4/5), fails 0.3 (1/5) -> stops at 0.3
     const responses = [
       ...Array.from({ length: 5 }, () => ({ logMar: 0.6, correct: true })),
       ...Array.from({ length: 4 }, () => ({ logMar: 0.45, correct: true })),
       { logMar: 0.45, correct: false },
       { logMar: 0.3, correct: true },
       ...Array.from({ length: 4 }, () => ({ logMar: 0.3, correct: false })),
-      ...Array.from({ length: 4 }, () => ({ logMar: 0.15, correct: true })),
-      { logMar: 0.15, correct: false },
     ];
     const scored = scoreLandolt4Afc(responses, levels, 5, 4);
-    // Contiguous strict threshold MUST stop at 0.45 (never skip failed 0.30 to 0.15!)
+    expect(scored.censoring).toBe('none');
     expect(scored.strictPassedLogMar).toBeCloseTo(0.45, 3);
-    expect(scored.spearmanKarberLogMar).toBeGreaterThan(0.15);
-    expect(scored.spearmanKarberLogMar).toBeLessThan(0.5);
-    expect(scored.standardErrorLogMar).toBeGreaterThan(0);
+    expect(scored.spearmanKarberLogMar!).toBeGreaterThan(0.25);
+    expect(scored.spearmanKarberLogMar!).toBeLessThan(0.5);
+    expect(scored.standardErrorLogMar!).toBeGreaterThan(0);
 
-    // Unbiased Fisher-Yates shuffle preserves exact element multiset
+    // All-pass run MUST flag ceiling-all-pass and return null SE (not phantom threshold!)
+    const allPass = levels.flatMap((lm) =>
+      Array.from({ length: 5 }, () => ({ logMar: lm, actualLogMar: lm, correct: true }))
+    );
+    const resPass = scoreLandolt4Afc(allPass, levels, 5, 4);
+    expect(resPass.censoring).toBe('ceiling-all-pass');
+    expect(resPass.standardErrorLogMar).toBeNull();
+    expect(resPass.thresholdDisplayText).toContain('≤');
+
+    // All-fail run MUST flag floor-all-fail and return null strictPassed & null SE
+    const allFail = [
+      { logMar: 0.6, correct: true },
+      ...Array.from({ length: 4 }, () => ({ logMar: 0.6, correct: false })),
+    ];
+    const resFail = scoreLandolt4Afc(allFail, levels, 5, 4);
+    expect(resFail.censoring).toBe('floor-all-fail');
+    expect(resFail.strictPassedLogMar).toBeNull();
+    expect(resFail.standardErrorLogMar).toBeNull();
+    expect(resFail.thresholdDisplayText).toContain('>');
+
+    // Incomplete run (0 trials or stopped after passing 1 level) MUST flag incomplete
+    expect(scoreLandolt4Afc([], levels, 5, 4).censoring).toBe('incomplete');
+    const partial = Array.from({ length: 5 }, () => ({ logMar: 0.6, correct: true }));
+    const resInc = scoreLandolt4Afc(partial, levels, 5, 4);
+    expect(resInc.censoring).toBe('incomplete');
+    expect(resInc.spearmanKarberLogMar).toBeNull();
+    expect(resInc.standardErrorLogMar).toBeNull();
+
+    // Display-limited actualLogMar MUST prevent overstating acuity
+    const dlResponses = [
+      ...Array.from({ length: 5 }, () => ({ logMar: 0.6, actualLogMar: 0.6, correct: true })),
+      ...Array.from({ length: 5 }, () => ({ logMar: 0.45, actualLogMar: 0.45, correct: true })),
+      ...Array.from({ length: 5 }, () => ({
+        logMar: 0.3,
+        actualLogMar: 0.35,
+        displayLimited: true,
+        correct: true,
+      })),
+      ...Array.from({ length: 5 }, () => ({
+        logMar: 0.15,
+        actualLogMar: 0.25,
+        displayLimited: true,
+        correct: false,
+      })),
+    ];
+    const resDl = scoreLandolt4Afc(dlResponses, levels, 5, 4);
+    expect(resDl.displayLimited).toBe(true);
+    expect(resDl.strictPassedLogMar).toBeCloseTo(0.35, 3);
+
+    // Unbiased Fisher-Yates & i.i.d. uniform draws
     const arr = [1, 2, 3, 4, 5, 6, 7, 8];
     const shuf = fisherYatesShuffle(arr);
     expect([...shuf].sort((a, b) => a - b)).toEqual(arr);
+    const dirs = ['up', 'right', 'down', 'left'] as const;
+    const sample = drawIidUniform(dirs, 200);
+    expect(sample).toHaveLength(200);
+    for (const d of dirs) {
+      const cnt = sample.filter((x) => x === d).length;
+      expect(cnt).toBeGreaterThan(20); // ~50 expected
+    }
   });
 });
 
@@ -461,7 +575,58 @@ describe('PR #1 Scientific Remediation Regression Tests (Algorithms & Optimizati
     expect(mCorrect.psnrDb).toBeGreaterThan(mBuggy.psnrDb);
   });
 
-  it('converges ADMM objective monotonically and matches an independent spatial Projected Gradient Descent reference', () => {
+  it('satisfies exact Euclidean projection variational optimality onto reflect-consistent box set C', () => {
+    const ws = createPaddedWorkspace(12, 10, 7);
+    const total = ws.fftW * ws.fftH;
+    const v = new Float64Array(total);
+    for (let i = 0; i < total; i++) {
+      // Arbitrary point outside both [0,1] and reflect subspace
+      v[i] = 0.5 + 0.9 * Math.sin(i * 0.41) + 0.3 * Math.cos(i * 0.17);
+    }
+
+    const zProj = new Float64Array(total);
+    projectReflectBoxInPlace(v, zProj, ws);
+
+    // 1. Idempotence: Pi_C(Pi_C(v)) == Pi_C(v)
+    const zProj2 = new Float64Array(total);
+    projectReflectBoxInPlace(zProj, zProj2, ws);
+    let maxIdemErr = 0;
+    for (let i = 0; i < total; i++) {
+      expect(zProj[i]).toBeGreaterThanOrEqual(0);
+      expect(zProj[i]).toBeLessThanOrEqual(1);
+      maxIdemErr = Math.max(maxIdemErr, Math.abs(zProj2[i] - zProj[i]));
+    }
+    expect(maxIdemErr).toBeLessThan(1e-14);
+
+    // 2. Variational inequality of exact Euclidean projection onto closed convex set C:
+    //    <v - Pi_C(v), y - Pi_C(v)> <= 0 for ALL feasible y = R(x) with x in [0, 1]^(W*H)
+    for (let trial = 0; trial < 10; trial++) {
+      const xFeas = new Float32Array(ws.width * ws.height);
+      for (let i = 0; i < xFeas.length; i++) {
+        xFeas[i] = 0.5 + 0.5 * Math.sin((i + 1) * (trial + 1.37));
+      }
+      const yFeas = reflectPadPlane(xFeas, ws);
+      let inner = 0;
+      for (let i = 0; i < total; i++) {
+        inner += (v[i] - zProj[i]) * (yFeas[i] - zProj[i]);
+      }
+      expect(inner).toBeLessThanOrEqual(1e-11);
+    }
+
+    // 3. Strictly smaller L2 distance to v than naive clip + syncReflectHaloInPlace
+    const zNaive = new Float64Array(total);
+    for (let i = 0; i < total; i++) zNaive[i] = Math.max(0, Math.min(1, v[i]));
+    syncReflectHaloInPlace(zNaive, ws);
+    let distProj2 = 0;
+    let distNaive2 = 0;
+    for (let i = 0; i < total; i++) {
+      distProj2 += (v[i] - zProj[i]) ** 2;
+      distNaive2 += (v[i] - zNaive[i]) ** 2;
+    }
+    expect(distProj2).toBeLessThan(distNaive2);
+  });
+
+  it('reduces complete 2-block ADMM primal/dual residuals with iterations and agrees with independent spatial PGD', () => {
     const W = 24;
     const H = 24;
     const n = W * H;
@@ -486,20 +651,34 @@ describe('PR #1 Scientific Remediation Regression Tests (Algorithms & Optimizati
       viewingDistanceCm: 70,
     };
     const psf = generatePsf(cfg, { maxKernelSize: 21 });
-    const params = {
+    const baseParams = {
       ...DEFAULT_ALGORITHM_PARAMS,
       strength: 0.85,
       contrastHeadroom: 0.1,
       tvWeight: 0.008,
-      admmIterations: 28,
     };
 
-    const admmRes = runAlgorithm('bounded-tv-admm', src, { psf, luminanceCdM2: 180 }, params);
-    expect(admmRes.objectiveInitial).toBeDefined();
-    expect(admmRes.objectiveFinal).toBeDefined();
-    expect(admmRes.objectiveFinal!).toBeLessThan(admmRes.objectiveInitial!);
-    expect(admmRes.primalResidual!).toBeLessThan(0.05);
-    expect(admmRes.converged).toBe(true);
+    const admm10 = runAlgorithm('bounded-tv-admm', src, { psf, luminanceCdM2: 180 }, { ...baseParams, admmIterations: 10 });
+    const admm30 = runAlgorithm('bounded-tv-admm', src, { psf, luminanceCdM2: 180 }, { ...baseParams, admmIterations: 30 });
+    const admm60 = runAlgorithm('bounded-tv-admm', src, { psf, luminanceCdM2: 180 }, { ...baseParams, admmIterations: 60 });
+
+    // Complete 2-block primal and dual residuals must both decay with additional ADMM iterations
+    expect(admm60.primalResidual!).toBeLessThan(admm30.primalResidual!);
+    expect(admm30.primalResidual!).toBeLessThan(admm10.primalResidual!);
+    expect(admm60.dualResidual!).toBeLessThan(admm30.dualResidual!);
+    expect(admm30.dualResidual!).toBeLessThan(admm10.dualResidual!);
+    expect(admm60.objectiveSolverFinal!).toBeLessThan(admm60.objectiveInitial!);
+    expect(admm60.objectiveFinal!).toBeCloseTo(admm60.objectiveSolverFinal!, 10);
+    expect(admm60.converged).toBe(true);
+
+    // Also verify post-processed objective reporting on CSF-ADMM (achromatic chroma damping)
+    const csfRes = runAlgorithm('csf-perceptual-admm', src, { psf, luminanceCdM2: 180 }, { ...baseParams, admmIterations: 24 });
+    expect(csfRes.objectiveSolverFinal).toBeDefined();
+    expect(csfRes.objectiveFinal).toBeDefined();
+    expect(Number.isFinite(csfRes.objectiveFinal!)).toBe(true);
+
+    const admmRes = admm60;
+    const params = { ...baseParams, admmIterations: 60 };
 
     // Independent spatial Projected Gradient Descent (PGD) on the exact same reflect-padded target objective:
     // min_{0<=x<=1} 0.5 || A(x) - T ||_2^2 + lambdaTv * sum sqrt((Dx x)^2 + (Dy x)^2 + eps^2)
@@ -615,5 +794,31 @@ describe('PR #1 Scientific Remediation Regression Tests (Algorithms & Optimizati
         expect(rmsSmall).toBeLessThan(rmsFull);
       }
     }
+    // Compact FIR kernel must flag isIdentity strictly at strength = 0 so GPU bypasses soft-knee
+    const kZero = designCompactInverseKernel(psf, { ...DEFAULT_ALGORITHM_PARAMS, strength: 0 }, 180, 15);
+    const kActive = designCompactInverseKernel(psf, { ...DEFAULT_ALGORITHM_PARAMS, strength: 0.7 }, 180, 15);
+    expect(kZero.isIdentity).toBe(true);
+    expect(kActive.isIdentity).toBe(false);
+  });
+
+  it('propagates PSF optical reliability diagnostics onto every sensitivity sweep perturbation point', () => {
+    const severeCfg: OpticalConfig = {
+      ...DEFAULT_OPTICAL_CONFIG,
+      eye: { sphereD: -6.5, cylinderD: 0, axisDeg: 0, vertexDistanceMm: 12 },
+      viewingDistanceCm: 70,
+      pupilDiameterMm: 5.5,
+      autoPupilFromLuminance: false,
+      psfModel: 'wave-monochromatic',
+    };
+    const img = createSyntheticTextPattern(32, 32);
+    const curve = runMismatchSensitivitySweep(img, img, severeCfg, 'defocusD');
+    expect(curve).toHaveLength(7);
+    for (const pt of curve) {
+      expect(['reliable', 'degraded', 'unreliable']).toContain(pt.psfReliability);
+      expect(pt.capturedEnergyFraction).toBeGreaterThan(0);
+      expect(pt.capturedEnergyFraction).toBeLessThanOrEqual(1.0001);
+      expect(typeof pt.nyquistSafe).toBe('boolean');
+    }
+    expect(curve.some((p) => p.psfReliability !== 'reliable')).toBe(true);
   });
 });
