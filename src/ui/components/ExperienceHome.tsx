@@ -75,31 +75,31 @@ export const PLAIN_PROFILES: Array<{
     presetId: 'mild-myopia',
     title: 'Soft at arm’s length',
     feel: 'Laptop or monitor text looks slightly hazy without glasses',
-    summary: 'Example · Mild nearsightedness (−2.25 D at 70 cm)',
+    summary: 'Example · Mild nearsightedness (−2.00 D at 70 cm)',
   },
   {
     presetId: 'presbyopia-56',
     title: 'Blurry phone up close',
     feel: 'Small print on a phone feels out of focus until held farther away',
-    summary: 'Example · Presbyopia (age 56 at 40 cm)',
+    summary: 'Example · Early presbyopia (age 52 at 40 cm)',
   },
   {
     presetId: 'astigmatism-wtr',
     title: 'Directional letter smear',
     feel: 'Horizontal or vertical edges double slightly in one direction',
-    summary: 'Example · Regular astigmatism (−1.75 D × 180° at 55 cm)',
+    summary: 'Example · Mild astigmatism (−1.25 D × 180° at 55 cm)',
   },
   {
     presetId: 'hyperopia-fatigue',
     title: 'Strained near reading',
     feel: 'Close reading requires effort and loses crispness quickly',
-    summary: 'Example · Farsightedness (+2.00 D at 50 cm)',
+    summary: 'Example · Mild farsightedness (+1.50 D at 50 cm)',
   },
   {
     presetId: 'combined-complex',
     title: 'Combined focus & axis blur',
     feel: 'Both soft focus and tilted directional blur together',
-    summary: 'Example · Astigmatism + presbyopia (50 cm)',
+    summary: 'Example · Mild astigmatism + presbyopia (50 cm)',
   },
 ];
 
