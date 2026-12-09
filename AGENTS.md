@@ -73,4 +73,5 @@ Run `npm run benchmark` when optical physics or pre-compensation algorithms chan
 - Never commit directly to `main`; always work on a dedicated feature branch.
 - Remember this repository uses Git **SHA-256** object format (keep CI on `actions/checkout@v6+` and preserve repository git config).
 - Keep diffs focused, never commit `dist/`, secrets, or temporary scratch files, and update `README.md` / `docs/` whenever behaviour, commands, or verification counts change.
+- For visual changes, new UI features, or showcases, upload representative screenshots to the pull request so reviewers can quickly see what changed. Use GitHub CLI's built-in `--attach` flag (`gh pr create --attach`, `gh pr edit --attach`, or `gh pr comment --attach`, e.g. `--attach './path/to/shot.png#Descriptive alt text'`, or reference the local path inside `--body-file` for automatic inline rewriting), and keep temporary screenshot files out of git commits.
 - Open or update a pull request targeting `main` with clear summary, verification results, and remaining limitations. **Never merge pull requests**; approval and merging remain with the repository owner.
