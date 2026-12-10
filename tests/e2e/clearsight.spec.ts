@@ -1064,4 +1064,44 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test('measures viewing distance with the flagged blind-spot check only on a calibrated screen and applies it', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Without the flag the experimental check is absent
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(page.getByRole('button', { name: 'Measure my distance' })).toHaveCount(0);
+
+    await page.goto('/?distanceCheck=1', { waitUntil: 'networkidle' });
+    const measure = page.getByRole('button', { name: 'Measure my distance' });
+    // Uncalibrated physical scale: measuring is disabled (it needs true centimetres)
+    await expect(measure).toBeDisabled();
+    const statusPill = page.locator('.scale-status-pill');
+    await statusPill.click();
+    await page.getByRole('button', { name: /Apply \d+ PPI/i }).click();
+    await expect(statusPill).toHaveClass(/is-valid/);
+    await page.locator('.nav-link-pill', { hasText: 'experience' }).click();
+    await expect(measure).toBeEnabled();
+
+    await measure.click();
+    const dialog = page.getByRole('dialog', { name: 'Measure your viewing distance' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Start' }).click();
+    // Five rounds, each answered after the same delay, give consistent blind-spot offsets
+    for (let i = 0; i < 5; i++) {
+      await expect(dialog.getByRole('button', { name: 'Gone' })).toBeVisible();
+      await page.waitForTimeout(i === 0 ? 1500 : 2200);
+      await page.keyboard.press('Space');
+    }
+    const use = dialog.getByRole('button', { name: /Use \d+ cm/ });
+    await expect(use).toBeVisible();
+    const label = (await use.textContent()) ?? '';
+    const cm = Number(label.match(/(\d+) cm/)?.[1]);
+    expect(cm).toBeGreaterThanOrEqual(20);
+    expect(cm).toBeLessThanOrEqual(150);
+    await use.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.studio-slider', { hasText: 'Viewing distance' })).toContainText(`${cm} cm`);
+  });
 });

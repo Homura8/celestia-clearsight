@@ -16,6 +16,7 @@ import {
   TypographicBaselineMode,
 } from '../../stimuli/generators';
 import type { SingleProcessResponse } from '../../worker/computeWorker';
+import { DistanceCheck, isDistanceCheckEnabled } from './DistanceCheck';
 import { ComputeWorkerClient, SupersededRequestError } from '../../worker/client';
 import {
   AlertTriangle,
@@ -170,6 +171,8 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   onNavigate,
 }) => {
   const [setupMode, setSetupMode] = useState<SetupMode>('feel');
+  const [distanceCheckEnabled] = useState(() => isDistanceCheckEnabled());
+  const [distanceCheckOpen, setDistanceCheckOpen] = useState(false);
   const [stageMode, setStageMode] = useState<'direct' | 'curtain'>('direct');
   const [curtainPos, setCurtainPos] = useState<number>(50);
   const [baselineMode, setBaselineMode] = useState<'clearsight' | TypographicBaselineMode>('clearsight');
@@ -1256,7 +1259,8 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   type="range"
                   min={25}
                   max={110}
-                  step={5}
+                  step={1}
+                  aria-describedby="studio-distance-hint"
                   value={config.viewingDistanceCm}
                   onChange={(e) =>
                     onChangeConfig({
@@ -1266,9 +1270,35 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   }
                 />
               </label>
-              <p className="panel-hint studio-distance-hint">
-                Set distance to where your eyes are <em>now</em>; if you lean in to read, slide it closer too.
+              <p id="studio-distance-hint" className="panel-hint studio-distance-hint">
+                Set distance to where your eyes are <em>now</em>. If you lean in, slide it closer too: leaning
+                in by a hand's width can make the filter read worse than none.
               </p>
+              {distanceCheckEnabled && (
+                <div className="studio-distance-check">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!calibrationStatus.isValidPhysicalScale}
+                    onClick={() => setDistanceCheckOpen(true)}
+                  >
+                    Measure my distance
+                  </button>
+                  {!calibrationStatus.isValidPhysicalScale && (
+                    <span className="panel-hint">Match your screen size first (needed for measuring).</span>
+                  )}
+                </div>
+              )}
+              {distanceCheckOpen && (
+                <DistanceCheck
+                  displayPpi={config.displayPpi}
+                  onApply={(cm) => {
+                    onChangeConfig({ ...config, viewingDistanceCm: cm });
+                    setDistanceCheckOpen(false);
+                  }}
+                  onClose={() => setDistanceCheckOpen(false)}
+                />
+              )}
 
             </div>
 

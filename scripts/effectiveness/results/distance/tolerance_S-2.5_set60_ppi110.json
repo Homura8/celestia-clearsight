@@ -1,0 +1,100 @@
+{
+ "generatedWith": {
+  "grid": 0.05,
+  "observer": "sharp",
+  "referencePupilMm": 3.5
+ },
+ "rows": [
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 45,
+   "factor": 0.75,
+   "vergenceErrorD": 0.556,
+   "residualAtActualD": 0.205,
+   "original": -0.03746397694524495,
+   "admmFixed": 0.25553121577217963,
+   "admmTracked": -0.04722222222222222,
+   "rtFixed": 0.10479166666666666,
+   "rtTracked": -0.02011494252873562
+  },
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 51,
+   "factor": 0.85,
+   "vergenceErrorD": 0.294,
+   "residualAtActualD": 0.466,
+   "original": 0.1263351749539595,
+   "admmFixed": 0.22142857142857142,
+   "admmTracked": 0.11276722090261283,
+   "rtFixed": 0.20638629283489096,
+   "rtTracked": 0.13024193548387097
+  },
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 55.2,
+   "factor": 0.92,
+   "vergenceErrorD": 0.145,
+   "residualAtActualD": 0.616,
+   "original": 0.20346320346320348,
+   "admmFixed": 0.19694767441860467,
+   "admmTracked": 0.14911190053285966,
+   "rtFixed": 0.25301391035548687,
+   "rtTracked": 0.1953924914675768
+  },
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 60,
+   "factor": 1,
+   "vergenceErrorD": 0,
+   "residualAtActualD": 0.761,
+   "original": 0.3371031746031746,
+   "admmFixed": 0.2423611111111111,
+   "admmTracked": 0.2423611111111111,
+   "rtFixed": 0.30790273556231,
+   "rtTracked": 0.30790273556231
+  },
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 64.8,
+   "factor": 1.08,
+   "vergenceErrorD": -0.123,
+   "residualAtActualD": 0.884,
+   "original": 0.39545454545454545,
+   "admmFixed": 0.344300518134715,
+   "admmTracked": 0.3245132743362832,
+   "rtFixed": 0.3736842105263158,
+   "rtTracked": 0.37858958068614995
+  },
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 69,
+   "factor": 1.15,
+   "vergenceErrorD": -0.217,
+   "residualAtActualD": 0.978,
+   "original": 0.44401294498381877,
+   "admmFixed": 0.405955497382199,
+   "admmTracked": 0.35016339869281043,
+   "rtFixed": 0.4151494565217391,
+   "rtTracked": 0.41742647058823534
+  },
+  {
+   "sphereD": -2.5,
+   "setCm": 60,
+   "actCm": 78,
+   "factor": 1.3,
+   "vergenceErrorD": -0.385,
+   "residualAtActualD": 1.145,
+   "original": 0.5161144578313254,
+   "admmFixed": 0.5097992916174734,
+   "admmTracked": 0.38794392523364485,
+   "rtFixed": 0.4955465587044534,
+   "rtTracked": 0.48321629213483147
+  }
+ ]
+}
