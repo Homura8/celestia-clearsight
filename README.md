@@ -19,7 +19,7 @@ npm install
 # 2. Launch Celestia ClearSight (Consumer Experience + Optical Lab)
 npm run dev
 
-# 3. Run the analytical physics & scientific regression unit tests (40 tests)
+# 3. Run the analytical physics, scientific & letter-acuity observer regression unit tests (59 tests)
 npm test
 
 # 4. Run the independent Python end-to-end cross-validation (22 checks: equations, 2D PSF, conv/adjoint, reflect-box projection, PGD vs ADMM)
@@ -31,8 +31,11 @@ npm run build
 # 6. Run the automated Playwright browser regression suite (9 tests: presets/state sync, comparison/curtain, physical canvas geometry, split view, calibration provenance, 390px mobile, WebGL2 GPU parity)
 npm run test:e2e
 
-# 7. Run the reproducible 3-stimulus × 6-condition × 9-algorithm optical benchmark
+# 7. Run the reproducible 3-stimulus × 6-condition optical (pixel-fidelity) benchmark across all 11 algorithms
 npm run benchmark
+
+# 8. Run the compensation-effectiveness study for one condition (simulated letter-acuity observer; see docs/COMPENSATION_EFFECTIVENESS.md)
+npm run study:effectiveness -- desk-myopia-1.0 --quick
 ```
 
 ---
@@ -55,7 +58,9 @@ npm run benchmark
 
 ### 2. Pre-Compensation Algorithms & Fair Accessibility Baselines (`src/algorithms/`, `src/gpu/`)
 All methods output physically valid display signals strictly in linear `[0, 1]` and are evaluated through the **exact same optical forward PSF**:
-- **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`)**: Convex ADMM over the reflect-consistent box set $\mathcal{C} = \{ R x : x \in [0, 1]^{W \times H} \}$ using exact Euclidean projection $\Pi_{\mathcal{C}}$, complete 2-block primal/dual residuals, Barten CSF weighting, polychromatic LCA, linear headroom budgeting, TV ringing control, and post-solve achromatic text chroma damping.
+- **ClearSight Legibility (`clearsight-legibility`, default)**: Achromatic, contrast-targeted, defocus-robust bounded ADMM. It solves one luminance plane against the photopic luminance PSF, which is exact for grey output, so it adds **no colour fringes**. Its target is an attainable sharp-but-dimmer letter (`α = 1 − 0.6·strength`), and it minimises expected error over a ±0.25 D defocus ensemble at no extra per-iteration cost. It runs 8 iterations and costs ≈4× less CPU time than CSF-ADMM. It was chosen with a validated computational letter-acuity observer (see [docs/COMPENSATION_EFFECTIVENESS.md](docs/COMPENSATION_EFFECTIVENESS.md)).
+- **ClearSight Legibility Real-Time (`legibility-realtime`)**: The same design in closed form, delivered as a blur-sized 15–29-tap single-pass FIR that is shared by R, G and B. It runs on the existing WebGL2 live shader and WebGPU FIR pipeline with GPU/CPU parity checks, and is markedly gentler than iterative solvers when viewed with glasses.
+- **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`, previous default)**: Convex ADMM over the reflect-consistent box set $\mathcal{C} = \{ R x : x \in [0, 1]^{W \times H} \}$ using exact Euclidean projection $\Pi_{\mathcal{C}}$, complete 2-block primal/dual residuals, Barten CSF weighting, polychromatic LCA, linear headroom budgeting, TV ringing control, and post-solve achromatic text chroma damping.
 - **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast reflect-consistent Fourier ADMM adaptation inspired by Montalto et al. (2015) and PyOLimp HQS-PC (with solver & final-output objective and complete primal/dual residual tracking).
 - **Real-Time Compact FIR Shader (`realtime-fir` + `src/gpu/webglFilter.ts`)**: 15×15 personalized CSF-regularized spatial **convolution** filter executing in a single linear-light **WebGL2 fragment shader pass** with exact identity bypass at `strength = 0`, an in-browser GPU-vs-CPU parity self-test, and isolated desktop draw / upload+draw microbenchmarks (effective only when blur diameter ≤ 15 px).
 - **Wiener + Linear Rescaling (`wiener-affine`) & Hard Clipping (`wiener-clipped`)**: Alonso (2005) / Huang (2012)-inspired baselines exposing dynamic-range burst, contrast collapse, and clipping halos.
@@ -69,7 +74,7 @@ Built with **Celestia Design Language v4.0** (self-hosted `Quicksand` 400–700,
 3. **Uncorrected Readability Lab (`read test`)**: Counterbalanced, blinded **4AFC Landolt C** (5 i.i.d. uniform trials/level in 0.15 logMAR steps, censoring & display-limit scoring on actual rendered angular size, post-run comfort) and **MNREAD-Style Continuous Reading Assessment** (40 unique 60-character sentences, masked until off-thread filtered pixels paint, unclipped scrollable 1:1 `content-box` canvases, actual rendered x-height scoring, ClearSight Experimental Speed Index clearly separated from clinical Calabrèse 2016 ACC `0.4–1.3 logMAR at 40 cm`, and immutable per-run optical snapshots) with local JSON export.
 4. **ClearSight Optical Lab (`optical lab` — Guided & Scientific Modes)**:
    - **Compare & WebGL2**: Retinal Simulation 4-Up (with optional Fellow-Eye binocular mismatch simulation), Direct Real-Eye Uncorrected Viewing (vs. Bold/Magnified baselines), Split Curtain, Live WebGL2 GPU mode, 5 procedural test stimuli (including high-risk dosages/digits & multilingual text), custom text, and 100%-local image upload.
-   - **PSF, MTF & Benchmarks**: Linear/Log/RGB 2D PSF viewer, SVG MTF & Barten CSF plot with **First OTF Zero Crossing** marker, one-click 9-algorithm comparison table, and **Parameter Mismatch Robustness Sweeps** (defocus ±0.75 D, distance ±15 cm, pupil ±1.5 mm).
+   - **PSF, MTF & Benchmarks**: Linear/Log/RGB 2D PSF viewer, SVG MTF & Barten CSF plot with **First OTF Zero Crossing** marker, one-click all-algorithm comparison table, and **Parameter Mismatch Robustness Sweeps** (defocus ±0.75 D, distance ±15 cm, pupil ±1.5 mm).
    - **Science, Limits & Android**: Concise in-app reference of optical equations, physical limits, literature findings, and Android portability blueprint.
 
 ---
@@ -84,7 +89,8 @@ celestia-clearsight/
 │   ├── optics/          # Pure TS optical physics (Rx, vertex, power vectors, Zernike, LCA, CSF, FFT, PSF/MTF, calibration)
 │   ├── algorithms/      # Linear-light convolution, ADMM solvers, Wiener, Ji, compact FIR, baselines
 │   ├── gpu/             # WebGL2 single-pass linear-light real-time shader + GPU/CPU parity self-test
-│   ├── metrics/         # Retinal PSNR/SSIM/CSF-error/Edge/Contrast/Ringing, mismatch sweeps, 4AFC & MNREAD scoring
+│   ├── metrics/         # Retinal PSNR/SSIM/CSF-error/Edge/Contrast/Ringing, mismatch sweeps, 4AFC & MNREAD scoring,
+│   │                    #   10-AFC Sloan letter-acuity observer (letterAcuity.ts)
 │   ├── stimuli/         # Procedural text/dosage, mobile UI, Sloan/Landolt C, Siemens Star, natural scene
 │   ├── worker/          # Multi-worker pipeline (latest-wins preview + cancellable analysis/sweep + frozen trial worker)
 │   ├── theme/           # Celestia v4.0 appearance controller (Light/Dark, Dawn/Day/Dusk/Night, High Contrast, motion)
@@ -92,13 +98,16 @@ celestia-clearsight/
 │   └── ui/components/   # Consumer Experience, Silk Glass nav/popover, Calibration, Readability Lab & Optical Lab
 ├── tests/
 │   ├── optics.test.ts   # Analytical optics, preset integrity, worker scheduling & calibration provenance (26 tests)
-│   ├── algorithms.test.ts # Algorithm physicality, convergence & psychophysics tests (14 tests)
-│   └── e2e/             # Automated Playwright browser regression suite (9 tests)
+│   ├── algorithms.test.ts # Algorithm physicality, convergence & psychophysics tests (22 tests)
+│   ├── legibility.test.ts # Letter-acuity observer + Legibility ADMM/FFT/real-time tier regression tests (11 tests)
+│   └── e2e/             # Automated Playwright browser regression suite (+ isolated WebGPU parity project)
 ├── scripts/
 │   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)
-│   └── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition × 9-algorithm benchmark CLI
+│   ├── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition pixel-fidelity benchmark CLI
+│   └── effectiveness/               # Letter-acuity effectiveness study, Phase 2 tier/timing scripts & committed results
 └── docs/
     ├── RESEARCH_AND_VALIDATION.md   # Literature review, independent findings, benchmark tables & limits
+    ├── COMPENSATION_EFFECTIVENESS.md # Effectiveness diagnosis, observer-based study, Phase 2 optimisation & human protocol
     └── ANDROID_ARCHITECTURE.md      # Rootless Android accessibility filter portability analysis
 ```
 
@@ -108,6 +117,7 @@ celestia-clearsight/
 
 - **Contributor & Agent Architecture Guidance**: [AGENTS.md](AGENTS.md)
 - **Scientific Analysis, Validation & Limitations**: [docs/RESEARCH_AND_VALIDATION.md](docs/RESEARCH_AND_VALIDATION.md)
+- **Compensation Effectiveness & Optimisation Study**: [docs/COMPENSATION_EFFECTIVENESS.md](docs/COMPENSATION_EFFECTIVENESS.md)
 - **Future Android Portability Architecture**: [docs/ANDROID_ARCHITECTURE.md](docs/ANDROID_ARCHITECTURE.md)
 
 ---
