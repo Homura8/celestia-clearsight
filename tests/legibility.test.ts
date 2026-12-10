@@ -1,0 +1,281 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyCompactKernel,
+  buildLegibilityEnsemble,
+  buildLegibilityRealtimeKernel,
+  DEFAULT_ALGORITHM_PARAMS,
+  legibilityTargetContrast,
+  runAlgorithm,
+  runLegibilityAdmm,
+  runLegibilityFilterFft,
+  resolveLegibilityFirSize,
+  simulateRetinalImage,
+} from '../src/algorithms';
+import {
+  buildLetterChart,
+  createGaussianRng,
+  extractLetterWindows,
+  letterHeightPxForLogMar,
+  letterProportionCorrect,
+  neuralContrastImage,
+  oklabChromaStats,
+  rasterizeSloanLetter,
+  SLOAN_LETTERS,
+  thresholdFromPsychometric,
+} from '../src/metrics/letterAcuity';
+import {
+  buildCalibrationConfigForResidual,
+  computeResidualRefraction,
+  DEFAULT_OPTICAL_CONFIG,
+  generatePsf,
+  type OpticalConfig,
+} from '../src/optics';
+
+const BASE: OpticalConfig = {
+  ...DEFAULT_OPTICAL_CONFIG,
+  pupilDiameterMm: 3.5,
+  autoPupilFromLuminance: false,
+  displayPpi: 110,
+  viewingDistanceCm: 60,
+  psfModel: 'wave-polychromatic',
+};
+
+/** Noise model fitted by scripts/effectiveness/harness.ts calibrateNoise() (sharp-template observer). */
+const SHARP_NOISE = { add: 1.21e-6, mult: 7.48e-5 };
+
+function neuralWindows(chart: ReturnType<typeof buildLetterChart>, displayed: typeof chart.image, psf: ReturnType<typeof generatePsf>) {
+  const retinal = simulateRetinalImage(displayed, psf, 1.0);
+  return extractLetterWindows(
+    neuralContrastImage(retinal, psf.residual.pixelsPerDegree, 180, psf.effectivePupilMm),
+    chart
+  );
+}
+
+function sharpObserverPc(
+  observed: Float64Array[],
+  templates: Float64Array[],
+  heightPx: number,
+  ppd: number
+): number {
+  let e = 0;
+  for (const o of observed) for (let i = 0; i < o.length; i++) e += o[i] * o[i];
+  const density = SHARP_NOISE.add + SHARP_NOISE.mult * (e / observed.length / (heightPx * heightPx));
+  return letterProportionCorrect(observed, templates, 'sharp', density, ppd, 200, 7);
+}
+
+describe('Computational letter-acuity observer (Watson & Ahumada-style)', () => {
+  it('rasterises all 10 Sloan letters with plausible, distinct ink coverage', () => {
+    const size = 50;
+    const areas: number[] = [];
+    const planes: Float32Array[] = [];
+    for (let i = 0; i < SLOAN_LETTERS.length; i++) {
+      const plane = new Float32Array(size * size);
+      rasterizeSloanLetter(i, 40, 25, 25, plane, size, size);
+      planes.push(plane);
+      areas.push(plane.reduce((a, b) => a + b, 0) / (40 * 40));
+    }
+    for (const a of areas) {
+      // Sloan letters cover roughly 35-60% of their 5x5 box
+      expect(a).toBeGreaterThan(0.28);
+      expect(a).toBeLessThan(0.65);
+    }
+    // Every pair of letters differs substantially (no duplicated glyph definitions)
+    for (let i = 0; i < planes.length; i++) {
+      for (let j = i + 1; j < planes.length; j++) {
+        let diff = 0;
+        for (let k = 0; k < planes[i].length; k++) diff += Math.abs(planes[i][k] - planes[j][k]);
+        // C vs O differ only by the 1-stroke gap (~4% of the box): the classic confusable pair
+        expect(diff / (40 * 40)).toBeGreaterThan(0.03);
+      }
+    }
+  });
+
+  it('interpolates psychometric thresholds and flags censoring honestly', () => {
+    const t = thresholdFromPsychometric([0, 0.1, 0.2, 0.3], [0.1, 0.3, 0.7, 0.95], 0.5);
+    expect(t.censored).toBe('none');
+    expect(t.logMar).toBeCloseTo(0.15, 10);
+    expect(thresholdFromPsychometric([0, 0.1], [0.9, 0.95]).censored).toBe('floor');
+    expect(thresholdFromPsychometric([0, 0.1], [0.1, 0.2]).censored).toBe('ceiling');
+    // Non-monotonic spurious-resolution bump at small sizes must not be reported as the threshold
+    const nm = thresholdFromPsychometric([0, 0.1, 0.2, 0.3, 0.4], [0.6, 0.2, 0.3, 0.8, 0.99], 0.5);
+    expect(nm.logMar).toBeGreaterThan(0.2);
+  });
+
+  it('Gaussian RNG is deterministic and approximately standard normal', () => {
+    const a = createGaussianRng(42);
+    const b = createGaussianRng(42);
+    let sum = 0;
+    let sum2 = 0;
+    for (let i = 0; i < 20000; i++) {
+      const v = a();
+      expect(v).toBe(b());
+      sum += v;
+      sum2 += v * v;
+    }
+    expect(Math.abs(sum / 20000)).toBeLessThan(0.03);
+    expect(Math.abs(sum2 / 20000 - 1)).toBeLessThan(0.04);
+  });
+
+  it('predicts worse letter identification under 1 D defocus than in focus, and decreasing accuracy with noise', () => {
+    const focus = generatePsf(buildCalibrationConfigForResidual(BASE, 0), { maxKernelSize: 65 });
+    const blurred = generatePsf(buildCalibrationConfigForResidual(BASE, 1.0), { maxKernelSize: 65 });
+    const ppd = focus.residual.pixelsPerDegree;
+    const h = letterHeightPxForLogMar(0.45, ppd);
+    const chart = buildLetterChart(h, blurred.size);
+    const sharp = neuralWindows(chart, chart.image, focus);
+    const blur = neuralWindows(chart, chart.image, blurred);
+    const pcFocus = sharpObserverPc(sharp, sharp, h, ppd);
+    const pcBlur = sharpObserverPc(blur, sharp, h, ppd);
+    expect(pcFocus).toBeGreaterThan(0.95);
+    expect(pcBlur).toBeLessThan(pcFocus - 0.2);
+    const lowNoise = letterProportionCorrect(blur, blur, 'ideal', 1e-7, ppd, 200, 3);
+    const highNoise = letterProportionCorrect(blur, blur, 'ideal', 1e-4, ppd, 200, 3);
+    expect(lowNoise).toBeGreaterThan(highNoise);
+  });
+});
+
+describe('ClearSight Legibility pre-compensation (effectiveness study outcome)', () => {
+  const myopic1D = buildCalibrationConfigForResidual(BASE, 1.0);
+  const psf = generatePsf(myopic1D, { maxKernelSize: 65 });
+
+  it('keeps achromatic text exactly achromatic under polychromatic LCA PSFs (no colour fringes)', () => {
+    const chart = buildLetterChart(14, psf.size);
+    const leg = runAlgorithm('clearsight-legibility', chart.image, { psf, luminanceCdM2: 180 });
+    for (let i = 0; i < leg.displayed.r.length; i++) {
+      expect(leg.displayed.r[i]).toBe(leg.displayed.g[i]);
+      expect(leg.displayed.g[i]).toBe(leg.displayed.b[i]);
+    }
+    expect(oklabChromaStats(leg.displayed).p99Chroma).toBeLessThan(1e-6);
+    // Documented diagnosis: independent per-channel solves under LCA create visible chroma on grey text
+    const csf = runAlgorithm('csf-perceptual-admm', chart.image, { psf, luminanceCdM2: 180 });
+    expect(oklabChromaStats(csf.displayed).p99Chroma).toBeGreaterThan(0.03);
+  });
+
+  it('maps strength monotonically to target contrast and stays inside the physical display range', () => {
+    expect(legibilityTargetContrast(0)).toBe(1);
+    expect(legibilityTargetContrast(1)).toBeCloseTo(0.4, 10);
+    expect(legibilityTargetContrast(DEFAULT_ALGORITHM_PARAMS.strength)).toBeGreaterThan(0.45);
+    expect(legibilityTargetContrast(DEFAULT_ALGORITHM_PARAMS.strength)).toBeLessThan(0.6);
+    const chart = buildLetterChart(12, psf.size);
+    for (const maxRad of [1, 2]) {
+      const res = runAlgorithm('clearsight-legibility', chart.image, { psf, luminanceCdM2: 180, maxDisplayRadiance: maxRad });
+      for (const p of [res.displayed.r, res.displayed.g, res.displayed.b]) {
+        for (let i = 0; i < p.length; i++) {
+          expect(Number.isFinite(p[i])).toBe(true);
+          expect(p[i]).toBeGreaterThanOrEqual(0);
+          expect(p[i]).toBeLessThanOrEqual(maxRad);
+        }
+      }
+    }
+  });
+
+  it('builds a ±0.25 D defocus ensemble whose residuals shift exactly and whose degenerate case equals the single-PSF solve', () => {
+    const ens = buildLegibilityEnsemble(myopic1D, 65, psf);
+    expect(ens).toHaveLength(3);
+    const base = computeResidualRefraction(myopic1D).residualVectors.mD;
+    expect(ens[0].psf.residual.residualVectors.mD).toBeCloseTo(base - 0.25, 10);
+    expect(ens[2].psf.residual.residualVectors.mD).toBeCloseTo(base + 0.25, 10);
+    // The offset PSF must equal a PSF generated from an explicit config at that residual
+    const explicit = generatePsf(buildCalibrationConfigForResidual(BASE, 1.25), { maxKernelSize: 65 });
+    let maxDiff = 0;
+    for (let i = 0; i < explicit.luminancePsf.length; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs(explicit.luminancePsf[i] - ens[2].psf.luminancePsf[i]));
+    }
+    expect(explicit.size).toBe(ens[2].psf.size);
+    expect(maxDiff).toBeLessThan(1e-6);
+
+    const chart = buildLetterChart(12, psf.size);
+    const single = runLegibilityAdmm(chart.image, psf, { targetContrast: 0.5, luminanceCdM2: 180, iterations: 8 });
+    const tripled = runLegibilityAdmm(chart.image, psf, {
+      targetContrast: 0.5,
+      luminanceCdM2: 180,
+      iterations: 8,
+      ensemble: [
+        { psf, weight: 2 },
+        { psf, weight: 1 },
+      ],
+    });
+    let d = 0;
+    for (let i = 0; i < single.luminancePlane.length; i++) {
+      d = Math.max(d, Math.abs(single.luminancePlane[i] - tripled.luminancePlane[i]));
+    }
+    expect(d).toBeLessThan(1e-5);
+  });
+
+  it('improves predicted letter identification of supra-threshold text over the original and over CSF-ADMM under matched 1 D myopic blur', () => {
+    const focus = generatePsf(buildCalibrationConfigForResidual(BASE, 0), { maxKernelSize: 65 });
+    const ppd = psf.residual.pixelsPerDegree;
+    // ~0.05 logMAR above the unmodified sharp-observer threshold (0.45 logMAR): small but readable text
+    const h = letterHeightPxForLogMar(0.5, ppd);
+    const chart = buildLetterChart(h, psf.size);
+    const templates = neuralWindows(chart, chart.image, focus);
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf);
+    const pc = (id: 'unmodified' | 'clearsight-legibility' | 'csf-perceptual-admm') => {
+      const out = runAlgorithm(id, chart.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble });
+      return sharpObserverPc(neuralWindows(chart, out.displayed, psf), templates, h, ppd);
+    };
+    const pcOrig = pc('unmodified');
+    const pcLeg = pc('clearsight-legibility');
+    const pcCsf = pc('csf-perceptual-admm');
+    expect(pcLeg).toBeGreaterThan(pcOrig + 0.1);
+    expect(pcLeg).toBeGreaterThan(pcCsf);
+  });
+
+  it('closed-form legibility filter is achromatic, bounded and single-pass', () => {
+    const chart = buildLetterChart(14, psf.size);
+    const fft = runLegibilityFilterFft(chart.image, psf, { targetContrast: 0.5, luminanceCdM2: 180 });
+    for (let i = 0; i < fft.displayed.r.length; i++) {
+      expect(fft.displayed.r[i]).toBe(fft.displayed.b[i]);
+      expect(fft.displayed.r[i]).toBeGreaterThanOrEqual(0);
+      expect(fft.displayed.r[i]).toBeLessThanOrEqual(1);
+    }
+    expect(fft.iterationsUsed).toBe(1);
+  });
+
+  it('sizes the real-time FIR from the blur footprint (15 → 29 taps) and scales it with HiDPI PSFs', () => {
+    const fir = (mD: number, ppi = 110) =>
+      resolveLegibilityFirSize(
+        generatePsf(buildCalibrationConfigForResidual({ ...BASE, displayPpi: ppi }, mD), { maxKernelSize: ppi > 150 ? 129 : 65 })
+      );
+    expect(fir(0.25)).toBe(15);
+    expect(fir(1.0)).toBe(21);
+    expect(fir(1.5)).toBe(29);
+    expect(fir(1.0, 220)).toBe(29); // same angular blur on a 2x backing grid → larger (capped) support
+    for (const m of [0.25, 0.5, 1, 1.5, 3]) {
+      const n = fir(m);
+      expect(n % 2).toBe(1);
+      expect(n).toBeGreaterThanOrEqual(15);
+      expect(n).toBeLessThanOrEqual(29);
+    }
+  });
+
+  it('real-time Legibility tier is achromatic, exact identity at strength 0, and equals the shared compact-kernel path', () => {
+    const chart = buildLetterChart(14, psf.size);
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf);
+    const ctx = { psf, luminanceCdM2: 180, psfEnsemble: ensemble };
+    const zero = runAlgorithm('legibility-realtime', chart.image, ctx, { ...DEFAULT_ALGORITHM_PARAMS, strength: 0 });
+    for (let i = 0; i < chart.image.r.length; i++) expect(zero.displayed.g[i]).toBe(chart.image.g[i]);
+
+    const strength = DEFAULT_ALGORITHM_PARAMS.strength;
+    const out = runAlgorithm('legibility-realtime', chart.image, ctx, { ...DEFAULT_ALGORITHM_PARAMS, strength });
+    const kernel = buildLegibilityRealtimeKernel(psf, strength, 180, ensemble, 1, 1, resolveLegibilityFirSize(psf));
+    expect(kernel.channels[0]).toBe(kernel.channels[2]); // one luminance kernel shared by R, G, B
+    const ref = applyCompactKernel(chart.image, kernel, performance.now(), 'legibility-realtime');
+    let maxDiff = 0;
+    for (let i = 0; i < chart.image.r.length; i++) {
+      expect(out.displayed.r[i]).toBe(out.displayed.b[i]);
+      expect(Number.isFinite(out.displayed.g[i])).toBe(true);
+      expect(out.displayed.g[i]).toBeGreaterThanOrEqual(0);
+      expect(out.displayed.g[i]).toBeLessThanOrEqual(1);
+      maxDiff = Math.max(maxDiff, Math.abs(out.displayed.g[i] - ref.displayed.g[i]));
+    }
+    expect(maxDiff).toBe(0);
+
+    // Continuous low-strength ramp: 5% strength stays close to identity
+    const low = runAlgorithm('legibility-realtime', chart.image, ctx, { ...DEFAULT_ALGORITHM_PARAMS, strength: 0.05 });
+    let lowDiff = 0;
+    for (let i = 0; i < chart.image.g.length; i++) lowDiff = Math.max(lowDiff, Math.abs(low.displayed.g[i] - chart.image.g[i]));
+    expect(lowDiff).toBeGreaterThan(0);
+    expect(lowDiff).toBeLessThan(0.5);
+  });
+});

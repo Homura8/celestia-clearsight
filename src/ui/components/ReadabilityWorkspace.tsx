@@ -64,19 +64,23 @@ interface ReadabilityWorkspaceProps {
 
 type LandoltConditionId =
   | 'unmodified'
+  | 'clearsight-legibility'
   | 'csf-perceptual-admm'
   | 'realtime-fir'
   | 'unsharp-mask'
   | 'high-contrast';
+// Reading arms are capped at 5 so 5 conditions x 8 sizes use the 40 unique MNREAD-style sentences
+// without reuse; RT-FIR (dominated by Legibility in the 2026 effectiveness study) remains a Landolt arm.
 type ReadingConditionId =
   | 'unmodified'
+  | 'clearsight-legibility'
   | 'csf-perceptual-admm'
-  | 'realtime-fir'
   | 'unsharp-mask'
   | 'bold-tracked';
 
 const LANDOLT_CONDITIONS: Array<{ id: LandoltConditionId; label: string }> = [
   { id: 'unmodified', label: 'Unmodified Baseline' },
+  { id: 'clearsight-legibility', label: 'ClearSight Legibility' },
   { id: 'csf-perceptual-admm', label: 'ClearSight CSF-ADMM' },
   { id: 'realtime-fir', label: 'Real-Time Compact FIR' },
   { id: 'unsharp-mask', label: 'Unsharp Mask (Generic)' },
@@ -85,8 +89,8 @@ const LANDOLT_CONDITIONS: Array<{ id: LandoltConditionId; label: string }> = [
 
 const READING_CONDITIONS: Array<{ id: ReadingConditionId; label: string }> = [
   { id: 'unmodified', label: 'Unmodified Baseline' },
+  { id: 'clearsight-legibility', label: 'ClearSight Legibility' },
   { id: 'csf-perceptual-admm', label: 'ClearSight CSF-ADMM' },
-  { id: 'realtime-fir', label: 'Real-Time Compact FIR' },
   { id: 'unsharp-mask', label: 'Unsharp Mask (Generic)' },
   { id: 'bold-tracked', label: 'Bold + Wider Tracking (Same x-Height)' },
 ];

@@ -146,7 +146,7 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     // ClearSight optical compensation: stale typographic simulation MUST NOT overwrite the optical curtain!
     await page.getByRole('radio', { name: /Bold \+ Wider Letter Spacing/i }).click();
     await page.getByRole('radio', { name: /ClearSight Optical Pre-Compensation/i }).click();
-    await expect(page.locator('.home-curtain-wrap .split-right')).toContainText('CSF-ADMM (eye view)');
+    await expect(page.locator('.home-curtain-wrap .split-right')).toContainText('Legibility (eye view)');
     await expect
       .poll(
         async () => {
@@ -168,7 +168,7 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     await page.getByRole('button', { name: 'Scientific' }).click();
 
     const algSelect = page.locator('.sidebar select').last();
-    expect(await algSelect.locator('option').count()).toBe(9);
+    expect(await algSelect.locator('option').count()).toBe(11);
     await algSelect.selectOption('unmodified');
 
     // Verify Diagnostics & Science tabs preserved + keyboard tab navigation

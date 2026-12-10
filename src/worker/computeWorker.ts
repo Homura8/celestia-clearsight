@@ -3,6 +3,8 @@ import {
   ALGORITHM_CATALOG,
   AlgorithmId,
   AlgorithmParams,
+  LEGIBILITY_ENSEMBLE_SPREAD_D,
+  PrecompensationContext,
   runAlgorithm,
   simulateRetinalImage,
 } from '../algorithms';
@@ -215,6 +217,61 @@ export type WorkerResponse =
   | SimulateRetinalResponse
   | { type: 'error'; requestId: number; message: string };
 
+/**
+ * Small LRU cache of generated PSFs keyed by the full optical configuration, kernel cap and defocus
+ * offset. Configuration changes are rare compared with image/frame changes, so caching removes
+ * polychromatic wave-optics PSF generation (3 wavelengths x pupil FFT) from the per-frame cost and
+ * makes the robust ±0.25 D design ensemble free after the first frame.
+ */
+const PSF_CACHE_LIMIT = 24;
+const psfCache = new Map<string, PsfResult>();
+
+function cachedPsf(
+  config: OpticalConfig,
+  maxKernelSize: number,
+  defocusOffsetD = 0,
+  eyeOverride?: OpticalConfig['eye']
+): PsfResult {
+  const key = JSON.stringify([config, maxKernelSize, defocusOffsetD, eyeOverride ?? null]);
+  const hit = psfCache.get(key);
+  if (hit) {
+    psfCache.delete(key);
+    psfCache.set(key, hit);
+    return hit;
+  }
+  const psf = generatePsf(config, { maxKernelSize, defocusOffsetD, eyeOverride });
+  psfCache.set(key, psf);
+  while (psfCache.size > PSF_CACHE_LIMIT) {
+    const oldest = psfCache.keys().next().value;
+    if (oldest === undefined) break;
+    psfCache.delete(oldest);
+  }
+  return psf;
+}
+
+/**
+ * Build the PrecompensationContext for `algorithmId`, attaching the defocus-uncertainty design
+ * ensemble ({M - 0.25 D, M, M + 0.25 D}) for 'clearsight-legibility'. The centre member is
+ * exactly `psf` (which must have been generated from `config` at `maxKernelSize`).
+ */
+function buildContext(
+  algorithmId: AlgorithmId,
+  config: OpticalConfig,
+  psf: PsfResult,
+  maxKernelSize: number,
+  extra: Omit<PrecompensationContext, 'psf' | 'luminanceCdM2' | 'psfEnsemble'> = {}
+): PrecompensationContext {
+  const ctx: PrecompensationContext = { psf, luminanceCdM2: config.displayLuminanceCdM2, ...extra };
+  if (algorithmId === 'clearsight-legibility' || algorithmId === 'legibility-realtime') {
+    ctx.psfEnsemble = [
+      { psf: cachedPsf(config, maxKernelSize, -LEGIBILITY_ENSEMBLE_SPREAD_D), weight: 1 },
+      { psf, weight: 1 },
+      { psf: cachedPsf(config, maxKernelSize, LEGIBILITY_ENSEMBLE_SPREAD_D), weight: 1 },
+    ];
+  }
+  return ctx;
+}
+
 self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   const msg = ev.data;
   try {
@@ -229,18 +286,16 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         renderScale > 1 ? Math.min(129, Math.round(65 * renderScale) | 1) : 65;
 
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const previewPsf = generatePsf(previewConfig, { maxKernelSize: previewMaxKernel });
-      const cssPsf = renderScale > 1 ? generatePsf(msg.config, { maxKernelSize: 65 }) : previewPsf;
+      const previewPsf = cachedPsf(previewConfig, previewMaxKernel);
+      const cssPsf = renderScale > 1 ? cachedPsf(msg.config, 65) : previewPsf;
 
       const algOut = runAlgorithm(
         msg.algorithmId,
         linearSrc,
-        {
-          psf: previewPsf,
-          luminanceCdM2: previewConfig.displayLuminanceCdM2,
+        buildContext(msg.algorithmId, previewConfig, previewPsf, previewMaxKernel, {
           maxDisplayRadiance,
           pixelScale: renderScale,
-        },
+        }),
         msg.params
       );
 
@@ -274,10 +329,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
 
       let otherEyeRetinalRgba: Uint8ClampedArray | null = null;
       if (msg.simulateOtherEye && previewConfig.otherEye) {
-        const otherPsf = generatePsf(previewConfig, {
-          maxKernelSize: previewMaxKernel,
-          eyeOverride: previewConfig.otherEye,
-        });
+        const otherPsf = cachedPsf(previewConfig, previewMaxKernel, 0, previewConfig.otherEye);
         const otherRetinal = simulateRetinalImage(algOut.displayed, otherPsf, maxDisplayRadiance);
         otherEyeRetinalRgba = linearRgbToRgba(otherRetinal);
       }
@@ -337,14 +389,14 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     } else if (msg.type === 'benchmark-all') {
       const maxDisplayRadiance = Math.max(1.0, msg.maxDisplayRadiance ?? 1.0);
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const psf = generatePsf(msg.config, { maxKernelSize: 65 });
+      const psf = cachedPsf(msg.config, 65);
       const rows: BenchmarkRow[] = [];
 
       for (const meta of ALGORITHM_CATALOG) {
         const out = runAlgorithm(
           meta.id,
           linearSrc,
-          { psf, luminanceCdM2: msg.config.displayLuminanceCdM2, maxDisplayRadiance },
+          buildContext(meta.id, msg.config, psf, 65, { maxDisplayRadiance }),
           msg.params
         );
         const retinal = simulateRetinalImage(
@@ -389,11 +441,11 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     } else if (msg.type === 'sensitivity-sweep') {
       const maxDisplayRadiance = Math.max(1.0, msg.maxDisplayRadiance ?? 1.0);
       const linearSrc = rgbaToLinearRgb(msg.rgba, msg.width, msg.height);
-      const psf = generatePsf(msg.config, { maxKernelSize: 45 });
+      const psf = cachedPsf(msg.config, 45);
       const out = runAlgorithm(
         msg.algorithmId,
         linearSrc,
-        { psf, luminanceCdM2: msg.config.displayLuminanceCdM2, maxDisplayRadiance },
+        buildContext(msg.algorithmId, msg.config, psf, 45, { maxDisplayRadiance }),
         msg.params
       );
       const points = runMismatchSensitivitySweep(
@@ -416,7 +468,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       for (let idx = 0; idx < msg.candidateDiopters.length; idx++) {
         const magD = msg.candidateDiopters[idx];
         const targetResidualMD = magD === 0 ? 0 : msg.residualSign * magD;
-        const { psf } = buildCalibrationPatchModel(
+        const { psf, config: patchConfig } = buildCalibrationPatchModel(
           msg.config,
           targetResidualMD,
           msg.activeTestCyl,
@@ -426,7 +478,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         const res = runAlgorithm(
           msg.algorithmId,
           linearSrc,
-          { psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+          buildContext(msg.algorithmId, patchConfig, psf, 65),
           msg.params
         );
         const patch: CalibrationSweepPatchResult = {
@@ -456,7 +508,8 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       const out = runAlgorithm(
         msg.algorithmId,
         linearSrc,
-        { psf: msg.psf, luminanceCdM2: msg.config.displayLuminanceCdM2 },
+        // Frozen trial PSFs are generated with a 65 px cap (resolveMatchingPsf), so the ensemble matches it
+        buildContext(msg.algorithmId, msg.config, msg.psf, 65),
         { ...msg.params, admmIterations: Math.min(10, msg.params.admmIterations) }
       );
       const response: FilterStimulusResponse = {

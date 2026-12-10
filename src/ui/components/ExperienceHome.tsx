@@ -439,7 +439,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
     onChangeConfig(nextConfig);
     setBaselineMode('clearsight');
     if (!isPersonalizedAlg) {
-      onChangeAlgorithm('csf-perceptual-admm');
+      onChangeAlgorithm('clearsight-legibility');
     }
   };
 
@@ -807,7 +807,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     onClick={() => {
                       setBaselineMode('clearsight');
                       if (!isPersonalizedAlg) {
-                        onChangeAlgorithm('csf-perceptual-admm');
+                        onChangeAlgorithm('clearsight-legibility');
                       }
                     }}
                   >

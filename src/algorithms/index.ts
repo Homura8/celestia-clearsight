@@ -6,6 +6,7 @@ import {
   runUnsharpMaskBaseline,
 } from './baselines';
 import { runJiToneMapPrecompensation } from './jiToneMap';
+import { runClearSightLegibility, runLegibilityRealtime } from './legibility';
 import { runRealtimeFirPrecompensation } from './realtimeKernel';
 import {
   AlgorithmId,
@@ -23,6 +24,9 @@ export * from './jiToneMap';
 export * from './boundedAdmm';
 export * from './realtimeKernel';
 export * from './baselines';
+export * from './legibilityAdmm';
+export * from './legibility';
+export * from './legibilityRealtime';
 
 /**
  * Unified dispatcher running any pre-compensation algorithm or conventional baseline
@@ -39,6 +43,10 @@ export function runAlgorithm(
   switch (algorithmId) {
     case 'unmodified':
       return runUnmodifiedBaseline(src);
+    case 'clearsight-legibility':
+      return runClearSightLegibility(src, ctx, params);
+    case 'legibility-realtime':
+      return runLegibilityRealtime(src, ctx, params);
     case 'wiener-affine':
       return runWienerPrecompensation(src, ctx.psf, params, 'affine', maxRad, pixelScale);
     case 'wiener-clipped':

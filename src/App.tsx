@@ -582,7 +582,7 @@ export const App: React.FC = () => {
       // ignore
     }
     setConfig(DEFAULT_OPTICAL_CONFIG);
-    setAlgorithmId('csf-perceptual-admm');
+    setAlgorithmId('clearsight-legibility');
     setAlgoParams(DEFAULT_ALGORITHM_PARAMS);
     setCalibrationMeta(undefined);
   };

@@ -685,7 +685,7 @@ describe('PR #1 Scientific Remediation Regression Tests (Optics)', () => {
     expect(clean.config.displayPpi).toBeGreaterThanOrEqual(50);
     expect(clean.config.pupilDiameterMm).toBeLessThanOrEqual(8.5);
     expect(clean.config.psfModel).toBe('wave-polychromatic');
-    expect(clean.algorithmId).toBe('csf-perceptual-admm');
+    expect(clean.algorithmId).toBe('clearsight-legibility');
     expect(clean.algoParams.strength).toBe(0);
     expect(clean.algoParams.admmIterations).toBeLessThanOrEqual(40);
     expect(computeOpticalFingerprint(clean.config)).toBeTruthy();

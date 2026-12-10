@@ -1,9 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlgorithmId,
   AlgorithmParams,
   ALGORITHM_CATALOG,
+  buildLegibilityEnsemble,
+  buildLegibilityRealtimeKernel,
   designCompactInverseKernel,
+  resolveLegibilityFirSize,
   resolveScaledFirSize,
 } from '../../algorithms';
 import { WebGl2PrecompRenderer, WebGlRenderStats } from '../../gpu/webglFilter';
@@ -68,6 +71,8 @@ interface LabWorkspaceProps {
 }
 
 type ViewLayout = 'retinal-quad' | 'direct-uncorrected' | 'split-swipe' | 'webgl-live';
+
+const isLegibilityAlgorithm = (id: AlgorithmId) => id === 'clearsight-legibility' || id === 'legibility-realtime';
 
 function paintRgbaToCanvas(
   canvas: HTMLCanvasElement | null,
@@ -141,6 +146,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const typoBaselineRef = useRef<HTMLCanvasElement | null>(null);
   const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const webglRendererRef = useRef<WebGl2PrecompRenderer | null>(null);
+  const [liveKernelLabel, setLiveKernelLabel] = useState<string | null>(null);
 
   const canvasW = 448;
   const canvasH = 336;
@@ -236,6 +242,18 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   }, [viewLayout, physicalScaleLock, result]);
 
   // Real-Time WebGL2 GPU shader preview & frame latency telemetry
+  // ±0.25 D design ensemble for the live Legibility-RT shader (generated once per optical config)
+  const liveEnsemble = useMemo(() => {
+    if (viewLayout !== 'webgl-live' || !isLegibilityAlgorithm(algorithmId) || !activePreviewPsf) {
+      return null;
+    }
+    // Ensemble members must share the scale of the PSF they surround (worker preview PSF or CSS-scale fallback)
+    const psfScale = result?.previewPsf ? Math.max(1, result.renderScale ?? 1) : 1;
+    const previewConfig =
+      psfScale > 1 ? { ...config, displayPpi: config.displayPpi * psfScale } : config;
+    return buildLegibilityEnsemble(previewConfig, activePreviewPsf.size, activePreviewPsf);
+  }, [viewLayout, algorithmId, activePreviewPsf, config, result]);
+
   useEffect(() => {
     if (viewLayout !== 'webgl-live') {
       webglRendererRef.current?.dispose();
@@ -251,17 +269,35 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     if (!webglRendererRef.current) {
       webglRendererRef.current = new WebGl2PrecompRenderer(canvas);
     }
-    const firSize = resolveScaledFirSize(15, renderScale);
-    const kernel = designCompactInverseKernel(
-      activePsf,
-      algoParams,
-      config.displayLuminanceCdM2,
-      firSize,
-      effectiveMaxDisplayRadiance,
-      renderScale
-    );
+    // Live shader runs the Legibility real-time kernel (the single-pass GPU tier of the Legibility design)
+    // whenever either Legibility tier is selected, otherwise the per-channel RT-FIR kernel.
+    const useLegibilityKernel = isLegibilityAlgorithm(algorithmId) && liveEnsemble !== null;
+    const firSize = useLegibilityKernel ? resolveLegibilityFirSize(activePsf) : resolveScaledFirSize(15, renderScale);
+    const kernel = useLegibilityKernel
+      ? buildLegibilityRealtimeKernel(
+          activePsf,
+          algoParams.strength,
+          config.displayLuminanceCdM2,
+          liveEnsemble ?? undefined,
+          effectiveMaxDisplayRadiance,
+          renderScale,
+          firSize
+        )
+      : designCompactInverseKernel(
+          activePsf,
+          algoParams,
+          config.displayLuminanceCdM2,
+          firSize,
+          effectiveMaxDisplayRadiance,
+          renderScale
+        );
     const stats = webglRendererRef.current.render(srcCanvas, kernel, webglBlend, 24);
     setWebglStats(stats);
+    setLiveKernelLabel(
+      useLegibilityKernel
+        ? `Legibility-RT ${kernel.size}×${kernel.size} (luminance-only, ±0.25 D robust)`
+        : `RT-FIR ${kernel.size}×${kernel.size} (per-channel CSF-regularised)`
+    );
   }, [
     viewLayout,
     psf,
@@ -272,6 +308,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     sourceCanvasRef,
     effectiveMaxDisplayRadiance,
     renderScale,
+    algorithmId,
+    liveEnsemble,
   ]);
 
   const run1080pStressMicrobenchmark = () => {
@@ -877,12 +915,17 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
           <div className="callout-info">
             <div>
               <strong>WebGL2 Shader Microbenchmark Prototype (Not End-to-End Mobile Timing):</strong>{' '}
-              Executes a single-pass linear-light 15×15 spatial <strong>convolution</strong> shader on
-              your host GPU. Reported timings isolate browser texture-upload + fragment draw only and
+              Executes a single-pass linear-light 15–29-tap spatial <strong>convolution</strong> shader on
+              your host GPU (Legibility-RT kernel when a Legibility tier is selected, otherwise RT-FIR). Reported timings isolate browser texture-upload + fragment draw only and
               do <em>not</em> include Android MediaProjection capture, compositor sync, or mobile
               thermal/memory overhead. Compact 15×15 kernels work best when blur diameter ≤ 15 px.
             </div>
           </div>
+          {liveKernelLabel && (
+            <p className="webgl-live-kernel" aria-live="polite">
+              Live kernel: {liveKernelLabel}
+            </p>
+          )}
 
           <div className="webgl-controls">
             <label className="control-inline">

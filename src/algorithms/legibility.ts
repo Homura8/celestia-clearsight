@@ -1,0 +1,138 @@
+import { LinearRgbImage } from '../optics/chromatic';
+import { generatePsf } from '../optics/psf';
+import { OpticalConfig, PsfResult } from '../optics/types';
+import { PsfEnsembleMember, runLegibilityAdmm } from './legibilityAdmm';
+import { buildLegibilityRealtimeKernel, resolveLegibilityFirSize } from './legibilityRealtime';
+import { applyCompactKernel } from './realtimeKernel';
+import { AlgorithmParams, AlgorithmResult, PrecompensationContext } from './types';
+
+/**
+ * Default defocus-uncertainty half-width (D) of the robust design ensemble.
+ * ±0.25 D covers typical accommodation microfluctuation (~0.1–0.3 D), ~±10 cm distance drift at
+ * 50–70 cm, and a quarter-diopter prescription rounding step (see docs/COMPENSATION_EFFECTIVENESS.md).
+ */
+export const LEGIBILITY_ENSEMBLE_SPREAD_D = 0.25;
+
+/**
+ * Production ADMM iteration count. The effectiveness study (Phase 2) found 8 iterations retain
+ * ~97% of the 24-iteration legibility gain (sharp-observer acuity 0.41 vs 0.40 logMAR, reserve
+ * 0.84 vs 0.85 log10 at +1.00 D) at one third of the cost; further iterations mostly sharpen
+ * near-null structure that is fragile under defocus mismatch.
+ */
+export const LEGIBILITY_ADMM_ITERATIONS = 8;
+
+/**
+ * Map the user-facing "filter strength" (0..1) to the retinal target contrast alpha.
+ * strength = 0 -> exact identity; strength = 1 -> alpha = 0.40. The default strength (0.78) yields
+ * alpha ≈ 0.53, close to the legibility optimum found in the effectiveness study (alpha 0.35–0.7).
+ */
+export function legibilityTargetContrast(strength: number): number {
+  const s = Math.max(0, Math.min(1, strength));
+  return 1 - 0.6 * s;
+}
+
+/**
+ * Build the robust design ensemble {M - d, M, M + d} (equal weights) for a configuration.
+ * `pixelScale` > 1 renders the PSFs at HiDPI backing density exactly like the preview worker.
+ */
+export function buildLegibilityEnsemble(
+  config: OpticalConfig,
+  maxKernelSize: number,
+  centerPsf?: PsfResult,
+  spreadD: number = LEGIBILITY_ENSEMBLE_SPREAD_D
+): PsfEnsembleMember[] {
+  const center = centerPsf ?? generatePsf(config, { maxKernelSize });
+  if (spreadD <= 0) return [{ psf: center, weight: 1 }];
+  return [
+    { psf: generatePsf(config, { maxKernelSize, defocusOffsetD: -spreadD }), weight: 1 },
+    { psf: center, weight: 1 },
+    { psf: generatePsf(config, { maxKernelSize, defocusOffsetD: spreadD }), weight: 1 },
+  ];
+}
+
+/** Dispatcher entry for 'clearsight-legibility'. */
+export function runClearSightLegibility(
+  src: LinearRgbImage,
+  ctx: PrecompensationContext,
+  params: AlgorithmParams
+): AlgorithmResult {
+  const strength = Math.max(0, Math.min(1, params.strength));
+  if (strength <= 1e-4) {
+    return {
+      algorithmId: 'clearsight-legibility',
+      displayed: {
+        width: src.width,
+        height: src.height,
+        r: new Float32Array(src.r),
+        g: new Float32Array(src.g),
+        b: new Float32Array(src.b),
+      },
+      computeTimeMs: 0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+      converged: true,
+      notes: 'Strength = 0% (exact identity pass-through)',
+    };
+  }
+  const res = runLegibilityAdmm(src, ctx.psf, {
+    targetContrast: legibilityTargetContrast(strength),
+    ensemble: ctx.psfEnsemble,
+    luminanceCdM2: ctx.luminanceCdM2,
+    maxDisplayRadiance: ctx.maxDisplayRadiance,
+    pixelScale: ctx.pixelScale,
+    iterations: LEGIBILITY_ADMM_ITERATIONS,
+    // Below 20% strength blend smoothly toward the exact identity (continuous slider behaviour)
+    strength: strength < 0.2 ? strength / 0.2 : 1,
+  });
+  const ensembleSize = ctx.psfEnsemble?.length ?? 1;
+  const { luminancePlane: _lum, ...rest } = res;
+  void _lum;
+  return {
+    ...rest,
+    notes: `Achromatic luminance solve, target contrast α=${legibilityTargetContrast(strength).toFixed(2)}, ${
+      ensembleSize > 1 ? `${ensembleSize}-PSF defocus ensemble` : 'single PSF (no ensemble supplied)'
+    }`,
+  };
+}
+
+/** Dispatcher entry for 'legibility-realtime' (single-pass compact FIR tier of the Legibility design). */
+export function runLegibilityRealtime(
+  src: LinearRgbImage,
+  ctx: PrecompensationContext,
+  params: AlgorithmParams
+): AlgorithmResult {
+  const t0 = performance.now();
+  const scale = Math.max(1, ctx.pixelScale ?? 1);
+  const maxRad = Math.max(1, ctx.maxDisplayRadiance ?? 1);
+  const firSize = resolveLegibilityFirSize(ctx.psf);
+  if (params.strength <= 1e-4) {
+    return {
+      algorithmId: 'legibility-realtime',
+      displayed: { width: src.width, height: src.height, r: new Float32Array(src.r), g: new Float32Array(src.g), b: new Float32Array(src.b) },
+      computeTimeMs: 0,
+      preClipMin: 0,
+      preClipMax: 1,
+      clippedFraction: 0,
+      iterationsUsed: 0,
+      notes: 'Strength = 0% (exact identity pass-through)',
+    };
+  }
+  const kernel = buildLegibilityRealtimeKernel(
+    ctx.psf,
+    params.strength,
+    ctx.luminanceCdM2,
+    ctx.psfEnsemble,
+    maxRad,
+    scale,
+    firSize
+  );
+  const res = applyCompactKernel(src, kernel, t0, 'legibility-realtime');
+  return {
+    ...res,
+    notes: `${kernel.size}×${kernel.size} achromatic Legibility FIR (${
+      (ctx.psfEnsemble?.length ?? 1) > 1 ? `${ctx.psfEnsemble?.length}-PSF ensemble` : 'single PSF'
+    }), single shader pass`,
+  };
+}

@@ -24,7 +24,10 @@ import {
   AlgorithmId,
   AlgorithmParams,
   createPaddedWorkspace,
+  buildLegibilityEnsemble,
+  buildLegibilityRealtimeKernel,
   designCompactInverseKernel,
+  resolveLegibilityFirSize,
   resolveScaledFirSize,
   runAlgorithm,
   simulateRetinalImage,
@@ -1252,6 +1255,7 @@ fn main(
 
 export const WEBGPU_SUPPORTED_ALGORITHMS = new Set<AlgorithmId>([
   'unmodified',
+  'legibility-realtime',
   'csf-perceptual-admm',
   'bounded-tv-admm',
   'realtime-fir',
@@ -1377,6 +1381,23 @@ export class WebGpuOpticalEngine {
   private wsBuf: WorkspaceBuffers | null = null;
   private cachedPsfKey: string | null = null;
   private cachedPreviewPsf: PsfResult | null = null;
+  private cachedEnsembleKey: string | null = null;
+  private cachedEnsemble: Array<{ psf: PsfResult; weight: number }> | null = null;
+
+  /** Cached ±0.25 D Legibility design ensemble for the current preview PSF (main-thread PSF gen once). */
+  private legibilityEnsemble(
+    psfKey: string,
+    previewConfig: OpticalConfig,
+    previewMaxKernel: number,
+    previewPsf: PsfResult
+  ): Array<{ psf: PsfResult; weight: number }> {
+    if (this.cachedEnsembleKey === psfKey && this.cachedEnsemble && this.cachedEnsemble[1].psf === previewPsf) {
+      return this.cachedEnsemble;
+    }
+    this.cachedEnsemble = buildLegibilityEnsemble(previewConfig, previewMaxKernel, previewPsf);
+    this.cachedEnsembleKey = psfKey;
+    return this.cachedEnsemble;
+  }
   private cachedCssPsf: PsfResult | null = null;
   private workQueue = new LatestWinsAsyncQueue();
   private isLost = false;
@@ -2344,16 +2365,30 @@ export class WebGpuOpticalEngine {
           );
         }
         hasAdmmStats = true;
-      } else if (algorithmId === 'realtime-fir') {
-        const firSize = resolveScaledFirSize(15, scale);
-        const compact = designCompactInverseKernel(
-          previewPsf,
-          params,
-          previewConfig.displayLuminanceCdM2,
-          firSize,
-          maxVal,
-          scale
-        );
+      } else if (algorithmId === 'realtime-fir' || algorithmId === 'legibility-realtime') {
+        const firSize =
+          algorithmId === 'legibility-realtime'
+            ? resolveLegibilityFirSize(previewPsf)
+            : resolveScaledFirSize(15, scale);
+        const compact =
+          algorithmId === 'legibility-realtime'
+            ? buildLegibilityRealtimeKernel(
+                previewPsf,
+                strength,
+                previewConfig.displayLuminanceCdM2,
+                this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf),
+                maxVal,
+                scale,
+                firSize
+              )
+            : designCompactInverseKernel(
+                previewPsf,
+                params,
+                previewConfig.displayLuminanceCdM2,
+                firSize,
+                maxVal,
+                scale
+              );
         const fkTotal = compact.size * compact.size;
         const fkFlat = new Float32Array(3 * fkTotal);
         fkFlat.set(compact.channels[0], 0);
@@ -3287,6 +3322,14 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       params: baseParams,
     },
     {
+      label: 'Legibility-RT Polychromatic ±0.25 D Ensemble 1×',
+      algorithmId: 'legibility-realtime',
+      renderScale: 1,
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+    },
+    {
       label: 'Wiener-Clipped SDR 1×',
       algorithmId: 'wiener-clipped',
       renderScale: 1,
@@ -3344,6 +3387,10 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
         linearSrc,
         {
           psf: cpuPreviewPsf,
+          psfEnsemble:
+            tc.algorithmId === 'legibility-realtime'
+              ? buildLegibilityEnsemble(previewConfig, previewMaxKernel, cpuPreviewPsf)
+              : undefined,
           luminanceCdM2: previewConfig.displayLuminanceCdM2,
           maxDisplayRadiance: tc.hdrMaxRadiance,
           pixelScale: tc.renderScale,

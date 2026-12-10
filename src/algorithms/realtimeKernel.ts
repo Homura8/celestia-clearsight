@@ -198,7 +198,6 @@ export function runRealtimeFirPrecompensation(
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
-  const n = width * height;
   const maxVal = Math.max(1.0, maxDisplayRadiance);
   const scale = Math.max(1.0, pixelScale);
 
@@ -223,6 +222,22 @@ export function runRealtimeFirPrecompensation(
 
   const firSize = resolveScaledFirSize(15, scale);
   const compact = designCompactInverseKernel(psf, params, luminanceCdM2, firSize, maxVal, scale);
+  return applyCompactKernel(src, compact, t0, 'realtime-fir');
+}
+
+/**
+ * CPU reference of the single-pass compact FIR shader for ANY CompactInverseKernel
+ * (bit-for-bit the same arithmetic as the WebGL2 / WebGPU realtime-FIR pipelines).
+ */
+export function applyCompactKernel(
+  src: LinearRgbImage,
+  compact: CompactInverseKernel,
+  t0: number = performance.now(),
+  algorithmId: AlgorithmResult['algorithmId'] = 'realtime-fir'
+): AlgorithmResult {
+  const { width, height } = src;
+  const n = width * height;
+  const maxVal = compact.maxRadiance;
   const kSize = compact.size;
   const half = (kSize - 1) >> 1;
   const cLow = compact.headroom * 0.65;
@@ -315,7 +330,7 @@ export function runRealtimeFirPrecompensation(
   filterPlane(src.b, compact.channels[2], outB);
 
   return {
-    algorithmId: 'realtime-fir',
+    algorithmId,
     displayed: { width, height, r: outR, g: outG, b: outB },
     computeTimeMs: performance.now() - t0,
     preClipMin,

@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "benchmark": "npx tsx scripts/run_benchmark.ts"
+    "benchmark": "npx tsx scripts/run_benchmark.ts",
+    "study:effectiveness": "npx tsx scripts/effectiveness/run_study.ts"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

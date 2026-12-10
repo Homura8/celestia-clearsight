@@ -2225,6 +2225,13 @@ input[type='range']::-moz-range-thumb {
   flex-wrap: wrap;
 }
 
+.webgl-live-kernel {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .split-slider-label {
   display: inline-flex;
   align-items: center;

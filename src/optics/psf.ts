@@ -696,11 +696,49 @@ function assessPrecompensationFeasibility(
  * Generate the full optical PSF bundle (R, G, B + luminance PSFs, OTF/MTF, Strehl, truncation & reliability)
  * for a given OpticalConfig (and optional eye override, e.g., to simulate fellow eye OS).
  */
+/**
+ * Shift a residual refractive state by a pure spherical defocus offset (diopters, + = more myopic),
+ * keeping astigmatism, accommodation and display geometry fixed. Used to build defocus-uncertainty
+ * PSF ensembles for robust pre-compensation (accommodation microfluctuation, distance drift and
+ * prescription error are all approximately pure spherical defocus perturbations).
+ */
+export function offsetResidualDefocus(
+  residual: ResidualRefractiveState,
+  defocusOffsetD: number,
+  pupilMm: number
+): ResidualRefractiveState {
+  if (!defocusOffsetD) return residual;
+  const m1 = residual.residualMeridian1D + defocusOffsetD;
+  const m2 = residual.residualMeridian2D + defocusOffsetD;
+  const mD = residual.residualVectors.mD + defocusOffsetD;
+  const radToArcmin = (180 / Math.PI) * 60;
+  const b1 = pupilMm * 1e-3 * Math.abs(m1) * radToArcmin;
+  const b2 = pupilMm * 1e-3 * Math.abs(m2) * radToArcmin;
+  const major = Math.max(b1, b2);
+  return {
+    ...residual,
+    residualMeridian1D: m1,
+    residualMeridian2D: m2,
+    residualVectors: {
+      ...residual.residualVectors,
+      mD,
+      blurStrengthD: Math.hypot(mD, residual.residualVectors.j0D, residual.residualVectors.j45D),
+    },
+    geometricBlurDiameterArcmin: major,
+    geometricBlurMinorArcmin: Math.min(b1, b2),
+    geometricBlurDiameterPx: major / residual.arcminPerPixel,
+  };
+}
+
 export function generatePsf(
   config: OpticalConfig,
-  options?: { maxKernelSize?: number; eyeOverride?: OpticalConfig['eye'] }
+  options?: { maxKernelSize?: number; eyeOverride?: OpticalConfig['eye']; defocusOffsetD?: number }
 ): PsfResult {
-  const residual = computeResidualRefraction(config, options?.eyeOverride);
+  const residual = offsetResidualDefocus(
+    computeResidualRefraction(config, options?.eyeOverride),
+    options?.defocusOffsetD ?? 0,
+    resolveEffectivePupilMm(config)
+  );
   const effectivePupilMm = resolveEffectivePupilMm(config);
   const zernikeSecondOrder = powerVectorsToZernikeUm(residual.residualVectors, effectivePupilMm);
 

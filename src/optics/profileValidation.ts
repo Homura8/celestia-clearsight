@@ -95,7 +95,7 @@ export function sanitizeStoredProfile(raw: unknown): StoredProfile {
       otherEye: DEFAULT_OPTICAL_CONFIG.otherEye ? { ...DEFAULT_OPTICAL_CONFIG.otherEye } : undefined,
       hoa: { ...DEFAULT_HOA },
     },
-    algorithmId: 'csf-perceptual-admm',
+    algorithmId: 'clearsight-legibility',
     algoParams: { ...DEFAULT_ALGORITHM_PARAMS },
   };
 
