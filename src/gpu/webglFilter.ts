@@ -34,6 +34,8 @@ uniform sampler2D uKernel; // 15x15 RGBA32F (r=kR, g=kG, b=kB)
 uniform ivec2 uSrcSize;
 uniform int uKernelSize;
 uniform float uHeadroom;
+uniform float uMaxRadiance; // 1.0 = SDR [0, 1], >1.0 = HDR headroom [0, H]
+uniform int uHdrOutputMode; // 0 = clamped SDR sRGB, 1 = linear extended, 2 = unclamped extended sRGB
 uniform float uBlend; // 0 = exact unmodified identity (bypasses soft-knee), 1 = pre-compensated
 
 in vec2 vUv;
@@ -52,25 +54,34 @@ vec3 linearToSrgb(vec3 l) {
   return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));
 }
 
-float softKnee(float v) {
+vec3 linearToExtendedSrgb(vec3 l) {
+  vec3 c = max(l, vec3(0.0));
+  vec3 lo = 12.92 * c;
+  vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+  return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));
+}
+
+float softKnee(float v, float maxVal) {
   if (v <= 0.0) return 0.0;
-  if (v >= 1.0) return 1.0;
+  if (v >= maxVal) return maxVal;
   float k = 0.04;
   if (v < k) {
     float t = v / k;
     return k * (t * t * (2.0 - t));
   }
-  if (v > 1.0 - k) {
-    float t = (1.0 - v) / k;
-    return 1.0 - k * (t * t * (2.0 - t));
+  if (v > maxVal - k) {
+    float t = (maxVal - v) / k;
+    return maxVal - k * (t * t * (2.0 - t));
   }
   return v;
 }
 
 void main() {
   int halfK = uKernelSize / 2;
+  float maxVal = max(1.0, uMaxRadiance);
   float cLow = uHeadroom * 0.65;
-  float cSpan = 1.0 - uHeadroom - cLow;
+  float topReserve = max(0.0, uHeadroom - (maxVal - 1.0));
+  float cSpan = 1.0 - topReserve - cLow;
 
   // Exact integer canvas coordinates (x = 0..w-1 left-to-right, y = 0..h-1 top-to-bottom)
   ivec2 px = ivec2(int(gl_FragCoord.x), (uSrcSize.y - 1) - int(gl_FragCoord.y));
@@ -78,17 +89,22 @@ void main() {
 
   vec3 origSrgb = texelFetch(uSource, clamp(px, ivec2(0), maxCoord), 0).rgb;
   if (uBlend <= 0.0001) {
-    fragColor = vec4(origSrgb, 1.0);
+    if (uHdrOutputMode == 1) {
+      fragColor = vec4(srgbToLinear(origSrgb), 1.0);
+    } else {
+      fragColor = vec4(origSrgb, 1.0);
+    }
     return;
   }
   vec3 origLin = srgbToLinear(origSrgb);
 
   vec3 acc = vec3(0.0);
   // Exact 2D spatial CONVOLUTION: (I * g)[x, y] = sum_{dx, dy} I[x - dx, y - dy] * g[dx, dy]
-  for (int ky = 0; ky < 15; ky++) {
+  // Loop ceiling 31 supports both 15x15 (1x CSS) and up to 29x29 (2x HiDPI) scaled FIR kernels.
+  for (int ky = 0; ky < 31; ky++) {
     if (ky >= uKernelSize) break;
     int dy = ky - halfK;
-    for (int kx = 0; kx < 15; kx++) {
+    for (int kx = 0; kx < 31; kx++) {
       if (kx >= uKernelSize) break;
       int dx = kx - halfK;
       ivec2 sampleCoord = clamp(px - ivec2(dx, dy), ivec2(0), maxCoord);
@@ -98,9 +114,15 @@ void main() {
     }
   }
 
-  vec3 compLin = vec3(softKnee(acc.r), softKnee(acc.g), softKnee(acc.b));
+  vec3 compLin = vec3(softKnee(acc.r, maxVal), softKnee(acc.g, maxVal), softKnee(acc.b, maxVal));
   vec3 finalLin = mix(origLin, compLin, uBlend);
-  fragColor = vec4(linearToSrgb(finalLin), 1.0);
+  if (uHdrOutputMode == 1) {
+    fragColor = vec4(max(finalLin, vec3(0.0)), 1.0);
+  } else if (uHdrOutputMode == 2) {
+    fragColor = vec4(linearToExtendedSrgb(finalLin), 1.0);
+  } else {
+    fragColor = vec4(linearToSrgb(finalLin), 1.0);
+  }
 }
 `;
 
@@ -217,9 +239,43 @@ export class WebGl2PrecompRenderer {
 
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
+    const maxRadiance = Math.max(1.0, kernel.maxRadiance ?? 1.0);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+    }
+
+    let hdrOutputMode = 0;
+    const glExt = gl as WebGL2RenderingContext & {
+      drawingBufferStorage?: (internalformat: number, width: number, height: number) => void;
+    };
+    const canvasExt = this.canvas as HTMLCanvasElement & {
+      configureHighDynamicRange?: (opts: { mode: 'standard' | 'extended' }) => void;
+    };
+    if (
+      maxRadiance > 1.001 &&
+      typeof glExt.drawingBufferStorage === 'function' &&
+      Boolean(
+        gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+      )
+    ) {
+      try {
+        glExt.drawingBufferStorage(gl.RGBA16F, w, h);
+        canvasExt.configureHighDynamicRange?.({ mode: 'extended' });
+        if ('drawingBufferColorSpace' in gl) {
+          try {
+            const rec = gl as unknown as { drawingBufferColorSpace: string };
+            rec.drawingBufferColorSpace = 'srgb-linear';
+            hdrOutputMode = rec.drawingBufferColorSpace === 'srgb-linear' ? 1 : 2;
+          } catch {
+            hdrOutputMode = 2;
+          }
+        } else {
+          hdrOutputMode = 2;
+        }
+      } catch {
+        hdrOutputMode = 0;
+      }
     }
 
     gl.viewport(0, 0, w, h);
@@ -243,6 +299,8 @@ export class WebGl2PrecompRenderer {
     gl.uniform2i(gl.getUniformLocation(this.program, 'uSrcSize'), w, h);
     gl.uniform1i(gl.getUniformLocation(this.program, 'uKernelSize'), kSize);
     gl.uniform1f(gl.getUniformLocation(this.program, 'uHeadroom'), kernel.headroom);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'uMaxRadiance'), maxRadiance);
+    gl.uniform1i(gl.getUniformLocation(this.program, 'uHdrOutputMode'), hdrOutputMode);
     // Bypass soft-knee completely when kernel is exact identity (strength == 0)
     const effectiveBlend = kernel.isIdentity ? 0.0 : Math.max(0, Math.min(1, blend));
     gl.uniform1f(gl.getUniformLocation(this.program, 'uBlend'), effectiveBlend);

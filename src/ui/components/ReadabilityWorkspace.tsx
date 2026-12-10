@@ -25,6 +25,7 @@ import {
   computeOpticalFingerprint,
   computeParamsFingerprint,
 } from '../../optics/profileValidation';
+import type { EffectiveHdrState } from '../../gpu/hdrDisplay';
 import { ComputeWorkerClient, SupersededRequestError } from '../../worker/client';
 import {
   LandoltDirection,
@@ -56,6 +57,7 @@ interface ReadabilityWorkspaceProps {
   psfFingerprint: string | null;
   algoParams: AlgorithmParams;
   calibrationStatus: PhysicalCalibrationStatus;
+  effectiveHdrState?: EffectiveHdrState;
   onOpenCalibration?: () => void;
   workerClient: ComputeWorkerClient | null;
 }
@@ -112,6 +114,7 @@ interface TrialRunSnapshot<TCond extends string> {
   modelReliability: OpticalModelReliability;
   capturedEnergyFraction: number;
   calibrationStatusAtStart: PhysicalCalibrationStatus;
+  dynamicRangeMode: 'sdr-1.0x';
   startedAtIso: string;
 }
 
@@ -137,6 +140,7 @@ interface LandoltRunRecord {
   physicalScaleValidAtStart: boolean;
   physicalScaleStateAtStart: PhysicalCalibrationStatus['state'];
   scaleChangedDuringRun: boolean;
+  dynamicRangeMode: 'sdr-1.0x';
   startedAtIso: string;
 }
 
@@ -151,6 +155,7 @@ interface ReadingRunRecord {
   physicalScaleValidAtStart: boolean;
   physicalScaleStateAtStart: PhysicalCalibrationStatus['state'];
   scaleChangedDuringRun: boolean;
+  dynamicRangeMode: 'sdr-1.0x';
   sentenceReused: boolean;
   startedAtIso: string;
 }
@@ -202,6 +207,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
   psfFingerprint,
   algoParams,
   calibrationStatus,
+  effectiveHdrState,
   onOpenCalibration,
   workerClient,
 }) => {
@@ -348,6 +354,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       modelReliability: frozenPsf.modelReliability,
       capturedEnergyFraction: frozenPsf.capturedEnergyFraction,
       calibrationStatusAtStart: { ...calibrationStatus },
+      dynamicRangeMode: 'sdr-1.0x',
       startedAtIso: new Date().toISOString(),
     };
   };
@@ -577,6 +584,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       physicalScaleValidAtStart: landoltSnapshot.calibrationStatusAtStart.isValidPhysicalScale,
       physicalScaleStateAtStart: landoltSnapshot.calibrationStatusAtStart.state,
       scaleChangedDuringRun: landoltScaleChangedDuringRun,
+      dynamicRangeMode: landoltSnapshot.dynamicRangeMode,
       startedAtIso: landoltSnapshot.startedAtIso,
     };
     const nextResults = { ...landoltResults, [landoltSnapshot.conditionId]: record };
@@ -805,6 +813,7 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
       physicalScaleValidAtStart: readingSnapshot.calibrationStatusAtStart.isValidPhysicalScale,
       physicalScaleStateAtStart: readingSnapshot.calibrationStatusAtStart.state,
       scaleChangedDuringRun: readingScaleChangedDuringRun,
+      dynamicRangeMode: readingSnapshot.dynamicRangeMode,
       sentenceReused: readingRunReusedSentence,
       startedAtIso: readingSnapshot.startedAtIso,
     };
@@ -900,6 +909,19 @@ export const ReadabilityWorkspace: React.FC<ReadabilityWorkspaceProps> = ({
           optical snapshot and score on actual rendered angular sizes. All records stay local.
         </div>
       </div>
+
+      {effectiveHdrState && effectiveHdrState.effectiveMaxRadiance > 1.001 && (
+        <div className="callout-info" role="status">
+          <AlertTriangle size={15} />
+          <span>
+            <strong>Standardized SDR Experiment Stimuli (1.0×):</strong> Your preview workspace has{' '}
+            <span className="mono">{effectiveHdrState.shortLabel}</span> active, but Landolt C and
+            reading trials below run strictly in standardized SDR <span className="mono">[0, 1]</span>{' '}
+            linear light (recorded as <span className="mono">dynamicRangeMode: sdr-1.0x</span> in
+            each frozen run snapshot) so luminance stays comparable across all tested conditions.
+          </span>
+        </div>
+      )}
 
       {!calibrationStatus.isValidPhysicalScale && (
         <div className="callout-warn">

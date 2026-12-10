@@ -18,6 +18,7 @@ import {
   rgbaToLinearRgb,
   verifyCalibrationResidualMD,
 } from '../../optics';
+import type { EffectiveHdrState } from '../../gpu/hdrDisplay';
 import { CalibrationDeviceMeta } from '../../optics/profileValidation';
 import { ComputeWorkerClient, SupersededRequestError } from '../../worker/client';
 import {
@@ -38,6 +39,7 @@ interface CalibrationWorkspaceProps {
   calibrationMeta?: CalibrationDeviceMeta;
   calibrationStatus: PhysicalCalibrationStatus;
   onSaveCalibrationMeta: (meta: CalibrationDeviceMeta) => void;
+  effectiveHdrState?: EffectiveHdrState;
   workerClient: ComputeWorkerClient | null;
 }
 
@@ -88,6 +90,7 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
   calibrationMeta,
   calibrationStatus,
   onSaveCalibrationMeta,
+  effectiveHdrState,
   workerClient,
 }) => {
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -420,6 +423,19 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
         <div className="callout-ok" role="status">
           <CheckCircle2 size={16} />
           <span>{appliedBanner}</span>
+        </div>
+      )}
+
+      {effectiveHdrState && effectiveHdrState.effectiveMaxRadiance > 1.001 && (
+        <div className="callout-info" role="status">
+          <AlertTriangle size={15} />
+          <span>
+            <strong>Standardized SDR Calibration Tiles (1.0×):</strong> Preview HDR headroom is
+            currently set to <span className="mono">{effectiveHdrState.shortLabel}</span>, while
+            perceptual calibration tiles below run in standardized SDR{' '}
+            <span className="mono">[0, 1]</span> linear light so candidate defocus comparisons stay
+            uniform across devices.
+          </span>
         </div>
       )}
 

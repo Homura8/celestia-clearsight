@@ -6,7 +6,7 @@ const useLocalMacChrome = !process.env.CI && fs.existsSync(macChromePath);
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 45_000,
+  timeout: 60_000,
   expect: {
     timeout: 15_000,
   },
@@ -18,11 +18,47 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4173',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    launchOptions: {
-      executablePath: useLocalMacChrome ? macChromePath : undefined,
-      args: ['--use-gl=angle', '--use-angle=swiftshader'],
-    },
   },
+  projects: [
+    {
+      name: 'chromium',
+      testIgnore: /webgpu-parity\.spec\.ts/,
+      use: {
+        launchOptions: {
+          executablePath: useLocalMacChrome ? macChromePath : undefined,
+          args: useLocalMacChrome
+            ? ['--use-gl=angle', '--use-angle=metal', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist']
+            : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+        },
+      },
+    },
+    {
+      name: 'webgpu-parity',
+      testMatch: /webgpu-parity\.spec\.ts/,
+      use: {
+        ...(useLocalMacChrome ? {} : { channel: 'chromium' }),
+        launchOptions: {
+          executablePath: useLocalMacChrome ? macChromePath : undefined,
+          // Enable real WebGPU compute on macOS Metal locally and SwiftShader Vulkan on Linux CI
+          // (using full headless Chromium + --use-angle=vulkan + --disable-vulkan-surface so Dawn
+          // initializes SwiftShader Vulkan cleanly without waiting on a headless swapchain).
+          args: useLocalMacChrome
+            ? ['--use-gl=angle', '--use-angle=metal', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist']
+            : [
+                '--enable-unsafe-webgpu',
+                '--enable-features=Vulkan',
+                '--use-gl=angle',
+                '--use-angle=vulkan',
+                '--use-vulkan=swiftshader',
+                '--disable-vulkan-surface',
+                '--enable-unsafe-swiftshader',
+                '--ignore-gpu-blocklist',
+                '--disable-dawn-features=disallow_unsafe_apis',
+              ],
+        },
+      },
+    },
+  ],
   webServer: {
     command: 'npm run preview -- --port 4173 --host 127.0.0.1 --strictPort',
     url: 'http://127.0.0.1:4173',

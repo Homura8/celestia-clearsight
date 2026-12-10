@@ -59,17 +59,19 @@ export function reflectPadPlane(
 export function cropPaddedPlane(
   buf: Float64Array,
   ws: PaddedWorkspace,
-  clamp01: boolean = false
+  clamp01: boolean = false,
+  maxVal: number = 1.0
 ): Float32Array {
   const { width, height, pad, fftW } = ws;
   const out = new Float32Array(width * height);
+  const hi = Math.max(1.0, maxVal);
   for (let y = 0; y < height; y++) {
     const srcRow = (y + pad) * fftW + pad;
     const dstRow = y * width;
     if (clamp01) {
       for (let x = 0; x < width; x++) {
         const v = buf[srcRow + x];
-        out[dstRow + x] = v < 0 ? 0 : v > 1 ? 1 : v;
+        out[dstRow + x] = v < 0 ? 0 : v > hi ? hi : v;
       }
     } else {
       for (let x = 0; x < width; x++) {
@@ -184,10 +186,12 @@ export function projectReflectBoxInPlace(
   outZ: Float64Array,
   ws: PaddedWorkspace,
   sumScratch?: Float64Array,
-  countScratch?: Float64Array
+  countScratch?: Float64Array,
+  maxVal: number = 1.0
 ): void {
   const { width, height, pad, fftW, fftH } = ws;
   const n = width * height;
+  const hi = Math.max(1.0, maxVal);
   const sums = sumScratch && sumScratch.length === n ? sumScratch : new Float64Array(n);
   const counts = countScratch && countScratch.length === n ? countScratch : new Float64Array(n);
   sums.fill(0);
@@ -207,7 +211,7 @@ export function projectReflectBoxInPlace(
 
   for (let p = 0; p < n; p++) {
     const avg = sums[p] / counts[p];
-    sums[p] = avg < 0 ? 0 : avg > 1 ? 1 : avg;
+    sums[p] = avg < 0 ? 0 : avg > hi ? hi : avg;
   }
 
   for (let y = 0; y < fftH; y++) {
@@ -320,12 +324,14 @@ export function convolvePlaneCircular(
  */
 export function simulateRetinalImage(
   displayedLinear: LinearRgbImage,
-  psf: PsfResult
+  psf: PsfResult,
+  maxDisplayRadiance: number = 1.0
 ): LinearRgbImage {
   const { width, height } = displayedLinear;
   const n = width * height;
+  const hi = Math.max(1.0, maxDisplayRadiance);
 
-  // Enforce physical display intensity bounds [0, 1]
+  // Enforce physical display intensity bounds [0, maxDisplayRadiance]
   const clampedR = new Float32Array(n);
   const clampedG = new Float32Array(n);
   const clampedB = new Float32Array(n);
@@ -333,9 +339,9 @@ export function simulateRetinalImage(
     const rv = displayedLinear.r[i];
     const gv = displayedLinear.g[i];
     const bv = displayedLinear.b[i];
-    clampedR[i] = rv < 0 ? 0 : rv > 1 ? 1 : rv;
-    clampedG[i] = gv < 0 ? 0 : gv > 1 ? 1 : gv;
-    clampedB[i] = bv < 0 ? 0 : bv > 1 ? 1 : bv;
+    clampedR[i] = rv < 0 ? 0 : rv > hi ? hi : rv;
+    clampedG[i] = gv < 0 ? 0 : gv > hi ? hi : gv;
+    clampedB[i] = bv < 0 ? 0 : bv > hi ? hi : bv;
   }
 
   // Optimization: if all 3 channels share identical PSF (monochromatic/pillbox/gaussian),
@@ -360,7 +366,7 @@ export function simulateRetinalImage(
       imgIm[i] = a * d + b * c;
     }
     fft2d(imgRe, imgIm, fftW, fftH, true);
-    return cropPaddedPlane(imgRe, ws, true);
+    return cropPaddedPlane(imgRe, ws, true, hi);
   };
 
   if (sameKernel) {

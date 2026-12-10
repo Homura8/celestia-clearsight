@@ -14,12 +14,16 @@ import { computeUnconstrainedWienerPlane } from './wiener';
 export function runJiToneMapPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
-  params: AlgorithmParams
+  params: AlgorithmParams,
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
   const strength = Math.max(0, Math.min(1, params.strength));
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
 
   if (strength <= 1e-4) {
     return {
@@ -41,6 +45,7 @@ export function runJiToneMapPrecompensation(
   }
 
   const effectiveK = Math.max(0.003, params.wienerReg * Math.pow(1.35 - strength, 2.0));
+  const smoothGamma = params.tvWeight * scale * scale;
   const rawR = computeUnconstrainedWienerPlane(
     src.r,
     width,
@@ -48,7 +53,7 @@ export function runJiToneMapPrecompensation(
     psf.channels[0],
     psf.size,
     effectiveK,
-    params.tvWeight
+    smoothGamma
   );
   const rawG = computeUnconstrainedWienerPlane(
     src.g,
@@ -57,7 +62,7 @@ export function runJiToneMapPrecompensation(
     psf.channels[1],
     psf.size,
     effectiveK,
-    params.tvWeight
+    smoothGamma
   );
   const rawB = computeUnconstrainedWienerPlane(
     src.b,
@@ -66,7 +71,7 @@ export function runJiToneMapPrecompensation(
     psf.channels[2],
     psf.size,
     effectiveK,
-    params.tvWeight
+    smoothGamma
   );
 
   // Measure raw dynamic range & luminance histogram mode
@@ -118,7 +123,8 @@ export function runJiToneMapPrecompensation(
   const modeTarget = Math.max(0.08, Math.min(0.92, modeRaw));
 
   const mapChannel = (v: number): number => {
-    const vLin = span > 1 ? (v - preClipMin) / span : Math.max(0, Math.min(1, v));
+    const vLin =
+      span > maxVal ? ((v - preClipMin) / span) * maxVal : Math.max(0, Math.min(maxVal, v));
     if (beta <= 1e-4) return vLin;
 
     // Smooth hyperbolic tangent shoulder compression centered at the histogram mode
@@ -126,7 +132,7 @@ export function runJiToneMapPrecompensation(
     const delta = v - modeRaw;
     let vNonLin: number;
     if (delta >= 0) {
-      const upperRoom = Math.max(0.05, 1 - modeTarget);
+      const upperRoom = Math.max(0.05, maxVal - modeTarget);
       vNonLin = modeTarget + upperRoom * Math.tanh((steepness * delta) / upperRoom);
     } else {
       const lowerRoom = Math.max(0.05, modeTarget);
@@ -134,8 +140,8 @@ export function runJiToneMapPrecompensation(
     }
 
     const blended = (1 - beta) * vLin + beta * vNonLin;
-    if (blended <= 0.001 || blended >= 0.999) clippedCount++;
-    return blended < 0 ? 0 : blended > 1 ? 1 : blended;
+    if (blended <= 0.001 || blended >= maxVal - 0.001) clippedCount++;
+    return blended < 0 ? 0 : blended > maxVal ? maxVal : blended;
   };
 
   for (let i = 0; i < n; i++) {

@@ -18,6 +18,8 @@ export interface StimulusRenderOptions {
   stimulusId: StimulusId;
   width: number;
   height: number;
+  /** Optional HiDPI backing pixel multiplier (e.g. 2 for 2× Retina). Logical layout stays `width × height` CSS px. */
+  renderScale?: number;
   polarity: DisplayPolarity;
   pixelsPerDegree: number;
   typographyMode?: TypographicBaselineMode;
@@ -148,9 +150,12 @@ export function renderStimulusToCanvas(
   opts: StimulusRenderOptions
 ): void {
   const { width, height, polarity, pixelsPerDegree } = opts;
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
+  const renderScale = Math.max(1, opts.renderScale ?? 1);
+  const backingW = Math.round(width * renderScale);
+  const backingH = Math.round(height * renderScale);
+  if (canvas.width !== backingW || canvas.height !== backingH) {
+    canvas.width = backingW;
+    canvas.height = backingH;
   }
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return;
@@ -163,6 +168,7 @@ export function renderStimulusToCanvas(
   const letterSpacingPx = typo === 'bold-tracked' ? 1.15 : 0;
 
   ctx.save();
+  ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
   ctx.fillStyle = pal.bg;
   ctx.fillRect(0, 0, width, height);
   ctx.textBaseline = 'top';

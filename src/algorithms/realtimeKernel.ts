@@ -9,12 +9,23 @@ export interface CompactInverseKernel {
   size: number; // Odd spatial kernel size (e.g., 15)
   channels: [Float32Array, Float32Array, Float32Array]; // R, G, B FIR filter weights (each sums to 1.0)
   headroom: number;
+  maxRadiance: number; // Upper linear radiance ceiling (>= 1.0; 1.0 = SDR, >1.0 = HDR headroom)
   isIdentity: boolean; // True when strength == 0 (bypass soft-knee on both CPU & GPU for exact identity)
 }
 
 /**
- * Design a compact spatial FIR pre-compensation kernel (e.g. 15x15) from the optical PSF
- * using CSF-weighted Tikhonov inversion + radial Hann windowing + exact DC gain preservation.
+ * Compute odd spatial FIR support scaled to physical CSS pixels at HiDPI `pixelScale`
+ * (15 taps at 1× CSS, 29 taps at 2× HiDPI, always odd and bounded to <= 29 for GPU shaders).
+ */
+export function resolveScaledFirSize(baseFirSize: number = 15, pixelScale: number = 1.0): number {
+  const scale = Math.max(1.0, pixelScale);
+  const scaled = Math.min(29, Math.max(baseFirSize, Math.round(baseFirSize * scale)));
+  return scaled % 2 === 1 ? scaled : Math.min(29, scaled + 1);
+}
+
+/**
+ * Design a compact spatial FIR pre-compensation kernel (e.g. 15x15 at 1×, scaled up to 29x29 at 2× HiDPI)
+ * from the optical PSF using CSF-weighted Tikhonov inversion + radial Hann windowing + exact DC gain preservation.
  *
  * Designed specifically to run in a single GPU fragment shader pass (WebGL2 in browser,
  * OpenGL ES / Vulkan / AGSL RenderEffect on Android).
@@ -23,9 +34,13 @@ export function designCompactInverseKernel(
   psf: PsfResult,
   params: AlgorithmParams,
   luminanceCdM2: number = 180,
-  firSize: number = 15
+  firSize: number = 15,
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): CompactInverseKernel {
   const oddSize = firSize % 2 === 1 ? firSize : firSize + 1;
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
   const n = nextPowerOfTwo(Math.max(64, psf.size * 2, oddSize * 2));
   const halfFir = (oddSize - 1) >> 1;
   const halfN = n >> 1;
@@ -37,12 +52,20 @@ export function designCompactInverseKernel(
   if (strength <= 1e-4) {
     const delta = new Float32Array(oddSize * oddSize);
     delta[halfFir * oddSize + halfFir] = 1.0;
-    return { size: oddSize, channels: [delta, delta, delta], headroom: 0, isIdentity: true };
+    return {
+      size: oddSize,
+      channels: [delta, delta, delta],
+      headroom: 0,
+      maxRadiance: maxVal,
+      isIdentity: true,
+    };
   }
 
   const baseReg = Math.max(0.008, params.wienerReg * Math.pow(1.45 - 0.9 * strength, 2.0));
-  const smoothGamma = Math.max(0.001, params.tvWeight * 1.2);
-  const maxGain = 1.5 + 3.0 * strength; // Cap spectral boost to keep compact spatial FIR stable
+  // Scale discrete Laplacian weight by pixelScale^2 so smoothness penalty is physically invariant across DPR
+  const smoothGamma = Math.max(0.001, params.tvWeight * 1.2) * scale * scale;
+  const hdrGainBonus = maxVal > 1.0 ? 0.5 * Math.min(4.0, maxVal - 1.0) * strength : 0;
+  const maxGain = Math.min(6.5, 1.5 + 3.0 * strength + hdrGainBonus); // Cap spectral boost for FIR stability
 
   const buildChannelFir = (psfChannel: Float32Array): Float32Array => {
     const otf = kernelToOtf(psfChannel, psf.size, n, n);
@@ -138,24 +161,25 @@ export function designCompactInverseKernel(
     size: oddSize,
     channels,
     headroom: Math.max(0, Math.min(0.14, params.contrastHeadroom * 0.65 * strength)),
+    maxRadiance: maxVal,
     isIdentity: false,
   };
 }
 
 /**
- * Smooth soft-knee shoulder clamp into [0, 1] to suppress harsh binary clipping halos
- * inside a single-pass real-time shader.
+ * Smooth soft-knee shoulder clamp into [0, maxVal] to suppress harsh binary clipping halos
+ * inside a single-pass real-time shader (reduces bit-identically to [0, 1] when maxVal == 1).
  */
-function softKnee01(v: number, knee: number = 0.06): number {
+function softKneeRange(v: number, maxVal: number = 1.0, knee: number = 0.06): number {
   if (v <= 0) return 0;
-  if (v >= 1) return 1;
+  if (v >= maxVal) return maxVal;
   if (v < knee) {
     const t = v / knee;
     return knee * (t * t * (2 - t));
   }
-  if (v > 1 - knee) {
-    const t = (1 - v) / knee;
-    return 1 - knee * (t * t * (2 - t));
+  if (v > maxVal - knee) {
+    const t = (maxVal - v) / knee;
+    return maxVal - knee * (t * t * (2 - t));
   }
   return v;
 }
@@ -168,11 +192,15 @@ export function runRealtimeFirPrecompensation(
   src: LinearRgbImage,
   psf: PsfResult,
   params: AlgorithmParams,
-  luminanceCdM2: number = 180
+  luminanceCdM2: number = 180,
+  maxDisplayRadiance: number = 1.0,
+  pixelScale: number = 1.0
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
   const n = width * height;
+  const maxVal = Math.max(1.0, maxDisplayRadiance);
+  const scale = Math.max(1.0, pixelScale);
 
   if (params.strength <= 1e-4) {
     return {
@@ -193,11 +221,13 @@ export function runRealtimeFirPrecompensation(
     };
   }
 
-  const compact = designCompactInverseKernel(psf, params, luminanceCdM2, 15);
+  const firSize = resolveScaledFirSize(15, scale);
+  const compact = designCompactInverseKernel(psf, params, luminanceCdM2, firSize, maxVal, scale);
   const kSize = compact.size;
   const half = (kSize - 1) >> 1;
   const cLow = compact.headroom * 0.65;
-  const cSpan = 1 - compact.headroom - cLow;
+  const topReserve = Math.max(0, compact.headroom - (maxVal - 1.0));
+  const cSpan = 1 - topReserve - cLow;
 
   const outR = new Float32Array(n);
   const outG = new Float32Array(n);
@@ -208,25 +238,74 @@ export function runRealtimeFirPrecompensation(
 
   // True 2D spatial CONVOLUTION: (I * g)[x, y] = sum_{dx, dy} I[x - dx, y - dy] * g[dx, dy]
   // Critical for asymmetric PSFs (e.g., coma/trefoil) where cross-correlation doubles phase error!
+  // Precompute clamped row offsets and factor out cLow + cSpan * conv (since sum(kernel) === 1.0).
+  const rowOffsets = new Int32Array(kSize);
   const filterPlane = (plane: Float32Array, kernel: Float32Array, dst: Float32Array) => {
+    const interiorStart = Math.min(width, half);
+    const interiorEnd = Math.max(interiorStart, width - half);
+
     for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        let sum = 0;
+      const dstRow = y * width;
+      for (let ky = 0; ky < kSize; ky++) {
+        const sy = y - (ky - half);
+        const clampedY = sy < 0 ? 0 : sy >= height ? height - 1 : sy;
+        rowOffsets[ky] = clampedY * width;
+      }
+
+      // Left border (clamped x)
+      for (let x = 0; x < interiorStart; x++) {
+        let conv = 0;
         for (let ky = 0; ky < kSize; ky++) {
-          const dy = ky - half;
-          const sy = Math.max(0, Math.min(height - 1, y - dy));
-          const sRow = sy * width;
+          const sRow = rowOffsets[ky];
           const kRow = ky * kSize;
           for (let kx = 0; kx < kSize; kx++) {
-            const dx = kx - half;
-            const sx = Math.max(0, Math.min(width - 1, x - dx));
-            sum += (cLow + cSpan * plane[sRow + sx]) * kernel[kRow + kx];
+            const sx = x - (kx - half);
+            const clampedX = sx < 0 ? 0 : sx >= width ? width - 1 : sx;
+            conv += plane[sRow + clampedX] * kernel[kRow + kx];
           }
         }
+        const sum = cLow + cSpan * conv;
         if (sum < preClipMin) preClipMin = sum;
         if (sum > preClipMax) preClipMax = sum;
-        if (sum <= 0 || sum >= 1) clippedCount++;
-        dst[y * width + x] = softKnee01(sum, 0.04);
+        if (sum <= 0 || sum >= maxVal) clippedCount++;
+        dst[dstRow + x] = softKneeRange(sum, maxVal, 0.04);
+      }
+
+      // Interior pixels (zero x-clamping needed)
+      for (let x = interiorStart; x < interiorEnd; x++) {
+        let conv = 0;
+        const xBase = x + half;
+        for (let ky = 0; ky < kSize; ky++) {
+          const sBase = rowOffsets[ky] + xBase;
+          const kRow = ky * kSize;
+          for (let kx = 0; kx < kSize; kx++) {
+            conv += plane[sBase - kx] * kernel[kRow + kx];
+          }
+        }
+        const sum = cLow + cSpan * conv;
+        if (sum < preClipMin) preClipMin = sum;
+        if (sum > preClipMax) preClipMax = sum;
+        if (sum <= 0 || sum >= maxVal) clippedCount++;
+        dst[dstRow + x] = softKneeRange(sum, maxVal, 0.04);
+      }
+
+      // Right border (clamped x)
+      for (let x = interiorEnd; x < width; x++) {
+        let conv = 0;
+        for (let ky = 0; ky < kSize; ky++) {
+          const sRow = rowOffsets[ky];
+          const kRow = ky * kSize;
+          for (let kx = 0; kx < kSize; kx++) {
+            const sx = x - (kx - half);
+            const clampedX = sx < 0 ? 0 : sx >= width ? width - 1 : sx;
+            conv += plane[sRow + clampedX] * kernel[kRow + kx];
+          }
+        }
+        const sum = cLow + cSpan * conv;
+        if (sum < preClipMin) preClipMin = sum;
+        if (sum > preClipMax) preClipMax = sum;
+        if (sum <= 0 || sum >= maxVal) clippedCount++;
+        dst[dstRow + x] = softKneeRange(sum, maxVal, 0.04);
       }
     }
   };
