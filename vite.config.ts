@@ -13,5 +13,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    // Numerical optics/ADMM tests run several FFT solves each; 2-core CI runners need more than the 5 s default.
+    testTimeout: 30_000,
   },
 });

@@ -63,6 +63,31 @@ function sharpObserverPc(
   return letterProportionCorrect(observed, templates, 'sharp', density, ppd, 200, 7);
 }
 
+/** Aggregate range/finiteness over planes (one assertion instead of one per pixel: fast on CI runners). */
+function planeStats(...planes: ArrayLike<number>[]): { nonFinite: number; min: number; max: number } {
+  let nonFinite = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const p of planes) {
+    for (let i = 0; i < p.length; i++) {
+      const v = p[i];
+      if (!Number.isFinite(v)) nonFinite++;
+      else {
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+  }
+  return { nonFinite, min, max };
+}
+
+/** Number of indices where two planes differ bit-for-bit. */
+function countMismatches(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  let c = a.length === b.length ? 0 : Math.max(a.length, b.length);
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) c++;
+  return c;
+}
+
 describe('Computational letter-acuity observer (Watson & Ahumada-style)', () => {
   it('rasterises all 10 Sloan letters with plausible, distinct ink coverage', () => {
     const size = 50;
@@ -141,10 +166,8 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
   it('keeps achromatic text exactly achromatic under polychromatic LCA PSFs (no colour fringes)', () => {
     const chart = buildLetterChart(14, psf.size);
     const leg = runAlgorithm('clearsight-legibility', chart.image, { psf, luminanceCdM2: 180 });
-    for (let i = 0; i < leg.displayed.r.length; i++) {
-      expect(leg.displayed.r[i]).toBe(leg.displayed.g[i]);
-      expect(leg.displayed.g[i]).toBe(leg.displayed.b[i]);
-    }
+    expect(countMismatches(leg.displayed.r, leg.displayed.g)).toBe(0);
+    expect(countMismatches(leg.displayed.g, leg.displayed.b)).toBe(0);
     expect(oklabChromaStats(leg.displayed).p99Chroma).toBeLessThan(1e-6);
     // Documented diagnosis: independent per-channel solves under LCA create visible chroma on grey text
     const csf = runAlgorithm('csf-perceptual-admm', chart.image, { psf, luminanceCdM2: 180 });
@@ -159,13 +182,10 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     const chart = buildLetterChart(12, psf.size);
     for (const maxRad of [1, 2]) {
       const res = runAlgorithm('clearsight-legibility', chart.image, { psf, luminanceCdM2: 180, maxDisplayRadiance: maxRad });
-      for (const p of [res.displayed.r, res.displayed.g, res.displayed.b]) {
-        for (let i = 0; i < p.length; i++) {
-          expect(Number.isFinite(p[i])).toBe(true);
-          expect(p[i]).toBeGreaterThanOrEqual(0);
-          expect(p[i]).toBeLessThanOrEqual(maxRad);
-        }
-      }
+      const st = planeStats(res.displayed.r, res.displayed.g, res.displayed.b);
+      expect(st.nonFinite).toBe(0);
+      expect(st.min).toBeGreaterThanOrEqual(0);
+      expect(st.max).toBeLessThanOrEqual(maxRad);
     }
   });
 
@@ -224,11 +244,11 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
   it('closed-form legibility filter is achromatic, bounded and single-pass', () => {
     const chart = buildLetterChart(14, psf.size);
     const fft = runLegibilityFilterFft(chart.image, psf, { targetContrast: 0.5, luminanceCdM2: 180 });
-    for (let i = 0; i < fft.displayed.r.length; i++) {
-      expect(fft.displayed.r[i]).toBe(fft.displayed.b[i]);
-      expect(fft.displayed.r[i]).toBeGreaterThanOrEqual(0);
-      expect(fft.displayed.r[i]).toBeLessThanOrEqual(1);
-    }
+    expect(countMismatches(fft.displayed.r, fft.displayed.b)).toBe(0);
+    const st = planeStats(fft.displayed.r, fft.displayed.g, fft.displayed.b);
+    expect(st.nonFinite).toBe(0);
+    expect(st.min).toBeGreaterThanOrEqual(0);
+    expect(st.max).toBeLessThanOrEqual(1);
     expect(fft.iterationsUsed).toBe(1);
   });
 
@@ -254,22 +274,21 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf);
     const ctx = { psf, luminanceCdM2: 180, psfEnsemble: ensemble };
     const zero = runAlgorithm('legibility-realtime', chart.image, ctx, { ...DEFAULT_ALGORITHM_PARAMS, strength: 0 });
-    for (let i = 0; i < chart.image.r.length; i++) expect(zero.displayed.g[i]).toBe(chart.image.g[i]);
+    expect(countMismatches(zero.displayed.r, chart.image.r)).toBe(0);
+    expect(countMismatches(zero.displayed.g, chart.image.g)).toBe(0);
+    expect(countMismatches(zero.displayed.b, chart.image.b)).toBe(0);
 
     const strength = DEFAULT_ALGORITHM_PARAMS.strength;
     const out = runAlgorithm('legibility-realtime', chart.image, ctx, { ...DEFAULT_ALGORITHM_PARAMS, strength });
     const kernel = buildLegibilityRealtimeKernel(psf, strength, 180, ensemble, 1, 1, resolveLegibilityFirSize(psf));
     expect(kernel.channels[0]).toBe(kernel.channels[2]); // one luminance kernel shared by R, G, B
     const ref = applyCompactKernel(chart.image, kernel, performance.now(), 'legibility-realtime');
-    let maxDiff = 0;
-    for (let i = 0; i < chart.image.r.length; i++) {
-      expect(out.displayed.r[i]).toBe(out.displayed.b[i]);
-      expect(Number.isFinite(out.displayed.g[i])).toBe(true);
-      expect(out.displayed.g[i]).toBeGreaterThanOrEqual(0);
-      expect(out.displayed.g[i]).toBeLessThanOrEqual(1);
-      maxDiff = Math.max(maxDiff, Math.abs(out.displayed.g[i] - ref.displayed.g[i]));
-    }
-    expect(maxDiff).toBe(0);
+    expect(countMismatches(out.displayed.r, out.displayed.b)).toBe(0);
+    const st = planeStats(out.displayed.r, out.displayed.g, out.displayed.b);
+    expect(st.nonFinite).toBe(0);
+    expect(st.min).toBeGreaterThanOrEqual(0);
+    expect(st.max).toBeLessThanOrEqual(1);
+    expect(countMismatches(out.displayed.g, ref.displayed.g)).toBe(0);
 
     // Continuous low-strength ramp: 5% strength stays close to identity
     const low = runAlgorithm('legibility-realtime', chart.image, ctx, { ...DEFAULT_ALGORITHM_PARAMS, strength: 0.05 });
