@@ -43,6 +43,9 @@ export interface NoiseModel {
   add: number;
   mult: number;
 }
+/** Observer noise RNG seed. Held-out validation uses a different seed (an independent observer instance). */
+export const OBSERVER_RUN = { seed: 9001 };
+
 export const OBSERVER_NOISE: Record<ObserverKind, NoiseModel> = {
   ideal: { add: 1e-5, mult: 0 },
   sharp: { add: 1e-5, mult: 0 },
@@ -85,6 +88,8 @@ export function computeSignals(args: {
   luminance: number;
   logMars: number[];
   keepDisplayed?: boolean;
+  /** Display peak (HDR headroom) the method may use; the eye sees displayed light clamped to [0, H]. */
+  maxDisplayRadiance?: number;
 }): SizeSignals[] {
   const kernel = Math.max(args.designPsf.size, args.focusPsf.size, ...args.views.map((v) => v.psf.size));
   const out: SizeSignals[] = [];
@@ -100,7 +105,7 @@ export function computeSignals(args: {
     );
     const views: Record<string, Float64Array[]> = {};
     for (const v of args.views) {
-      const retinal = simulateRetinalImage(displayed, v.psf, 1.0);
+      const retinal = simulateRetinalImage(displayed, v.psf, args.maxDisplayRadiance ?? 1.0);
       views[v.label] = extractLetterWindows(
         neuralContrastImage(retinal, args.ppd, args.luminance, v.psf.effectivePupilMm),
         chart
@@ -122,7 +127,7 @@ export function pcFromSignals(
   const observed = sig.views[view];
   const templates = obs === 'ideal' ? observed : sig.sharp;
   const density = effectiveNoiseDensity(observed, sig.heightPx, noise);
-  return letterProportionCorrect(observed, templates, obs, density, ppd, trials, 9001);
+  return letterProportionCorrect(observed, templates, obs, density, ppd, trials, OBSERVER_RUN.seed);
 }
 
 export function thresholdFromSignals(

@@ -26,6 +26,30 @@ export const LEGIBILITY_TV_WEIGHT = 0.001;
 
 export { LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
 
+/**
+ * The design ensemble a Legibility tier must run with, or `undefined` for every other algorithm.
+ * Every execution path (preview/analysis/trial worker, WebGPU engine, synchronous UI fallbacks,
+ * the effectiveness study) builds its ensemble through this one function so experimental
+ * conditions cannot silently differ between paths. `psfAt` lets callers reuse a PSF cache; members
+ * must share the pixel scale of `psf` (pass the preview config / kernel size used to build it).
+ */
+export function legibilityContextEnsemble(
+  algorithmId: string,
+  config: OpticalConfig,
+  maxKernelSize: number,
+  psf: PsfResult,
+  psfAt: (cfg: OpticalConfig, maxKernel: number, defocusOffsetD: number) => PsfResult = (cfg, k, d) =>
+    generatePsf(cfg, { maxKernelSize: k, defocusOffsetD: d })
+): PsfEnsembleMember[] | undefined {
+  if (algorithmId !== 'clearsight-legibility' && algorithmId !== 'legibility-realtime') return undefined;
+  const spread = legibilitySpreadD(algorithmId);
+  return [
+    { psf: psfAt(config, maxKernelSize, -spread), weight: 1 },
+    { psf, weight: 1 },
+    { psf: psfAt(config, maxKernelSize, spread), weight: 1 },
+  ];
+}
+
 /** Design-ensemble half-width used by each Legibility tier. */
 export function legibilitySpreadD(algorithmId: 'clearsight-legibility' | 'legibility-realtime'): number {
   return algorithmId === 'clearsight-legibility' ? LEGIBILITY_ADMM_SPREAD_D : LEGIBILITY_ENSEMBLE_SPREAD_D;

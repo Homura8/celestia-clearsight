@@ -16,7 +16,7 @@
 import {
   buildLegibilityEnsemble,
   DEFAULT_ALGORITHM_PARAMS,
-  legibilitySpreadD,
+  legibilityContextEnsemble,
   runAlgorithm,
   runLegibilityAdmm,
   simulateRetinalImage,
@@ -141,10 +141,8 @@ export function dispatcherDesign(id: AlgorithmId): DesignFn {
       {
         psf,
         luminanceCdM2: cfg.displayLuminanceCdM2,
-        psfEnsemble:
-          id === 'clearsight-legibility' || id === 'legibility-realtime'
-            ? buildLegibilityEnsemble(cfg, 65, psf, legibilitySpreadD(id))
-            : undefined,
+        // Same ensemble construction as every shipped execution path
+        psfEnsemble: legibilityContextEnsemble(id, cfg, 65, psf),
       },
       DEFAULT_ALGORITHM_PARAMS
     ).displayed;

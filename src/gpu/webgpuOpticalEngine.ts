@@ -24,23 +24,24 @@ import {
   AlgorithmId,
   AlgorithmParams,
   createPaddedWorkspace,
-  buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
   compactKernelAffine,
   designCompactInverseKernel,
   LEGIBILITY_ADMM_ITERATIONS,
-  LEGIBILITY_ADMM_SPREAD_D,
-  LEGIBILITY_ENSEMBLE_SPREAD_D,
   LEGIBILITY_LOWER_HEADROOM_FRACTION,
   LEGIBILITY_TV_WEIGHT,
-  legibilitySpreadD,
+  legibilityContextEnsemble,
   legibilityTargetContrast,
   resolveLegibilityFirSize,
   resolveScaledFirSize,
   runAlgorithm,
   simulateRetinalImage,
 } from '../algorithms';
-import { evaluateCanonicalRetinalMetrics } from '../metrics/metrics';
+import {
+  evaluateCanonicalRetinalMetrics,
+  evaluateReadingRetinalMetrics,
+  type PreviewDetail,
+} from '../metrics/metrics';
 import {
   computeLinearHdrStats,
   DEFAULT_OPTICAL_CONFIG,
@@ -1499,13 +1500,14 @@ export class WebGpuOpticalEngine {
     previewConfig: OpticalConfig,
     previewMaxKernel: number,
     previewPsf: PsfResult,
-    spreadD: number
+    algorithmId: 'clearsight-legibility' | 'legibility-realtime'
   ): Array<{ psf: PsfResult; weight: number }> {
-    const key = `${psfKey}|${spreadD}`;
+    const key = `${psfKey}|${algorithmId}`;
     if (this.cachedEnsembleKey === key && this.cachedEnsemble && this.cachedEnsemble[1].psf === previewPsf) {
       return this.cachedEnsemble;
     }
-    this.cachedEnsemble = buildLegibilityEnsemble(previewConfig, previewMaxKernel, previewPsf, spreadD);
+    // Same construction as every other execution path (legibilityContextEnsemble)
+    this.cachedEnsemble = legibilityContextEnsemble(algorithmId, previewConfig, previewMaxKernel, previewPsf)!;
     this.cachedEnsembleKey = key;
     return this.cachedEnsemble;
   }
@@ -1968,6 +1970,8 @@ export class WebGpuOpticalEngine {
     algorithmId: AlgorithmId;
     params: AlgorithmParams;
     simulateOtherEye: boolean;
+    /** 'reading' skips the Lab-only fidelity metrics (default 'full'). */
+    detail?: PreviewDetail;
   }): Promise<SingleProcessResponse | null> {
     if (!WEBGPU_SUPPORTED_ALGORITHMS.has(args.algorithmId)) {
       this.lastFallbackReason = `Algorithm "${args.algorithmId}" runs on CPU worker`;
@@ -1991,6 +1995,8 @@ export class WebGpuOpticalEngine {
     algorithmId: AlgorithmId;
     params: AlgorithmParams;
     simulateOtherEye: boolean;
+    /** 'reading' skips the Lab-only fidelity metrics (default 'full'). */
+    detail?: PreviewDetail;
   }): Promise<SingleProcessResponse | null> {
     if (this.isLost) return null;
 
@@ -2025,7 +2031,7 @@ export class WebGpuOpticalEngine {
       // is exact for any pad >= half-kernel, so retinal simulation is unaffected by the wider pad).
       const legEnsemble =
         algorithmId === 'clearsight-legibility' && params.strength > 1e-4
-          ? this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf, LEGIBILITY_ADMM_SPREAD_D)
+          ? this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf, 'clearsight-legibility')
           : null;
       const padKernel = legEnsemble
         ? Math.max(previewPsf.size, ...legEnsemble.map((m) => m.psf.size))
@@ -2038,6 +2044,7 @@ export class WebGpuOpticalEngine {
 
       const wsBuf = this.ensureWorkspace(width, height, ws.fftW, ws.fftH);
       if (!wsBuf) return null;
+      const tSetup = performance.now();
 
       mainScopeActive = pushAllGpuErrorScopes(this.device);
       const popMainScope = async (): Promise<string | null> => {
@@ -2784,7 +2791,7 @@ export class WebGpuOpticalEngine {
                 previewPsf,
                 strength,
                 previewConfig.displayLuminanceCdM2,
-                this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf, LEGIBILITY_ENSEMBLE_SPREAD_D),
+                this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf, 'legibility-realtime'),
                 maxVal,
                 scale,
                 firSize
@@ -2957,6 +2964,7 @@ export class WebGpuOpticalEngine {
       }
 
       this.device.queue.submit([encoder.finish()]);
+      const tSubmit = performance.now();
 
       const mapPromises: Array<Promise<void>> = [
         wsBuf.stagingDisplayed.mapAsync(GPUMapMode_READ),
@@ -3000,6 +3008,7 @@ export class WebGpuOpticalEngine {
       }
 
       const gpuComputeMs = performance.now() - t0;
+      const tGpu = performance.now();
 
       const displayedImg = splitPlanar3(dispFlat, width, height);
       const unmodRetImg = splitPlanar3(unmodRetFlat, width, height);
@@ -3109,32 +3118,40 @@ export class WebGpuOpticalEngine {
         primalResidual = Math.sqrt(Math.max(0, pNorm2) / (3 * planeSize));
       }
 
+      const tStats = performance.now();
       // Unified canonical CSS-grid metric evaluation (identical to computeWorker.ts)
-      const unmodMetrics = evaluateCanonicalRetinalMetrics(
-        linearSrc,
-        unmodRetImg,
-        previewPsf,
-        cssPsf,
-        scale,
-        config.displayLuminanceCdM2,
-        0,
-        0
-      );
-      const compMetrics = evaluateCanonicalRetinalMetrics(
-        linearSrc,
-        compRetImg,
-        previewPsf,
-        cssPsf,
-        scale,
-        config.displayLuminanceCdM2,
-        clippedFraction,
-        gpuComputeMs
-      );
+      // Reading views skip the Lab-only fidelity metrics (~80 ms of main-thread CPU per frame)
+      const reading = args.detail === 'reading';
+      const unmodMetrics = reading
+        ? evaluateReadingRetinalMetrics(unmodRetImg, scale, 0, 0)
+        : evaluateCanonicalRetinalMetrics(
+            linearSrc,
+            unmodRetImg,
+            previewPsf,
+            cssPsf,
+            scale,
+            config.displayLuminanceCdM2,
+            0,
+            0
+          );
+      const compMetrics = reading
+        ? evaluateReadingRetinalMetrics(compRetImg, scale, clippedFraction, gpuComputeMs)
+        : evaluateCanonicalRetinalMetrics(
+            linearSrc,
+            compRetImg,
+            previewPsf,
+            cssPsf,
+            scale,
+            config.displayLuminanceCdM2,
+            clippedFraction,
+            gpuComputeMs
+          );
 
       // Optional fellow-eye retinal simulation:
       // - Fast path: reuse cached GPU workspace when padded FFT dimensions match.
       // - Fallback path: when anisometropic fellow eye has different padded FFT size (or GPU error),
       //   compute exact reflect-padded convolution via `simulateRetinalImage` so output is never omitted.
+      const tMetrics = performance.now();
       let otherEyeRetinalRgba: Uint8ClampedArray | null = null;
       if (args.simulateOtherEye && previewConfig.otherEye) {
         const otherPsf = generatePsf(previewConfig, {
@@ -3203,6 +3220,7 @@ export class WebGpuOpticalEngine {
         }
       }
 
+      const tOther = performance.now();
       const displayedRgba = linearRgbToRgba(displayedImg);
       const displayedLinearRgba =
         maxVal > 1.001 ? linearRgbToFloat32Rgba(displayedImg, maxVal) : null;
@@ -3212,9 +3230,21 @@ export class WebGpuOpticalEngine {
         maxVal > 1.001 ? linearRgbToFloat32Rgba(compRetImg, maxVal) : null;
 
       this.lastFallbackReason = null;
+      const tEnd = performance.now();
 
       return {
         type: 'single-result',
+        metricsDetail: reading ? 'reading' : 'full',
+        stageTimingsMs: {
+          setup: tSetup - t0,
+          encode: tSubmit - tSetup,
+          gpuWaitReadback: tGpu - tSubmit,
+          statsAndGuards: tStats - tGpu,
+          metrics: tMetrics - tStats,
+          otherEye: tOther - tMetrics,
+          encodeRgba: tEnd - tOther,
+          total: tEnd - t0,
+        },
         requestId: 0,
         width,
         height,
@@ -3535,6 +3565,50 @@ function makeParityTestPattern(w: number, h: number, scale: number): Uint8Clampe
  * Fast (~10-25 ms) live hardware self-check run once before automatic WebGPU selection.
  * Refuses to enable WebGPU automatically if the host GPU/driver fails HDR ADMM or asymmetric FIR parity.
  */
+/**
+ * Cases the startup numerical self-check runs before WebGPU is auto-selected. They must cover the
+ * default consumer paths (both Legibility tiers) as well as the comparison solvers.
+ */
+export function buildWebGpuStartupChecks(): Array<{
+  label: string;
+  algorithmId: AlgorithmId;
+  hdrMaxRadiance: number;
+  config: OpticalConfig;
+}> {
+  const comaCfg: OpticalConfig = {
+    ...DEFAULT_OPTICAL_CONFIG,
+    psfModel: 'wave-monochromatic',
+    hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
+  };
+  return [
+    {
+      label: 'Startup CSF-ADMM HDR 2×',
+      algorithmId: 'csf-perceptual-admm',
+      hdrMaxRadiance: 2.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+    },
+    {
+      label: 'Startup RT-FIR Coma',
+      algorithmId: 'realtime-fir',
+      hdrMaxRadiance: 1.0,
+      config: comaCfg,
+    },
+    // The default consumer paths must be verified before WebGPU is auto-selected for them
+    {
+      label: 'Startup Legibility ADMM',
+      algorithmId: 'clearsight-legibility',
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+    },
+    {
+      label: 'Startup Legibility-RT',
+      algorithmId: 'legibility-realtime',
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+    },
+  ];
+}
+
 async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boolean> {
   const w = 32;
   const h = 32;
@@ -3551,30 +3625,7 @@ async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boole
     unsharpSigmaPx: 2.2,
     highContrastGain: 1.35,
   };
-  const comaCfg: OpticalConfig = {
-    ...DEFAULT_OPTICAL_CONFIG,
-    psfModel: 'wave-monochromatic',
-    hoa: { ...DEFAULT_OPTICAL_CONFIG.hoa, c3m1: 0.45 },
-  };
-  const checks: Array<{
-    label: string;
-    algorithmId: AlgorithmId;
-    hdrMaxRadiance: number;
-    config: OpticalConfig;
-  }> = [
-    {
-      label: 'Startup CSF-ADMM HDR 2×',
-      algorithmId: 'csf-perceptual-admm',
-      hdrMaxRadiance: 2.0,
-      config: DEFAULT_OPTICAL_CONFIG,
-    },
-    {
-      label: 'Startup RT-FIR Coma',
-      algorithmId: 'realtime-fir',
-      hdrMaxRadiance: 1.0,
-      config: comaCfg,
-    },
-  ];
+  const checks = buildWebGpuStartupChecks();
   for (const tc of checks) {
     const gpuRes = await engine.processSingle({
       rgba,
@@ -3593,6 +3644,7 @@ async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boole
       linearSrc,
       {
         psf: cpuPsf,
+        psfEnsemble: legibilityContextEnsemble(tc.algorithmId, tc.config, 65, cpuPsf),
         luminanceCdM2: tc.config.displayLuminanceCdM2,
         maxDisplayRadiance: tc.hdrMaxRadiance,
         pixelScale: 1,
@@ -3839,10 +3891,7 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
         linearSrc,
         {
           psf: cpuPreviewPsf,
-          psfEnsemble:
-            tc.algorithmId === 'legibility-realtime' || tc.algorithmId === 'clearsight-legibility'
-              ? buildLegibilityEnsemble(previewConfig, previewMaxKernel, cpuPreviewPsf, legibilitySpreadD(tc.algorithmId))
-              : undefined,
+          psfEnsemble: legibilityContextEnsemble(tc.algorithmId, previewConfig, previewMaxKernel, cpuPreviewPsf),
           luminanceCdM2: previewConfig.displayLuminanceCdM2,
           maxDisplayRadiance: tc.hdrMaxRadiance,
           pixelScale: tc.renderScale,

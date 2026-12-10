@@ -19,7 +19,7 @@ import {
   WEBGPU_SUPPORTED_ALGORITHMS,
   WebGpuOpticalEngine,
 } from './gpu/webgpuOpticalEngine';
-import { SensitivityPoint } from './metrics/metrics';
+import { type PreviewDetail, SensitivityPoint } from './metrics/metrics';
 import {
   computePixelsPerDegree,
   DEFAULT_OPTICAL_CONFIG,
@@ -387,6 +387,10 @@ export const App: React.FC = () => {
     previewRenderScale,
   ]);
 
+  // Only the Optical Lab shows retinal fidelity metrics; every other view requests the cheaper
+  // 'reading' preview (same displayed and retinal images, no PSNR/SSIM/CSF evaluation).
+  const previewDetail: PreviewDetail = activeRoute === 'lab' ? 'full' : 'reading';
+
   // Recompute active stimulus & PSF off-thread with latest-wins coalescing
   useEffect(() => {
     const runSeq = ++latestRunSeqRef.current;
@@ -429,6 +433,7 @@ export const App: React.FC = () => {
             algorithmId,
             params: algoParams,
             simulateOtherEye,
+            detail: previewDetail,
           });
           if (!res && gpuEngine.lastFallbackReason) {
             gpuFallbackReason = gpuEngine.lastFallbackReason;
@@ -446,6 +451,7 @@ export const App: React.FC = () => {
             algorithmId,
             params: algoParams,
             simulateOtherEye,
+            detail: previewDetail,
           });
           if (gpuFallbackReason) {
             res = { ...res, computeFallbackReason: gpuFallbackReason };
@@ -482,6 +488,7 @@ export const App: React.FC = () => {
     effectiveMaxDisplayRadiance,
     activePreviewKey,
     getActiveStimulusRgba,
+    previewDetail,
   ]);
 
   const handleRunBenchmarkAll = async () => {

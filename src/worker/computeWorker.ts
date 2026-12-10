@@ -3,14 +3,16 @@ import {
   ALGORITHM_CATALOG,
   AlgorithmId,
   AlgorithmParams,
-  legibilitySpreadD,
+  legibilityContextEnsemble,
   PrecompensationContext,
   runAlgorithm,
   simulateRetinalImage,
 } from '../algorithms';
 import {
   evaluateCanonicalRetinalMetrics,
+  evaluateReadingRetinalMetrics,
   evaluateRetinalMetrics,
+  type PreviewDetail,
   RetinalQualityMetrics,
   runMismatchSensitivitySweep,
   SensitivityPoint,
@@ -42,6 +44,8 @@ export type WorkerRequest =
       algorithmId: AlgorithmId;
       params: AlgorithmParams;
       simulateOtherEye: boolean;
+      /** 'reading' skips the Lab-only fidelity metrics (default 'full'). */
+      detail?: PreviewDetail;
     }
   | {
       type: 'benchmark-all';
@@ -102,6 +106,10 @@ export type WorkerRequest =
 export interface SingleProcessResponse {
   type: 'single-result';
   requestId: number;
+  /** 'reading' when the fidelity metrics were skipped (NaN); consumers that show them need 'full'. */
+  metricsDetail?: PreviewDetail;
+  /** Optional per-stage wall-clock breakdown (WebGPU path) for profiling. */
+  stageTimingsMs?: Record<string, number>;
   /** Backing pixel dimensions of the returned RGBA buffers. */
   width: number;
   height: number;
@@ -262,14 +270,7 @@ function buildContext(
   extra: Omit<PrecompensationContext, 'psf' | 'luminanceCdM2' | 'psfEnsemble'> = {}
 ): PrecompensationContext {
   const ctx: PrecompensationContext = { psf, luminanceCdM2: config.displayLuminanceCdM2, ...extra };
-  if (algorithmId === 'clearsight-legibility' || algorithmId === 'legibility-realtime') {
-    const spread = legibilitySpreadD(algorithmId);
-    ctx.psfEnsemble = [
-      { psf: cachedPsf(config, maxKernelSize, -spread), weight: 1 },
-      { psf, weight: 1 },
-      { psf: cachedPsf(config, maxKernelSize, spread), weight: 1 },
-    ];
-  }
+  ctx.psfEnsemble = legibilityContextEnsemble(algorithmId, config, maxKernelSize, psf, cachedPsf);
   return ctx;
 }
 
@@ -307,26 +308,31 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
           ? unmodRetinal
           : simulateRetinalImage(algOut.displayed, previewPsf, maxDisplayRadiance);
 
-      const unmodMetrics = evaluateCanonicalRetinalMetrics(
-        linearSrc,
-        unmodRetinal,
-        previewPsf,
-        cssPsf,
-        renderScale,
-        previewConfig.displayLuminanceCdM2,
-        0,
-        0
-      );
-      const compMetrics = evaluateCanonicalRetinalMetrics(
-        linearSrc,
-        compRetinal,
-        previewPsf,
-        cssPsf,
-        renderScale,
-        previewConfig.displayLuminanceCdM2,
-        algOut.clippedFraction,
-        algOut.computeTimeMs
-      );
+      const reading = msg.detail === 'reading';
+      const unmodMetrics = reading
+        ? evaluateReadingRetinalMetrics(unmodRetinal, renderScale, 0, 0)
+        : evaluateCanonicalRetinalMetrics(
+            linearSrc,
+            unmodRetinal,
+            previewPsf,
+            cssPsf,
+            renderScale,
+            previewConfig.displayLuminanceCdM2,
+            0,
+            0
+          );
+      const compMetrics = reading
+        ? evaluateReadingRetinalMetrics(compRetinal, renderScale, algOut.clippedFraction, algOut.computeTimeMs)
+        : evaluateCanonicalRetinalMetrics(
+            linearSrc,
+            compRetinal,
+            previewPsf,
+            cssPsf,
+            renderScale,
+            previewConfig.displayLuminanceCdM2,
+            algOut.clippedFraction,
+            algOut.computeTimeMs
+          );
 
       let otherEyeRetinalRgba: Uint8ClampedArray | null = null;
       if (msg.simulateOtherEye && previewConfig.otherEye) {
@@ -351,6 +357,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       const response: SingleProcessResponse = {
         type: 'single-result',
         requestId: msg.requestId,
+        metricsDetail: reading ? 'reading' : 'full',
         width: msg.width,
         height: msg.height,
         renderScale,

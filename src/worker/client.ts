@@ -30,6 +30,7 @@ type QueuedSingle = {
     algorithmId: AlgorithmId;
     params: AlgorithmParams;
     simulateOtherEye: boolean;
+    detail?: 'full' | 'reading';
   };
   resolve: (value: SingleProcessResponse) => void;
   reject: (err: Error) => void;

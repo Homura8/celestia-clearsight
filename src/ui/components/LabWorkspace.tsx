@@ -3,8 +3,8 @@ import {
   AlgorithmId,
   AlgorithmParams,
   ALGORITHM_CATALOG,
-  buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
+  legibilityContextEnsemble,
   designCompactInverseKernel,
   resolveLegibilityFirSize,
   resolveScaledFirSize,
@@ -242,7 +242,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   }, [viewLayout, physicalScaleLock, result]);
 
   // Real-Time WebGL2 GPU shader preview & frame latency telemetry
-  // ±0.25 D design ensemble for the live Legibility-RT shader (generated once per optical config)
+  // Legibility-RT design ensemble for the live shader (generated once per optical config); built by
+  // the same helper as every other execution path, so it is the real-time tier's ±0.25 D ensemble
   const liveEnsemble = useMemo(() => {
     if (viewLayout !== 'webgl-live' || !isLegibilityAlgorithm(algorithmId) || !activePreviewPsf) {
       return null;
@@ -251,7 +252,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
     const psfScale = result?.previewPsf ? Math.max(1, result.renderScale ?? 1) : 1;
     const previewConfig =
       psfScale > 1 ? { ...config, displayPpi: config.displayPpi * psfScale } : config;
-    return buildLegibilityEnsemble(previewConfig, activePreviewPsf.size, activePreviewPsf);
+    return legibilityContextEnsemble('legibility-realtime', previewConfig, activePreviewPsf.size, activePreviewPsf) ?? null;
   }, [viewLayout, algorithmId, activePreviewPsf, config, result]);
 
   useEffect(() => {
@@ -365,8 +366,11 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   };
 
   const activeAlgName = ALGORITHM_CATALOG.find((a) => a.id === algorithmId)?.shortName ?? algorithmId;
-  const um = result?.unmodifiedMetrics;
-  const cm = result?.compensatedMetrics;
+  // A 'reading' preview (from the consumer views) carries no fidelity metrics; hide them until the
+  // Lab's own 'full' preview arrives instead of showing NaN.
+  const hasFullMetrics = result?.metricsDetail !== 'reading';
+  const um = hasFullMetrics ? result?.unmodifiedMetrics : undefined;
+  const cm = hasFullMetrics ? result?.compensatedMetrics : undefined;
 
   const deltaFmt = (val: number, unit = '', scale = 1, invert = false) => {
     const d = val * scale;
@@ -1089,6 +1093,13 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
             <span className="metrics-caveat">
               Model-predicted retinal projection (not a substitute for uncorrected human reading tests — use the Readability Lab tab to test real eyes)
             </span>
+            {isLegibilityAlgorithm(algorithmId) && (
+              <span className="metrics-caveat">
+                Legibility lowers contrast on purpose, so PSNR, SSIM and CSF fidelity (which score
+                similarity to the original image) understate it. They are not legibility measures;
+                its design is judged with the simulated letter-acuity observer.
+              </span>
+            )}
           </div>
           <div className="kpi-grid">
             <div className="kpi-card">

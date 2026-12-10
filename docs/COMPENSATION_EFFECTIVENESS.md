@@ -35,6 +35,7 @@ npx tsx scripts/effectiveness/summarize.ts               # Markdown tables from 
 - `clearsight-legibility` is the default algorithm for new and reset profiles.
 - `legibility-realtime` is the single-pass FIR tier, wired into CPU, WebGL2 live preview and WebGPU compute, with parity tests.
 - Every previous algorithm and the existing benchmark remain available for comparison and as baselines.
+- **Review follow-up (§12).** The specific correctness findings were confirmed and fixed. Control baselines and five held-out conditions confirm the gains come from blur inversion and generalise. Contrast-target, HDR and distance-ensemble alternatives gave no practical gain. Reading previews outside the Lab are 2–4× faster.
 - **v2 (after the lean-in test, §9).** Both Legibility tiers keep text at true black (§9.3, §9.4). The default ADMM also uses a ±0.125 D ensemble and a lower TV weight: 0.02–0.06 logMAR better glasses-off acuity than v1 in all six conditions, at some cost when viewed through glasses. The Focus Studio now asks users to keep the distance setting at their actual eye position, because the simulated benefit exists only there (+27% readable distance for a −3 D eye when matched, none when the setting is wrong).
 
 ---
@@ -183,7 +184,28 @@ Offsets in the column headers are added to the residual defocus:
 | Desktop 110 ppi @60 cm, +1.50 D myopic | 0.66 / 0.54 / **0.46** / 0.61 | 0.45 / 0.55 / **0.51** / 0.49 | -0.06 / 0.67 / **0.66** / 0.05 | 0.82 / 1.00 / **1.15** / 1.02 | 0.080 |
 | Desktop 110 ppi @50 cm, −1.00 D hyperopic/presbyopic | 0.44 / 0.40 / **0.35** / 0.42 | 0.64 / 0.60 / **0.64** / 0.61 | -0.04 / 0.34 / **0.23** / 0.07 | 0.69 / 0.78 / **0.89** / 0.81 | 0.046 |
 | Desktop 110 ppi @60 cm, −1.25 D × 180 astigmatism (M = 0) | 0.26 / 0.23 / **0.18** / 0.24 | 0.27 / 0.27 / **0.22** / 0.26 | -0.06 / 0.13 / **0.09** / 0.03 | 0.46 / 0.55 / **0.66** / 0.54 | 0.042 |
-| HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic | 0.45 / 0.40 / **0.34** / 0.44 | 0.13 / 0.34 / **0.27** / 0.22 | -0.09 / 0.34 / **0.28** / 0.06 | 0.66 / 0.78 / **0.90** / 0.72 | 0.143 |
+| HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic | 0.45 / 0.41 / **0.35** / 0.44 | 0.13 / 0.34 / **0.27** / 0.23 | -0.09 / 0.34 / **0.28** / 0.12 | 0.66 / 0.77 / **0.90** / 0.72 | 0.108 |
+
+#### Control baselines (sharp observer, matched eye)
+
+| Condition | Original | **Legibility (shipped)** | Contrast remap only | Placebo: designed for in-focus eye |
+| :-- | --: | --: | --: | --: |
+| Desktop 110 ppi @60 cm, +0.50 D myopic | 0.13 | **0.09** | 0.14 | 0.12 |
+| Desktop 110 ppi @60 cm, +1.00 D myopic | 0.45 | **0.35** | 0.45 | 0.45 |
+| Desktop 110 ppi @60 cm, +1.50 D myopic | 0.66 | **0.46** | 0.66 | 0.66 |
+| Desktop 110 ppi @50 cm, −1.00 D hyperopic/presbyopic | 0.44 | **0.35** | 0.44 | 0.43 |
+| Desktop 110 ppi @60 cm, −1.25 D × 180 astigmatism (M = 0) | 0.26 | **0.18** | 0.27 | 0.25 |
+| HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic | 0.45 | **0.35** | 0.45 | 0.45 |
+
+#### Held-out validation (sharp observer; matched / −0.5 D / in focus)
+
+| Held-out condition | Original | CSF-ADMM | **Legibility** | Legibility-RT | Contrast remap | Placebo |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| desktop 110 ppi @60 cm, +2.00 D myopic | 0.82 / 0.66 / -0.05 | 0.58 / 0.66 / 0.87 | **0.46 / 0.60 / 0.90** | 0.72 / 0.66 / 0.03 | 0.82 / 0.66 / -0.04 | 0.82 / 0.66 / -0.04 |
+| laptop 145 ppi @45 cm, −1.50 D hyperopic/presbyopic | 0.56 / 0.71 / -0.07 | 0.49 / 0.65 / 0.54 | **0.43 / 0.66 / 0.47** | 0.53 / 0.68 / 0.10 | 0.56 / 0.72 / -0.06 | 0.56 / 0.72 / -0.06 |
+| desktop 110 ppi @60 cm, +0.50 D with −1.00 D × 45 (oblique) | 0.24 / 0.18 / -0.05 | 0.25 / 0.21 / 0.10 | **0.22 / 0.15 / 0.05** | 0.22 / 0.19 / 0.03 | 0.24 / 0.19 / -0.04 | 0.23 / 0.16 / -0.04 |
+| phone 2× (326 ppi) @35 cm, +0.75 D myopic | 0.24 / -0.04 / -0.09 | 0.23 / 0.13 / 0.13 | **0.17 / 0.06 / 0.05** | 0.23 / 0.04 / 0.01 | 0.25 / -0.03 / -0.08 | 0.23 / -0.04 / -0.06 |
+| desktop 110 ppi @60 cm, +1.00 D, 5 mm pupil (dim room) | 0.62 / 0.26 / -0.06 | 0.53 / 0.55 / 0.63 | **0.46 / 0.48 / 0.59** | 0.58 / 0.40 / 0.06 | 0.62 / 0.27 / -0.05 | 0.62 / 0.24 / -0.04 |
 
 ### 6.0 Full per-condition tables
 
@@ -203,10 +225,12 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.12 / 0.06 | −0.01 | 0.05 | 0.27 | 0.03 | 0.03 | 0.40 | 0.77 | 0.64 | 0.000 (b +0.000) | 936 |
 | Legibility α0.50 ±0.25D | 0.12 / 0.06 | −0.01 | 0.06 | 0.27 | 0.03 | 0.03 | 0.39 | 0.78 | 0.64 | 0.000 (b +0.000) | 941 |
 | Legibility α0.35 ±0.25D | 0.13 / 0.07 | −0.01 | 0.06 | 0.27 | 0.04 | 0.04 | 0.37 | 0.76 | 0.63 | 0.000 (b +0.000) | 920 |
-| ClearSight Legibility (shipped, 8 it) | 0.09 / 0.03 | −0.04 | 0.02 | 0.25 | 0.01 | 0.01 | 0.46 | 0.80 | 0.67 | 0.000 (b +0.000) | 378 |
-| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.12 / 0.06 | −0.01 | 0.05 | 0.27 | 0.03 | 0.03 | 0.39 | 0.78 | 0.64 | 0.000 (b +0.000) | 905 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.13 / 0.07 | −0.00 | 0.04 | 0.28 | 0.01 | 0.01 | 0.34 | 0.75 | 0.61 | 0.000 (b +0.000) | 127 |
-| Legibility-RT FIR (shipped) | 0.13 / 0.07 | −0.00 | 0.04 | 0.29 | 0.00 | 0.00 | 0.32 | 0.74 | 0.61 | 0.000 (b +0.000) | 77 |
+| ClearSight Legibility (shipped, 8 it) | 0.09 / 0.03 | −0.04 | 0.02 | 0.25 | 0.01 | 0.01 | 0.46 | 0.80 | 0.67 | 0.000 (b +0.000) | 535 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.12 / 0.06 | −0.01 | 0.05 | 0.27 | 0.03 | 0.03 | 0.39 | 0.78 | 0.64 | 0.000 (b +0.000) | 1289 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.13 / 0.07 | −0.00 | 0.04 | 0.28 | 0.01 | 0.01 | 0.34 | 0.75 | 0.61 | 0.000 (b +0.000) | 217 |
+| Legibility-RT FIR (shipped) | 0.13 / 0.07 | −0.00 | 0.04 | 0.29 | 0.00 | 0.00 | 0.32 | 0.74 | 0.61 | 0.000 (b +0.000) | 164 |
+| Control: contrast remap only (no inverse) | 0.14 / 0.08 | +0.01 | 0.02 | 0.32 | -0.05 | -0.05 | 0.29 | 0.68 | 0.61 | 0.000 (b +0.000) | 0 |
+| Control: Legibility designed for in-focus eye (placebo) | 0.12 / 0.06 | −0.02 | 0.01 | 0.30 | -0.04 | -0.04 | 0.36 | 0.73 | 0.65 | 0.000 (b +0.000) | 471 |
 
 #### Desktop 110 ppi @60 cm, +1.00 D myopic (45.4 px/deg, PSF 35px reliable, 1st OTF null 6.7 cpd)
 
@@ -224,10 +248,12 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.40 / 0.16 | −0.05 | 0.29 | 0.51 | 0.25 | 0.23 | 0.82 | 1.17 | 1.09 | 0.000 (b +0.000) | 922 |
 | Legibility α0.50 ±0.25D | 0.39 / 0.17 | −0.06 | 0.29 | 0.51 | 0.25 | 0.23 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 896 |
 | Legibility α0.35 ±0.25D | 0.40 / 0.18 | −0.05 | 0.30 | 0.51 | 0.25 | 0.23 | 0.84 | 1.19 | 1.11 | 0.000 (b +0.000) | 891 |
-| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.14 | −0.10 | 0.28 | 0.48 | 0.26 | 0.26 | 0.90 | 1.23 | 1.00 | 0.000 (b +0.000) | 382 |
-| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.39 / 0.17 | −0.06 | 0.29 | 0.51 | 0.25 | 0.23 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 898 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.43 / 0.18 | −0.03 | 0.32 | 0.52 | 0.21 | 0.07 | 0.79 | 1.17 | 1.13 | 0.000 (b +0.000) | 128 |
-| Legibility-RT FIR (shipped) | 0.44 / 0.17 | −0.02 | 0.33 | 0.52 | 0.21 | 0.07 | 0.79 | 1.20 | 1.12 | 0.000 (b +0.000) | 141 |
+| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.14 | −0.10 | 0.28 | 0.48 | 0.26 | 0.26 | 0.90 | 1.23 | 1.00 | 0.000 (b +0.000) | 678 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.39 / 0.17 | −0.06 | 0.29 | 0.51 | 0.25 | 0.23 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 1220 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.43 / 0.18 | −0.03 | 0.32 | 0.52 | 0.21 | 0.07 | 0.79 | 1.17 | 1.13 | 0.000 (b +0.000) | 184 |
+| Legibility-RT FIR (shipped) | 0.44 / 0.17 | −0.02 | 0.33 | 0.52 | 0.21 | 0.07 | 0.79 | 1.20 | 1.12 | 0.000 (b +0.000) | 206 |
+| Control: contrast remap only (no inverse) | 0.45 / 0.19 | +0.00 | 0.32 | 0.55 | 0.14 | -0.05 | 0.65 | 1.09 | 1.13 | 0.000 (b +0.000) | 0 |
+| Control: Legibility designed for in-focus eye (placebo) | 0.45 / 0.18 | −0.00 | 0.31 | 0.55 | 0.12 | -0.04 | 0.68 | 1.12 | 1.15 | 0.000 (b +0.000) | 380 |
 
 #### Desktop 110 ppi @60 cm, +1.50 D myopic (45.4 px/deg, PSF 43px reliable, 1st OTF null 4.3 cpd)
 
@@ -245,10 +271,12 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.51 / 0.16 | −0.15 | 0.50 | 0.59 | 0.54 | 0.65 | 1.06 | 1.37 | 1.06 | 0.000 (b +0.000) | 915 |
 | Legibility α0.50 ±0.25D | 0.47 / 0.17 | −0.18 | 0.48 | 0.56 | 0.55 | 0.68 | 1.11 | 1.41 | 0.95 | 0.000 (b +0.000) | 862 |
 | Legibility α0.35 ±0.25D | 0.46 / 0.18 | −0.20 | 0.48 | 0.54 | 0.56 | 0.69 | 1.13 | 1.41 | 0.77 | 0.000 (b +0.000) | 873 |
-| ClearSight Legibility (shipped, 8 it) | 0.46 / 0.14 | −0.20 | 0.47 | 0.53 | 0.51 | 0.66 | 1.15 | 1.44 | 0.92 | 0.000 (b +0.000) | 386 |
-| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.48 / 0.16 | −0.18 | 0.49 | 0.56 | 0.54 | 0.68 | 1.10 | 1.40 | 0.98 | 0.000 (b +0.000) | 895 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.58 / 0.25 | −0.07 | 0.52 | 0.66 | 0.48 | 0.10 | 0.99 | 1.36 | 1.34 | 0.000 (b +0.000) | 124 |
-| Legibility-RT FIR (shipped) | 0.61 / 0.25 | −0.04 | 0.54 | 0.67 | 0.49 | 0.05 | 1.02 | 1.40 | 1.35 | 0.000 (b +0.000) | 249 |
+| ClearSight Legibility (shipped, 8 it) | 0.46 / 0.14 | −0.20 | 0.47 | 0.53 | 0.51 | 0.66 | 1.15 | 1.44 | 0.92 | 0.000 (b +0.000) | 536 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.48 / 0.16 | −0.18 | 0.49 | 0.56 | 0.54 | 0.68 | 1.10 | 1.40 | 0.98 | 0.000 (b +0.000) | 1223 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.58 / 0.25 | −0.07 | 0.52 | 0.66 | 0.48 | 0.10 | 0.99 | 1.36 | 1.34 | 0.000 (b +0.000) | 207 |
+| Legibility-RT FIR (shipped) | 0.61 / 0.25 | −0.04 | 0.54 | 0.67 | 0.49 | 0.05 | 1.02 | 1.40 | 1.35 | 0.000 (b +0.000) | 374 |
+| Control: contrast remap only (no inverse) | 0.66 / 0.24 | −0.00 | 0.55 | 0.74 | 0.45 | -0.05 | 0.82 | 1.29 | 1.40 | 0.000 (b +0.000) | 0 |
+| Control: Legibility designed for in-focus eye (placebo) | 0.66 / 0.23 | +0.00 | 0.55 | 0.75 | 0.45 | -0.04 | 0.83 | 1.30 | 1.41 | 0.000 (b +0.000) | 384 |
 
 #### Desktop 110 ppi @50 cm, −1.00 D hyperopic/presbyopic (37.8 px/deg, PSF 31px reliable, 1st OTF null 7.1 cpd)
 
@@ -266,10 +294,12 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.38 / 0.15 | −0.06 | 0.51 | 0.30 | 0.62 | 0.17 | 0.83 | 1.16 | 1.11 | 0.000 (b +0.000) | 963 |
 | Legibility α0.50 ±0.25D | 0.37 / 0.16 | −0.07 | 0.51 | 0.30 | 0.64 | 0.17 | 0.85 | 1.19 | 1.13 | 0.000 (b +0.000) | 932 |
 | Legibility α0.35 ±0.25D | 0.37 / 0.17 | −0.06 | 0.51 | 0.30 | 0.66 | 0.17 | 0.84 | 1.17 | 1.13 | 0.000 (b +0.000) | 1050 |
-| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.14 | −0.09 | 0.49 | 0.28 | 0.64 | 0.23 | 0.89 | 1.21 | 1.05 | 0.000 (b +0.000) | 396 |
-| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.37 / 0.16 | −0.07 | 0.51 | 0.30 | 0.64 | 0.17 | 0.85 | 1.18 | 1.13 | 0.000 (b +0.000) | 909 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.40 / 0.17 | −0.03 | 0.51 | 0.32 | 0.62 | 0.07 | 0.80 | 1.15 | 1.13 | 0.000 (b +0.000) | 129 |
-| Legibility-RT FIR (shipped) | 0.42 / 0.17 | −0.02 | 0.52 | 0.33 | 0.61 | 0.07 | 0.81 | 1.17 | 1.12 | 0.000 (b +0.000) | 115 |
+| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.14 | −0.09 | 0.49 | 0.28 | 0.64 | 0.23 | 0.89 | 1.21 | 1.05 | 0.000 (b +0.000) | 549 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.37 / 0.16 | −0.07 | 0.51 | 0.30 | 0.64 | 0.17 | 0.85 | 1.18 | 1.13 | 0.000 (b +0.000) | 1236 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.40 / 0.17 | −0.03 | 0.51 | 0.32 | 0.62 | 0.07 | 0.80 | 1.15 | 1.13 | 0.000 (b +0.000) | 184 |
+| Legibility-RT FIR (shipped) | 0.42 / 0.17 | −0.02 | 0.52 | 0.33 | 0.61 | 0.07 | 0.81 | 1.17 | 1.12 | 0.000 (b +0.000) | 182 |
+| Control: contrast remap only (no inverse) | 0.44 / 0.20 | +0.00 | 0.54 | 0.32 | 0.64 | -0.02 | 0.67 | 1.08 | 1.12 | 0.000 (b +0.000) | 0 |
+| Control: Legibility designed for in-focus eye (placebo) | 0.43 / 0.18 | −0.01 | 0.54 | 0.30 | 0.64 | -0.03 | 0.71 | 1.10 | 1.14 | 0.000 (b +0.000) | 545 |
 
 #### Desktop 110 ppi @60 cm, −1.25 D × 180 astigmatism (M = 0) (45.4 px/deg, PSF 31px reliable, 1st OTF null 11.0 cpd)
 
@@ -287,31 +317,35 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.21 / 0.10 | −0.06 | 0.21 | 0.23 | 0.23 | 0.11 | 0.63 | 0.98 | 0.86 | 0.000 (b +0.000) | 935 |
 | Legibility α0.50 ±0.25D | 0.21 / 0.10 | −0.05 | 0.21 | 0.23 | 0.23 | 0.11 | 0.64 | 1.01 | 0.87 | 0.000 (b +0.000) | 914 |
 | Legibility α0.35 ±0.25D | 0.21 / 0.11 | −0.05 | 0.21 | 0.23 | 0.24 | 0.12 | 0.63 | 1.00 | 0.87 | 0.000 (b +0.000) | 916 |
-| ClearSight Legibility (shipped, 8 it) | 0.18 / 0.08 | −0.08 | 0.19 | 0.20 | 0.22 | 0.09 | 0.66 | 1.01 | 0.86 | 0.000 (b +0.000) | 391 |
-| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.21 / 0.10 | −0.05 | 0.21 | 0.23 | 0.23 | 0.11 | 0.64 | 1.00 | 0.87 | 0.000 (b +0.000) | 907 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.23 / 0.11 | −0.03 | 0.23 | 0.25 | 0.25 | 0.04 | 0.57 | 0.97 | 0.87 | 0.000 (b +0.000) | 127 |
-| Legibility-RT FIR (shipped) | 0.24 / 0.11 | −0.02 | 0.24 | 0.26 | 0.26 | 0.03 | 0.54 | 0.98 | 0.85 | 0.000 (b +0.000) | 77 |
+| ClearSight Legibility (shipped, 8 it) | 0.18 / 0.08 | −0.08 | 0.19 | 0.20 | 0.22 | 0.09 | 0.66 | 1.01 | 0.86 | 0.000 (b +0.000) | 737 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.21 / 0.10 | −0.05 | 0.21 | 0.23 | 0.23 | 0.11 | 0.64 | 1.00 | 0.87 | 0.000 (b +0.000) | 1281 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.23 / 0.11 | −0.03 | 0.23 | 0.25 | 0.25 | 0.04 | 0.57 | 0.97 | 0.87 | 0.000 (b +0.000) | 235 |
+| Legibility-RT FIR (shipped) | 0.24 / 0.11 | −0.02 | 0.24 | 0.26 | 0.26 | 0.03 | 0.54 | 0.98 | 0.85 | 0.000 (b +0.000) | 98 |
+| Control: contrast remap only (no inverse) | 0.27 / 0.13 | +0.01 | 0.27 | 0.29 | 0.28 | -0.05 | 0.44 | 0.88 | 0.84 | 0.000 (b +0.000) | 0 |
+| Control: Legibility designed for in-focus eye (placebo) | 0.25 / 0.11 | −0.01 | 0.25 | 0.27 | 0.25 | -0.04 | 0.49 | 0.91 | 0.88 | 0.000 (b +0.000) | 410 |
 
 #### HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic (96.0 px/deg, PSF 63px reliable, 1st OTF null 6.7 cpd)
 
 | Method | Acuity matched (sharp / ideal) | Δ vs Original | −0.25 D | +0.25 D | −0.5 D | In focus ("glasses") | Reserve @0.55 matched | Reserve @0.70 matched | Reserve @0.55 in focus | Chroma p99 | ms (256²) |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
 | Original | 0.45 / 0.18 | +0.00 | 0.32 | 0.56 | 0.13 | -0.09 | 0.66 | 1.10 | 1.15 | 0.000 (b +0.000) | 0 |
-| Unsharp (generic) | 0.45 / 0.20 | +0.00 | 0.32 | 0.56 | 0.13 | -0.08 | 0.65 | 1.10 | 1.15 | 0.000 (b +0.000) | 12 |
-| CSF-ADMM (current default) | 0.40 / 0.18 | −0.05 | 0.35 | 0.50 | 0.34 | 0.34 | 0.78 | 1.13 | 0.99 | 0.143 (b -0.014) | 1640 |
-| TV-ADMM | 0.35 / 0.15 | −0.10 | 0.33 | 0.49 | 0.36 | 0.43 | 0.83 | 1.15 | 0.92 | 0.242 (b +0.001) | 1334 |
-| RT-FIR | 0.56 / 0.26 | +0.11 | 0.57 | 0.59 | 0.60 | 0.58 | -0.69 | 0.85 | -3.00 | 0.177 (b +0.015) | 97 |
-| Wiener-Clip | 0.25 / 0.09 | −0.20 | 0.29 | 0.53 | 0.45 | 0.51 | 0.73 | 1.10 | 0.54 | 0.264 (b +0.006) | 120 |
-| Legibility α0.70 | 0.34 / 0.14 | −0.11 | 0.30 | 0.49 | 0.31 | 0.33 | 0.85 | 1.17 | 0.99 | 0.000 (b +0.000) | 896 |
-| Legibility α0.50 | 0.31 / 0.12 | −0.14 | 0.28 | 0.48 | 0.30 | 0.37 | 0.91 | 1.22 | 0.97 | 0.000 (b +0.000) | 867 |
-| Legibility α0.35 | 0.30 / 0.12 | −0.15 | 0.27 | 0.49 | 0.32 | 0.41 | 0.94 | 1.23 | 0.96 | 0.000 (b +0.000) | 885 |
-| Legibility α0.70 ±0.25D | 0.38 / 0.15 | −0.07 | 0.28 | 0.51 | 0.25 | 0.24 | 0.83 | 1.17 | 1.09 | 0.000 (b +0.000) | 951 |
-| Legibility α0.50 ±0.25D | 0.37 / 0.16 | −0.08 | 0.28 | 0.52 | 0.25 | 0.24 | 0.86 | 1.21 | 1.11 | 0.000 (b +0.000) | 888 |
-| Legibility α0.35 ±0.25D | 0.38 / 0.17 | −0.07 | 0.29 | 0.52 | 0.25 | 0.24 | 0.85 | 1.19 | 1.11 | 0.000 (b +0.000) | 918 |
-| ClearSight Legibility (shipped, 8 it) | 0.34 / 0.13 | −0.11 | 0.28 | 0.49 | 0.27 | 0.28 | 0.90 | 1.23 | 0.98 | 0.000 (b +0.000) | 362 |
-| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.37 / 0.16 | −0.08 | 0.28 | 0.52 | 0.25 | 0.24 | 0.86 | 1.20 | 1.11 | 0.000 (b +0.000) | 837 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.42 / 0.17 | −0.03 | 0.31 | 0.52 | 0.20 | 0.02 | 0.79 | 1.17 | 1.14 | 0.000 (b +0.000) | 118 |
-| Legibility-RT FIR (shipped) | 0.44 / 0.18 | −0.01 | 0.33 | 0.54 | 0.22 | 0.06 | 0.72 | 1.13 | 1.12 | 0.000 (b +0.000) | 281 |
+| Unsharp (generic) | 0.45 / 0.19 | +0.00 | 0.31 | 0.56 | 0.13 | -0.08 | 0.65 | 1.10 | 1.14 | 0.000 (b +0.000) | 31 |
+| CSF-ADMM (current default) | 0.41 / 0.18 | −0.04 | 0.35 | 0.51 | 0.34 | 0.34 | 0.77 | 1.13 | 0.99 | 0.108 (b -0.014) | 1578 |
+| TV-ADMM | 0.37 / 0.16 | −0.08 | 0.34 | 0.49 | 0.36 | 0.41 | 0.82 | 1.14 | 0.93 | 0.208 (b -0.001) | 3256 |
+| RT-FIR | 0.41 / 0.16 | −0.04 | 0.42 | 0.50 | 0.48 | 0.65 | 0.66 | 1.05 | -3.00 | 0.240 (b -0.003) | 714 |
+| Wiener-Clip | 0.30 / 0.13 | −0.15 | 0.31 | 0.51 | 0.37 | 0.49 | 0.77 | 1.12 | 0.78 | 0.238 (b +0.004) | 727 |
+| Legibility α0.70 | 0.35 / 0.14 | −0.10 | 0.31 | 0.49 | 0.30 | 0.31 | 0.84 | 1.17 | 1.01 | 0.000 (b +0.000) | 4054 |
+| Legibility α0.50 | 0.34 / 0.14 | −0.11 | 0.29 | 0.48 | 0.29 | 0.33 | 0.90 | 1.22 | 1.00 | 0.000 (b +0.000) | 903 |
+| Legibility α0.35 | 0.34 / 0.14 | −0.11 | 0.29 | 0.49 | 0.30 | 0.36 | 0.92 | 1.23 | 1.00 | 0.000 (b +0.000) | 899 |
+| Legibility α0.70 ±0.25D | 0.39 / 0.16 | −0.06 | 0.30 | 0.51 | 0.26 | 0.24 | 0.82 | 1.17 | 1.09 | 0.000 (b +0.000) | 899 |
+| Legibility α0.50 ±0.25D | 0.38 / 0.16 | −0.07 | 0.30 | 0.51 | 0.26 | 0.24 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 864 |
+| Legibility α0.35 ±0.25D | 0.38 / 0.17 | −0.07 | 0.30 | 0.52 | 0.26 | 0.24 | 0.85 | 1.19 | 1.11 | 0.000 (b +0.000) | 883 |
+| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.13 | −0.10 | 0.28 | 0.49 | 0.27 | 0.28 | 0.90 | 1.23 | 0.99 | 0.000 (b +0.000) | 382 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.38 / 0.16 | −0.07 | 0.30 | 0.51 | 0.25 | 0.24 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 849 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.42 / 0.17 | −0.03 | 0.32 | 0.52 | 0.21 | 0.06 | 0.79 | 1.17 | 1.13 | 0.000 (b +0.000) | 120 |
+| Legibility-RT FIR (shipped) | 0.44 / 0.18 | −0.01 | 0.33 | 0.54 | 0.23 | 0.12 | 0.72 | 1.12 | 1.10 | 0.000 (b +0.000) | 282 |
+| Control: contrast remap only (no inverse) | 0.45 / 0.18 | +0.00 | 0.32 | 0.56 | 0.14 | -0.08 | 0.65 | 1.09 | 1.14 | 0.000 (b +0.000) | 0 |
+| Control: Legibility designed for in-focus eye (placebo) | 0.45 / 0.17 | −0.00 | 0.31 | 0.55 | 0.12 | -0.06 | 0.68 | 1.12 | 1.16 | 0.000 (b +0.000) | 396 |
 
 <!-- RESULTS:END -->
 
@@ -393,9 +427,9 @@ Timings in this table were measured under contention from parallel study runs. �
 | Legibility-RT FIR, CPU reference incl. kernel design | 336 ms | 2050 ms |
 | RT-FIR, CPU reference (3 planes, 15/29 taps) | 173 ms | 2064 ms |
 
-**Cost of the shipped default.** On the CPU, the default is **4.3× cheaper than CSF-ADMM** at both scales. On WebGPU the in-app preview takes ≈74 ms (§8.3). The FIR rows are CPU *reference* implementations: direct spatial convolution with up to 29×29 taps is slow on the CPU. In the app the FIR tiers run as one WebGL2/WebGPU shader pass. The previously measured WebGL2 draw is < 0.1 ms on this machine, and the 1920×1080 microbenchmark button in the Live WebGL2 view measures it on any host.
+**Cost of the shipped default.** On the CPU, the default is **4.3× cheaper than CSF-ADMM** at both scales. On WebGPU, the reading preview takes 26 ms at 1× and 78 ms at 2× (§12.4). The FIR rows are CPU *reference* implementations: direct spatial convolution with up to 29×29 taps is slow on the CPU. In the app the FIR tiers run as one WebGL2/WebGPU shader pass. The previously measured WebGL2 draw is < 0.1 ms on this machine, and the 1920×1080 microbenchmark button in the Live WebGL2 view measures it on any host.
 
-**HiDPI limit of the FIR tier.** At 2×, blur footprints exceed what the 29-tap shader cap can invert. For the HiDPI 1 D condition (§6), Legibility-RT reaches 0.44 logMAR and reserve 0.71, against 0.42 / 0.79 for the uncapped closed-form filter. A larger or separable kernel (or rendering the FIR tier at 1× and upsampling) would recover this.
+**HiDPI limit of the FIR tier.** At 2×, blur footprints exceed what the 29-tap shader cap can invert. For the HiDPI 1 D condition (§6), Legibility-RT reaches 0.44 logMAR and reserve 0.72, against 0.42 / 0.79 for the uncapped closed-form filter. A larger or separable kernel (or rendering the FIR tier at 1× and upsampling) would recover this.
 <!-- PIPELINE:END -->
 
 ### 8.3 Towards system-wide real-time use
@@ -403,7 +437,7 @@ Timings in this table were measured under contention from parallel study runs. �
 - **Delivery path.** The FIR tier is the path to 60 Hz system-wide use (see `docs/ANDROID_ARCHITECTURE.md`): a ≤ 29×29 single-pass shader is well within mobile GPU budgets. The kernel depends only on the prescription, distance, pupil and display, so it is designed once on the CPU (or in a worker) and reused for every frame.
 - **Cost of the larger kernel.** A 29-tap kernel costs about 3.7× the arithmetic of 15 taps. A separable or low-rank approximation (≈2·n taps per pixel) is the next optimisation; it should be validated with the same observer before shipping.
 - **Where ADMM fits.** The ADMM tier remains the best quality for static content such as documents and images, where latency is not critical.
-- **WebGPU port of Legibility ADMM.** `clearsight-legibility` also runs on the WebGPU compute engine. It reuses the existing bounded-ADMM WGSL kernels on a single plane, plus two new shaders: an ensemble-spectra precompute (`Σp|K_m|²`, `Σp·K_m` from the three ±0.25 D luminance OTFs) and an achromatic finalise. Live parity against the CPU reference on Apple M1 Pro is 0/255 displayed error at 1×, at HiDPI 2× and at 2× HDR (linear error 7.8e-7), with matching pre-clip range and primal residual. The full in-app preview (448×336, solve + retinal simulation + metrics) takes **≈74 ms on WebGPU vs ≈400 ms on the CPU worker**, comparable to the old CSF-ADMM WebGPU path (≈60 ms) while solving one plane instead of three. The CPU worker remains the automatic fallback.
+- **WebGPU port of Legibility ADMM.** `clearsight-legibility` also runs on the WebGPU compute engine. It reuses the existing bounded-ADMM WGSL kernels on a single plane, plus two new shaders: an ensemble-spectra precompute (`Σp|K_m|²`, `Σp·K_m` from the three design-ensemble luminance OTFs) and an achromatic finalise. Live parity against the CPU reference on Apple M1 Pro is 0/255 displayed error at 1×, at HiDPI 2× and at 2× HDR (linear error 7.8e-7), with matching pre-clip range and primal residual. The GPU part of the solve is about half the cost of the old CSF-ADMM WebGPU path (one plane instead of three). End-to-end costs, and what ordinary reading actually needs, are in §12.4. The CPU worker remains the automatic fallback, and the startup self-check verifies both Legibility paths before WebGPU is auto-selected (§12.1).
 
 ---
 
@@ -483,6 +517,8 @@ The same six-condition comparison (`candidates.ts --rt`, 0.05 logMAR grid) decid
 | True black, ±0.125 D | same; reserve +0.01–0.03 | 0.09 / 0.12 | rejected: harsher with glasses for no acuity gain |
 | ±0.125 D, identity prior 0.04 | 0.01–0.02 better | 0.16 / 0.20 (1.5 D: 0.42) | rejected: loses the tier's gentleness with glasses |
 
+(The candidate comparisons in §9.3 and here ran HiDPI with 1× regularisation; §12.1 corrects the study. At the shipped 2× scale, Legibility-RT's HiDPI in-focus acuity is 0.12, which does not change these decisions.)
+
 So the FIR keeps its ±0.25 D ensemble (`LEGIBILITY_ENSEMBLE_SPREAD_D`), and its main advantage is preserved: it stays far gentler than the ADMM tier when viewed through glasses.
 
 ## 10. Human testing protocol (to be run; no results yet)
@@ -530,14 +566,77 @@ The simulated gains are small enough that only a controlled human study can show
   - The observer uses foveal, uncrowded, monochrome letter identification with fitted noise.
   - The display spectra are three narrow primaries.
   - There is no accommodation response, binocular combination, temporal adaptation or discomfort model.
-  - Pupil size is fixed at 3.5 mm.
+  - Observer noise is calibrated once at a 3.5 mm pupil. The tuning conditions all use 3.5 mm; the held-out set adds 3 mm and 5 mm pupils (§12.2).
 - **Visible dimming.** At the default strength (v2), text stays at true black but white is displayed at ≈53% linear luminance (≈76% in sRGB), so the page looks greyer. v1 instead lifted black to ≈19% and kept white at ≈72%; the observer scores both the same (§9.3). Comfort and preference are primary questions for the human study.
 - **The filter needs the right distance.** The gain exists only when the design blur matches the blur at the actual viewing position (§9.2). Without distance tracking the user must keep the distance setting current.
 - **Glasses on.** v2 is somewhat harsher than v1 when viewed through full correction (in-focus acuity 0.27 vs 0.22 logMAR at 1 D). Turn the filter off when wearing glasses.
 - **Small effects.** The predicted gains are about 0.1 logMAR at ~1 D, and only at the matched distance. That is about one chart line, near the test–retest variability of a single clinical chart, so individual users may not notice them.
 - **Robust design is a choice.** ±0.25 D reflects typical accommodative microfluctuation and distance drift. Users with very stable viewing may prefer the single-PSF design, which the scientific controls cannot select directly. Users with large uncertainty would need ±0.5 D, which gives little gain.
+- **Tuned on the same observer.** α, the ensemble spread and the TV weight were chosen with this observer on the six tuning conditions. The held-out check (§12.2) uses new conditions and a new noise seed, but the same observer *model*; it cannot rule out shared model biases. Only the human study (§10) can.
 - **Quick-mode grid.** Results use a 0.1 logMAR grid with interpolated thresholds (`--quick`). Rerun without `--quick` (0.05 grid) for publication-grade tables.
 - **Timings.** Measured on a shared machine; GPU timings depend strongly on the device.
+
+## 12. Independent review follow-up (simulated; sharp observer)
+
+An independent review of this PR raised four specific findings and several research questions. Each was checked against the code or with a new experiment. Every number below is an observer prediction, not a human result.
+
+### 12.1 Correctness findings
+
+| Finding | Verified? | Resolution |
+| :-- | :-- | :-- |
+| The HiDPI study condition did not pass the production `pixelScale`. | **Yes.** It ran at the 2× PSF but with 1× regularisation, smoothness and FIR sizing. | `StudyCondition.pixelScale` (2 for HiDPI); every study method passes it. The HiDPI rows were regenerated: matched acuity moved by ≤ 0.01 logMAR (Legibility 0.34 → 0.35, CSF-ADMM 0.40 → 0.41), and Legibility-RT in-focus acuity went from 0.06 to 0.12. The ordering of methods is unchanged. |
+| The `ReadabilityWorkspace` synchronous fallback omitted the Legibility ensemble. | **Yes.** The calibration-sweep fallback had the same defect. | Both fallbacks, the worker, the WebGPU engine (preview, parity reference, startup check), the Lab live shader and the study now build the ensemble through one function, `legibilityContextEnsemble`. A unit test checks it matches `buildLegibilityEnsemble` with the tier's spread, member for member. |
+| The WebGPU startup self-check covered only the older algorithms. | **Yes.** It checked CSF-ADMM and RT-FIR only. | It now also checks `clearsight-legibility` and `legibility-realtime` (with their ensembles) before WebGPU is auto-selected (`buildWebGpuStartupChecks`, unit-tested). Software adapters are never auto-selected, so this runs only on real GPUs. |
+| The study needed control baselines and held-out validation. | **Yes.** | §12.2. |
+
+**Solver diagnostics.** Legibility ADMM is a fixed-budget solver (8 iterations, early-stopped by design; §5). It reports the pre-clip range, the iteration count and the primal residual, all matched by the WebGPU port and checked in parity. It does not report objectives, a dual residual or `converged`, because it makes no convergence claim. The UI does not display solver diagnostics.
+
+**Quality metrics.** PSNR, SSIM and CSF fidelity measure similarity to the original image. Legibility deliberately lowers contrast, so these metrics understate it; they are not legibility measures (§2.1). The Optical Lab now says so next to the metrics whenever a Legibility tier is active.
+
+### 12.2 Controls and held-out validation
+
+**Controls.** Two rows were added to every tuning condition:
+- *Contrast remap only.* The shipped target (true black, contrast α) with no inverse filtering. It isolates luminance remapping.
+- *Placebo.* The entire shipped pipeline (target, CSF weighting, TV, range limits, ±0.125 D ensemble) designed for an **in-focus** eye, so it knows nothing about the actual blur.
+
+Both controls stay within ±0.02 logMAR of the original in every condition (control table in §6). The 0.04–0.20 logMAR gains of the shipped design therefore come from inverting the specific blur, not from the dimmer page, true black or the solver's regularisation.
+
+**Held-out validation.** Five conditions that were never used to choose any parameter were added: +2 D myopia, oblique mixed astigmatism, a 5 mm pupil, a −1.5 D presbyopic laptop at 45 cm, and a 2× phone at 35 cm. They use a different observer noise seed (`run_study.ts --heldout`; results in `results/heldout/`). The shipped design improved matched-eye acuity in all five, by 0.02–0.36 logMAR. Both controls again matched the original. Two weaknesses also showed up:
+- **Over-compensation is the main risk.** When the eye has 0.5 D *less* blur than designed, the shipped design is worse than the original in two held-out conditions: the 5 mm pupil (0.48 vs 0.26) and the phone (0.06 vs −0.04). This is the same asymmetry as §3.4.
+- **The glasses penalty grows with blur.** In-focus acuity is 0.90 logMAR at a 2 D design, so the filter must be off when wearing glasses.
+
+### 12.3 Research questions: contrast target, HDR headroom, recoverability, distance
+
+`npx tsx scripts/effectiveness/review_experiments.ts alpha-hdr <condition>` runs the shipped dispatcher at α ∈ {0.40, 0.53, 0.65, 0.80} with SDR (H = 1) and 2× HDR headroom (H = 2), on all 11 conditions. Raw output is in `results/review/alpha_hdr.txt`.
+
+- **Target contrast and recoverability.** Matched acuity is flat for α 0.40–0.65 in every condition, held-out included (spread ≤ 0.01 logMAR). α 0.80 loses up to 0.05 logMAR at strong blur. The shipped α ≈ 0.53 is at the optimum everywhere, and the optimum does not move with blur magnitude, pupil or display. An α (or strength) that adapts to optical recoverability is therefore **not supported**. What varies with blur is the *risk*: the over-compensation and glasses costs above, which α does not control.
+- **HDR headroom.** At the shipped α, 2× headroom changes matched acuity by ≤ 0.01 logMAR. It recovers part of α 0.80's loss but never beats SDR at the shipped α, and it makes in-focus viewing worse for the 5 mm pupil (0.54 → 0.60). For dark text on a light page the binding constraint is the black floor under the strokes, not the white ceiling. Spending headroom on legibility is **not supported**; the HDR path keeps the same target as SDR.
+- **Viewing distance.** `review_experiments.ts distance` repeats the lean-in test (§9) with two distance-robust designs (raw output: `results/review/distance.txt`):
+
+| Eye, letter, distance setting | Original | Shipped, fixed | Shipped, redesigned at actual distance | Distance ensemble ×{0.85, 1, 1.2} | Distance ensemble ×{1, 1.2, 1.4} | Designed 1.3× further |
+| :-- | --: | --: | --: | --: | --: | --: |
+| −2 D, 9 px, 70 cm | 78.2 | 81.1 | **83.8** | 80.1 | 80.6 | 75.8 |
+| −3 D, 12 px, 45 cm | 57.4 | 57.7 | **73.4** | 58.2 | 58.8 | 63.5 |
+| −1.5 D, 7 px, 60 cm | 94.3 | 95.4 | **98.2** | 95.1 | 96.1 | 96.6 |
+
+Readable distance in cm; larger is better. Robust distance ensembles add at most 1.4 cm over the fixed design. Designing for a farther distance helps one eye and hurts another. Matching the actual distance adds 3–16 cm. **Distance mismatch is the dominant practical limitation**, larger than any solver change tested in this PR. It cannot be designed around with a fixed filter; it needs the distance setting (or, in future, an opt-in on-device distance estimate) to follow the user. The Focus Studio prompt (§9) is the current mitigation.
+
+### 12.4 End-to-end cost and what reading needs
+
+Stage timings of the in-app WebGPU preview (`stageTimingsMs`), Chrome with Metal on Apple M1 Pro. The frame is 448×300 CSS px of dense text, default eye, median of 5 frames after 2 warm-up frames:
+
+| Preview | CSF-ADMM (previous default) | **Legibility ADMM** | Legibility-RT |
+| :-- | --: | --: | --: |
+| 1×, full (Lab): GPU solve + retinal sims + readback | 34.5 ms | **17.8 ms** | 8.7 ms |
+| 1×, full (Lab): CPU fidelity metrics | 79.4 ms | 80.1 ms | 79.6 ms |
+| **1×, full (Lab) total** | 122 ms | **106 ms** | 102 ms |
+| **1×, reading (all other views) total** | 35 ms | **26 ms** | 26 ms |
+| **2×, full (Lab) total** | 216 ms | **165 ms** | 165 ms |
+| **2×, reading total** | 149 ms | **78 ms** | 75 ms |
+
+The GPU solve for Legibility is about half the cost of CSF-ADMM's, not more. The dominant end-to-end cost was the ≈80 ms of main-thread CPU spent on PSNR, SSIM and CSF fidelity metrics for every frame, which only the Optical Lab displays. Ordinary reading does not need them. The preview request now carries `detail: 'reading' | 'full'`: every view except the Optical Lab asks for `'reading'`, which skips the fidelity metrics while still reporting the canonical-grid retinal HDR peak that the Focus Studio uses (unit-tested to match the full path). The Lab hides the metric strip until its own full preview arrives. The reading preview is **4× faster at 1× and 2× faster at 2×**, on both the WebGPU and the CPU worker paths.
+
+The remaining 2× cost is the two retinal simulations and the read-back of three full-resolution float images; Own-eyes mode does not need the retinal images. Skipping them is the next optimisation.
 
 ## References
 

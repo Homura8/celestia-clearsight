@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlgorithmId, AlgorithmParams, runAlgorithm } from '../../algorithms';
+import { AlgorithmId, AlgorithmParams, legibilityContextEnsemble, runAlgorithm } from '../../algorithms';
 import {
   computeMnreadMetrics,
   logMarToSnellen,
@@ -189,7 +189,12 @@ function applyAlgorithmToCanvas(
   const out = runAlgorithm(
     algId,
     linear,
-    { psf, luminanceCdM2: config.displayLuminanceCdM2 },
+    // Same context as the worker's filter-stimulus path (incl. the Legibility design ensemble)
+    {
+      psf,
+      luminanceCdM2: config.displayLuminanceCdM2,
+      psfEnsemble: legibilityContextEnsemble(algId, config, 65, psf),
+    },
     { ...algoParams, admmIterations: Math.min(10, algoParams.admmIterations) }
   );
   const rgba = linearRgbToRgba(out.displayed);

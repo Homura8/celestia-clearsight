@@ -432,6 +432,45 @@ export function evaluateCanonicalRetinalMetrics(
   );
 }
 
+/**
+ * Preview detail level. 'full' evaluates every canonical retinal quality metric (Optical Lab);
+ * 'reading' (consumer views) reports only what those views show: compute time, clipped fraction and
+ * the canonical-grid retinal HDR peak / fraction. Fidelity fields are NaN and must not be displayed.
+ */
+export type PreviewDetail = 'full' | 'reading';
+
+/** Reading-detail metrics: same canonical-grid retinal HDR peak as evaluateCanonicalRetinalMetrics, no fidelity scores. */
+export function evaluateReadingRetinalMetrics(
+  simulatedRetinalLinear: LinearRgbImage,
+  renderScale: number,
+  clippedDisplayedFraction: number,
+  computeTimeMs: number
+): RetinalQualityMetrics {
+  const scale = Math.max(1, renderScale);
+  const ret =
+    scale > 1.001
+      ? resampleLinearToSize(
+          simulatedRetinalLinear,
+          Math.max(1, Math.round(simulatedRetinalLinear.width / scale)),
+          Math.max(1, Math.round(simulatedRetinalLinear.height / scale))
+        )
+      : simulatedRetinalLinear;
+  const hdr = computeLinearHdrStats(ret);
+  return {
+    psnrDb: NaN,
+    ssim: NaN,
+    csfWeightedError: NaN,
+    csfFidelityScore: NaN,
+    edgeSharpnessRatio: NaN,
+    contrastRetentionRatio: NaN,
+    ringingOvershootIndex: NaN,
+    clippedDisplayedFraction,
+    computeTimeMs,
+    retinalPeakRadiance: hdr.peakRadiance,
+    retinalHdrFraction: hdr.hdrPixelFraction,
+  };
+}
+
 export interface SensitivityPoint {
   deltaLabel: string;
   deltaValue: number;

@@ -4,6 +4,7 @@ import {
   compactKernelAffine,
   buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
+  legibilityContextEnsemble,
   DEFAULT_ALGORITHM_PARAMS,
   legibilityTargetContrast,
   runAlgorithm,
@@ -25,8 +26,12 @@ import {
   thresholdFromPsychometric,
 } from '../src/metrics/letterAcuity';
 import { LEGIBILITY_LOWER_HEADROOM_FRACTION, legibilitySpreadD } from '../src/algorithms/legibility';
-import { evaluateWebGpuParityResult, WEBGPU_SUPPORTED_ALGORITHMS } from '../src/gpu/webgpuOpticalEngine';
-import { evaluateCanonicalRetinalMetrics } from '../src/metrics/metrics';
+import {
+  buildWebGpuStartupChecks,
+  evaluateWebGpuParityResult,
+  WEBGPU_SUPPORTED_ALGORITHMS,
+} from '../src/gpu/webgpuOpticalEngine';
+import { evaluateCanonicalRetinalMetrics, evaluateReadingRetinalMetrics } from '../src/metrics/metrics';
 import {
   linearRgbToRgba,
   buildCalibrationConfigForResidual,
@@ -422,5 +427,51 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     expect(inkNearBlack / inkN).toBeGreaterThan(0.5);
     expect(planeStats(out.displayed.r, out.displayed.g, out.displayed.b).min).toBe(0);
     expect(countMismatches(out.displayed.r, out.displayed.g)).toBe(0);
+  });
+
+  it('builds the same Legibility design ensemble on every execution path (worker, GPU, UI fallbacks, study)', () => {
+    for (const id of ['clearsight-legibility', 'legibility-realtime'] as const) {
+      const viaHelper = legibilityContextEnsemble(id, myopic1D, 65, psf)!;
+      const reference = buildLegibilityEnsemble(myopic1D, 65, psf, legibilitySpreadD(id));
+      expect(viaHelper.length).toBe(3);
+      expect(viaHelper[1].psf).toBe(psf);
+      for (let m = 0; m < 3; m++) {
+        expect(viaHelper[m].weight).toBe(reference[m].weight);
+        expect(countMismatches(viaHelper[m].psf.luminancePsf, reference[m].psf.luminancePsf)).toBe(0);
+      }
+    }
+    // Every other algorithm runs without an ensemble
+    expect(legibilityContextEnsemble('csf-perceptual-admm', myopic1D, 65, psf)).toBeUndefined();
+    expect(legibilityContextEnsemble('realtime-fir', myopic1D, 65, psf)).toBeUndefined();
+  });
+
+  it('verifies both default Legibility paths in the WebGPU startup self-check', () => {
+    const ids = buildWebGpuStartupChecks().map((c) => c.algorithmId);
+    expect(ids).toContain('clearsight-legibility');
+    expect(ids).toContain('legibility-realtime');
+    for (const id of ids) expect(WEBGPU_SUPPORTED_ALGORITHMS.has(id)).toBe(true);
+  });
+
+  it('reading-detail previews skip fidelity metrics but report the same canonical retinal HDR peak', () => {
+    const w = 64;
+    const h = 48;
+    for (const scale of [1, 2]) {
+      const W = w * scale;
+      const H = h * scale;
+      const mk = (f: (i: number) => number) => {
+        const p = new Float32Array(W * H);
+        for (let i = 0; i < p.length; i++) p[i] = f(i);
+        return p;
+      };
+      const ref = { width: W, height: H, r: mk((i) => (i % 7 < 3 ? 0 : 1)), g: mk((i) => (i % 7 < 3 ? 0 : 1)), b: mk((i) => (i % 7 < 3 ? 0 : 1)) };
+      const ret = { width: W, height: H, r: mk((i) => 0.2 + 1.4 * ((i * 37) % 101) / 101), g: mk(() => 0.5), b: mk(() => 0.5) };
+      const full = evaluateCanonicalRetinalMetrics(ref, ret, psf, psf, scale, 180, 0.1, 5);
+      const reading = evaluateReadingRetinalMetrics(ret, scale, 0.1, 5);
+      expect(reading.retinalPeakRadiance).toBe(full.retinalPeakRadiance);
+      expect(reading.retinalHdrFraction).toBe(full.retinalHdrFraction);
+      expect(reading.clippedDisplayedFraction).toBe(0.1);
+      expect(reading.computeTimeMs).toBe(5);
+      expect(Number.isNaN(reading.ssim) && Number.isNaN(reading.psnrDb) && Number.isNaN(reading.csfFidelityScore)).toBe(true);
+    }
   });
 });

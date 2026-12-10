@@ -39,3 +39,36 @@ for (const id of order) {
     `| ${d.condition.label} | ${col((r) => r.acuity.matched.sharp)} | ${col((r) => r.acuity['-0.5'].sharp)} | ${col((r) => r.acuity.focus.sharp)} | ${col((r) => r.reserve[s1].matched.sharp)} | ${rows[1].chromaP99.toFixed(3)} |`
   );
 }
+
+// Control baselines (tuning conditions): is the gain optical compensation or luminance remapping?
+const controls = ['Original', 'ClearSight Legibility (shipped, 8 it)', 'Control: contrast remap only (no inverse)', 'Control: Legibility designed for in-focus eye (placebo)'];
+console.log('\n#### Control baselines (sharp observer, matched eye)\n');
+console.log('| Condition | Original | **Legibility (shipped)** | Contrast remap only | Placebo: designed for in-focus eye |');
+console.log('| :-- | --: | --: | --: | --: |');
+for (const id of order) {
+  const file = path.join(dir, `${id}.json`);
+  if (!fs.existsSync(file)) continue;
+  const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const rows = controls.map((m) => d.results.find((r: { method: string }) => r.method === m));
+  if (rows.some((r) => !r)) continue;
+  console.log(`| ${d.condition.label} | ${rows.map((r, i) => (i === 1 ? `**${r.acuity.matched.sharp.toFixed(2)}**` : r.acuity.matched.sharp.toFixed(2))).join(' | ')} |`);
+}
+
+// Held-out validation: conditions and observer seed never used to choose any Legibility parameter.
+const hoDir = path.join(dir, 'heldout');
+if (fs.existsSync(hoDir)) {
+  const ho = ['Original', 'CSF-ADMM (current default)', 'ClearSight Legibility (shipped, 8 it)', 'Legibility-RT FIR (shipped)', 'Control: contrast remap only (no inverse)', 'Control: Legibility designed for in-focus eye (placebo)'];
+  console.log('\n#### Held-out validation (sharp observer; matched / −0.5 D / in focus)\n');
+  console.log('| Held-out condition | Original | CSF-ADMM | **Legibility** | Legibility-RT | Contrast remap | Placebo |');
+  console.log('| :-- | :-- | :-- | :-- | :-- | :-- | :-- |');
+  for (const f of fs.readdirSync(hoDir).filter((x) => x.endsWith('.json')).sort()) {
+    const d = JSON.parse(fs.readFileSync(path.join(hoDir, f), 'utf8'));
+    const rows = ho.map((m) => d.results.find((r: { method: string }) => r.method === m));
+    if (rows.some((r) => !r)) continue;
+    const cell = (r: any, i: number) => {
+      const t = `${r.acuity.matched.sharp.toFixed(2)} / ${r.acuity['-0.5'].sharp.toFixed(2)} / ${r.acuity.focus.sharp.toFixed(2)}`;
+      return i === 2 ? `**${t}**` : t;
+    };
+    console.log(`| ${d.condition.label.replace(/^Held-out: /, '')} | ${rows.map(cell).join(' | ')} |`);
+  }
+}
