@@ -3,6 +3,7 @@ import { generatePsf } from '../optics/psf';
 import { OpticalConfig, PsfResult } from '../optics/types';
 import { PsfEnsembleMember, runLegibilityAdmm } from './legibilityAdmm';
 import { buildLegibilityRealtimeKernel, resolveLegibilityFirSize } from './legibilityRealtime';
+import { LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
 import { applyCompactKernel } from './realtimeKernel';
 import { AlgorithmParams, AlgorithmResult, PrecompensationContext } from './types';
 
@@ -23,11 +24,7 @@ export const LEGIBILITY_ADMM_SPREAD_D = 0.125;
 /** Total-variation weight of the default Legibility ADMM (lower = crisper strokes; §9). */
 export const LEGIBILITY_TV_WEIGHT = 0.001;
 
-/**
- * Share of the (1 − α) display headroom placed below black in the default Legibility ADMM.
- * 0 keeps text black at true display black (deep blacks); the study found no legibility cost (§9).
- */
-export const LEGIBILITY_LOWER_HEADROOM_FRACTION = 0;
+export { LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
 
 /** Design-ensemble half-width used by each Legibility tier. */
 export function legibilitySpreadD(algorithmId: 'clearsight-legibility' | 'legibility-realtime'): number {

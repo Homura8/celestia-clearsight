@@ -2,11 +2,14 @@
  * Compare Legibility ADMM design candidates under the full study views (matched, ±0.25/±0.5 D mismatch,
  * in-focus "with glasses") for one condition. Used to choose the deep-black / distance-matched redesign.
  *
- *   npx tsx scripts/effectiveness/candidates.ts <conditionId>
+ *   npx tsx scripts/effectiveness/candidates.ts <conditionId> [--rt]
+ *
+ * --rt compares Legibility-RT FIR (single-pass tier) variants instead of ADMM variants.
  */
 import { runLegibilityAdmm, type PsfEnsembleMember } from '../../src/algorithms/legibilityAdmm';
 import { legibilityTargetContrast } from '../../src/algorithms/legibility';
-import { DEFAULT_ALGORITHM_PARAMS } from '../../src/algorithms';
+import { applyCompactKernel, DEFAULT_ALGORITHM_PARAMS } from '../../src/algorithms';
+import { designLegibilityCompactKernel, resolveLegibilityFirSize } from '../../src/algorithms/legibilityRealtime';
 import { DEFAULT_OPTICAL_CONFIG, type OpticalConfig, type PsfResult } from '../../src/optics';
 import { calibrateNoise, computeSignals, configForResidual, legibilityReserveLog10, logMarGrid, psfFor, thresholdFromSignals, type MethodFn } from './harness';
 import { CONDITIONS } from './run_study';
@@ -43,7 +46,33 @@ const cand = (lowFrac: number, spread: number, tv: number): MethodFn => (src, ps
     iterations: 8,
     ensemble: spread > 0 ? ([-spread, 0, spread].map((d) => ({ psf: P(d), weight: 1 })) as PsfEnsembleMember[]) : undefined,
   }).displayed;
-const methods: Array<[string, MethodFn]> = [
+const rt = (opts: { spread: number; legacy?: boolean; mu?: number; smooth?: number }): MethodFn => (src, psf) =>
+  applyCompactKernel(
+    src,
+    designLegibilityCompactKernel(
+      psf,
+      {
+        targetContrast: alpha,
+        luminanceCdM2: 180,
+        legacyHeadroom: opts.legacy,
+        identityPrior: opts.mu,
+        smoothness: opts.smooth,
+        ensemble: opts.spread > 0 ? ([-opts.spread, 0, opts.spread].map((d) => ({ psf: P(d), weight: 1 })) as PsfEnsembleMember[]) : undefined,
+      },
+      resolveLegibilityFirSize(psf)
+    ),
+    performance.now(),
+    'legibility-realtime'
+  ).displayed;
+const rtMethods: Array<[string, MethodFn]> = [
+  ['Original', (s) => s],
+  ['RT v1 legacy spr.25', rt({ spread: 0.25, legacy: true })],
+  ['RT lo0 spr.25', rt({ spread: 0.25 })],
+  ['RT lo0 spr.125', rt({ spread: 0.125 })],
+  ['RT lo0 spr.125 mu.04', rt({ spread: 0.125, mu: 0.04 })],
+  ['RT lo0 spr.125 mu.04 sm.005', rt({ spread: 0.125, mu: 0.04, smooth: 0.005 })],
+];
+const admmMethods: Array<[string, MethodFn]> = [
   ['Original', (s) => s],
   ['A shipped low.4 spr.25 tv.004', cand(0.4, 0.25, 0.004)],
   ['B low0 spr.125 tv.001', cand(0, 0.125, 0.001)],
@@ -52,6 +81,7 @@ const methods: Array<[string, MethodFn]> = [
   ['E low0 spr.25 tv.001', cand(0, 0.25, 0.001)],
   ['F low0 spr.25 tv.004', cand(0, 0.25, 0.004)],
 ];
+const methods = process.argv.includes('--rt') ? rtMethods : admmMethods;
 const grid = logMarGrid(-0.1, 1.3, 0.05);
 let reserveLm = 0;
 const rows: Record<string, unknown>[] = [];

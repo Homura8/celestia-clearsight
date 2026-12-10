@@ -3,6 +3,7 @@ import { fft2d, fftShift2d, nextPowerOfTwo } from '../optics/fft';
 import { PsfResult } from '../optics/types';
 import { kernelToOtf } from './linearConvolve';
 import { PsfEnsembleMember } from './legibilityAdmm';
+import { LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
 import { CompactInverseKernel } from './realtimeKernel';
 
 export interface LegibilityKernelOptions {
@@ -17,6 +18,13 @@ export interface LegibilityKernelOptions {
   /** Discrete-Laplacian smoothness at 1x CSS scale. */
   smoothness?: number;
   csfFloor?: number;
+  /**
+   * Share of (1 − α) placed below black: lo = fraction · (1 − α). Defaults to the shared v2 value
+   * (0, true black). `undefined` with `legacyHeadroom` reproduces the v1 headroom contract.
+   */
+  lowerHeadroomFraction?: number;
+  /** v1 compatibility: express the target through the legacy headroom contract (lo ≈ 0.39 (1 − α)). */
+  legacyHeadroom?: boolean;
 }
 
 /**
@@ -26,9 +34,9 @@ export interface LegibilityKernelOptions {
  *
  * The SAME kernel is used for R, G and B, so achromatic text stays exactly achromatic, and the
  * kernel is returned as a CompactInverseKernel so the existing single-pass WebGL2 shader, WebGPU
- * realtime-FIR pipeline and CPU reference run it unchanged. The target-contrast mapping
- *   out = lo + alpha * (G * src),  lo = 0.4 (1 - alpha)
- * is expressed through the kernel's headroom h = (1 - alpha) / 1.65 (cLow = 0.65 h, cSpan = 1 - 1.65 h).
+ * realtime-FIR pipeline and CPU reference run it unchanged. The target-contrast mapping is the same
+ * as the ADMM tier's, carried as an explicit display affine on every backend:
+ *   out = lo + alpha * (G * src),  lo = LEGIBILITY_LOWER_HEADROOM_FRACTION · (1 - alpha)  (v2: 0, true black)
  */
 export function designLegibilityCompactKernel(
   psf: PsfResult,
@@ -103,15 +111,18 @@ export function designLegibilityCompactKernel(
   }
   fir[halfFir * oddSize + halfFir] += 1 - sum;
 
-  // headroom h with cLow = 0.65 h and cSpan = 1 - topReserve - cLow, topReserve = max(0, h - (H - 1)).
-  // SDR: cSpan = 1 - 1.65 h = alpha  =>  h = (1 - alpha) / 1.65.
-  const headroom = (1 - alpha) / 1.65;
+  if (opts.legacyHeadroom) {
+    // v1: headroom h with cLow = 0.65 h and cSpan = 1 - topReserve - cLow; SDR: h = (1 - alpha) / 1.65.
+    return { size: oddSize, channels: [fir, fir, fir], headroom: (1 - alpha) / 1.65, maxRadiance: maxVal, isIdentity: false };
+  }
+  const lowFrac = Math.max(0, Math.min(1, opts.lowerHeadroomFraction ?? LEGIBILITY_LOWER_HEADROOM_FRACTION));
   return {
     size: oddSize,
     channels: [fir, fir, fir],
-    headroom,
+    headroom: 1 - alpha,
     maxRadiance: maxVal,
     isIdentity: false,
+    affine: { cLow: lowFrac * (1 - alpha), cSpan: alpha },
   };
 }
 

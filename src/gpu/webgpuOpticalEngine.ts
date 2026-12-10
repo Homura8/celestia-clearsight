@@ -26,6 +26,7 @@ import {
   createPaddedWorkspace,
   buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
+  compactKernelAffine,
   designCompactInverseKernel,
   LEGIBILITY_ADMM_ITERATIONS,
   LEGIBILITY_ADMM_SPREAD_D,
@@ -2808,9 +2809,7 @@ export class WebGpuOpticalEngine {
         this.device.queue.writeBuffer(fkBuf, 0, fkFlat);
         temps.push(fkBuf);
 
-        const cLow = compact.headroom * 0.65;
-        const topReserve = Math.max(0, compact.headroom - (maxVal - 1.0));
-        const cSpan = 1.0 - topReserve - cLow;
+        const { cLow, cSpan } = compactKernelAffine(compact, maxVal);
         const firData = new ArrayBuffer(32);
         new Uint32Array(firData).set([width, height, compact.size, compact.isIdentity ? 1 : 0]);
         new Float32Array(firData, 16).set([cLow, cSpan, maxVal, 0]);

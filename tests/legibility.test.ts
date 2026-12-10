@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyCompactKernel,
+  compactKernelAffine,
   buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
   DEFAULT_ALGORITHM_PARAMS,
@@ -386,5 +387,40 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     expect(inkN).toBeGreaterThan(100);
     expect(inkNearBlack / inkN).toBeGreaterThan(0.5);
     expect(planeStats(out.displayed.r).min).toBe(0);
+  });
+
+  it('runs Legibility-RT v2 at true black through one explicit display affine shared by every backend', () => {
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf, legibilitySpreadD('legibility-realtime'));
+    const firSize = resolveLegibilityFirSize(psf);
+    const alpha = legibilityTargetContrast(0.78);
+    for (const maxRadiance of [1, 2]) {
+      const k = buildLegibilityRealtimeKernel(psf, 0.78, 180, ensemble, maxRadiance, 1, firSize);
+      // out = 0 + alpha * (K * src): same target mapping as the ADMM tier, independent of HDR headroom
+      expect(k.affine?.cLow).toBe(0);
+      expect(k.affine?.cSpan).toBeCloseTo(alpha, 12);
+      expect(compactKernelAffine(k, maxRadiance)).toEqual(k.affine);
+    }
+    // Legacy contract (RT-FIR and kernels without an affine) is unchanged: cLow = 0.65 h, cSpan = 1 - h - cLow in SDR
+    expect(compactKernelAffine({ headroom: 0.1 }, 1)).toEqual({ cLow: 0.065, cSpan: 1 - 0.1 - 0.065 });
+    expect(compactKernelAffine({ headroom: 0.1 }, 2).cSpan).toBeCloseTo(1 - 0.065, 12);
+    // Identity at strength 0 stays bit-exact
+    const id = buildLegibilityRealtimeKernel(psf, 0, 180, ensemble, 1, 1, firSize);
+    expect(compactKernelAffine(id, 1)).toEqual({ cLow: 0, cSpan: 1 });
+
+    // Letter interiors stay at true black on the CPU reference (no lifted grey floor)
+    const chart = buildLetterChart(14, psf.size);
+    const out = runAlgorithm('legibility-realtime', chart.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble });
+    let inkN = 0;
+    let inkNearBlack = 0;
+    for (let i = 0; i < chart.image.r.length; i++) {
+      if (chart.image.r[i] === 0) {
+        inkN++;
+        if (out.displayed.r[i] <= 2 / 255) inkNearBlack++;
+      }
+    }
+    expect(inkN).toBeGreaterThan(100);
+    expect(inkNearBlack / inkN).toBeGreaterThan(0.5);
+    expect(planeStats(out.displayed.r, out.displayed.g, out.displayed.b).min).toBe(0);
+    expect(countMismatches(out.displayed.r, out.displayed.g)).toBe(0);
   });
 });
