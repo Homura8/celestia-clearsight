@@ -48,7 +48,7 @@ test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
     expect(parityText).toContain('CSF-ADMM Strength 0 Identity: disp err 0/255');
     expect(parityText).toContain('TV-ADMM SDR 1× + Diagnostics');
     expect(parityText).toContain('RT-FIR Asymmetric Coma HiDPI 2×');
-    expect(parityText).toContain('Legibility ADMM ±0.25 D Ensemble 1×');
+    expect(parityText).toContain('Legibility ADMM ±0.125 D Ensemble 1×');
     expect(parityText).toContain('Legibility ADMM HiDPI 2×');
     expect(parityText).toContain('Legibility ADMM HDR 2× (low strength blend)');
     expect(parityText).toContain('Legibility-RT Polychromatic ±0.25 D Ensemble 1×');

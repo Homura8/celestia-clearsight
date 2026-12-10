@@ -732,12 +732,24 @@ main:focus {
 /* ============================================================================
    Consumer Focus Studio (Homepage Beat 2)
    ============================================================================ */
+/* The studio gets a wider track than prose sections so both 1:1 previews can sit side by side on
+   wide windows (>= STUDIO_SIDE_BY_SIDE_MIN_WIDTH in ExperienceHome.tsx). */
+.celestia-section.studio-section {
+  max-width: 1440px;
+  padding-top: var(--space-10);
+  padding-bottom: var(--space-10);
+}
+
+.studio-section .section-head {
+  margin-bottom: var(--space-5);
+}
+
 .studio-shell {
   border-radius: var(--radius-xl);
-  padding: var(--space-7);
+  padding: var(--space-5);
   display: grid;
-  grid-template-columns: minmax(290px, 370px) minmax(0, 1fr);
-  gap: var(--space-7);
+  grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
+  gap: var(--space-5);
   align-items: start;
 }
 
@@ -999,8 +1011,38 @@ input[type='range']::-moz-range-thumb {
 .studio-stage {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   min-width: 0;
+}
+
+/* Desktop: keep the live preview and its quick controls in view while the controls column scrolls */
+@media (min-width: 1081px) and (min-height: 640px) {
+  .studio-stage {
+    position: sticky;
+    top: calc(var(--nav-height) + var(--space-4));
+  }
+}
+
+.stage-quick-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-quiet);
+  border: 1px solid var(--line);
+}
+
+.stage-quick-controls .studio-distance-hint {
+  grid-column: 1 / -1;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+@media (max-width: 560px) {
+  .stage-quick-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .stage-topbar {
@@ -1011,16 +1053,10 @@ input[type='range']::-moz-range-thumb {
   flex-wrap: wrap;
 }
 
+/* Filtered / Original / Both toggle, inline in the stage top bar */
 .mobile-compare-bar {
-  display: none;
+  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-quiet);
-  border: 1px solid var(--line);
 }
 
 .mobile-compare-label {
@@ -1067,21 +1103,35 @@ input[type='range']::-moz-range-thumb {
   resize: vertical;
 }
 
+/* Side by side when both 1:1 figures fit, stacked otherwise (never scaled: canvases stay 1:1) */
 .home-direct-pair {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.home-direct-pair > .stage-figure {
+  flex: 1 1 100%;
+}
+
+@media (min-width: 1081px) {
+  /* basis 0 + a 1:1-canvas min-width: wrap only when two 448 px canvases cannot sit side by side */
+  .home-direct-pair > .stage-figure {
+    flex: 1 1 0;
+    min-width: calc(448px + 2 * var(--space-3) + 4px);
+  }
 }
 
 .stage-figure {
   margin: 0;
-  padding: var(--space-4);
+  padding: var(--space-2) var(--space-3) var(--space-3);
   border-radius: var(--radius-lg);
   background: var(--surface-quiet);
   border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
 }
 
@@ -1096,6 +1146,21 @@ input[type='range']::-moz-range-thumb {
   gap: 8px;
   flex-wrap: wrap;
   font-size: 0.875rem;
+}
+
+@media (min-width: 1081px) {
+  /* One caption line on desktop so side-by-side 1:1 canvases start at the same height */
+  .stage-figure figcaption {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .stage-figure figcaption > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .quiet-tag {
@@ -2971,10 +3036,6 @@ input[type='range']::-moz-range-thumb {
 
   .studio-stage {
     order: -1;
-  }
-
-  .mobile-compare-bar {
-    display: flex;
   }
 
   .gallery-grid-3 {

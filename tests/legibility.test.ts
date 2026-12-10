@@ -23,6 +23,7 @@ import {
   SLOAN_LETTERS,
   thresholdFromPsychometric,
 } from '../src/metrics/letterAcuity';
+import { LEGIBILITY_LOWER_HEADROOM_FRACTION, legibilitySpreadD } from '../src/algorithms/legibility';
 import { evaluateWebGpuParityResult, WEBGPU_SUPPORTED_ALGORITHMS } from '../src/gpu/webgpuOpticalEngine';
 import { evaluateCanonicalRetinalMetrics } from '../src/metrics/metrics';
 import {
@@ -351,5 +352,26 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes(cpuOut.primalResidual) } as never).passed).toBe(true);
     expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes(undefined) } as never).diagnosticsMatch).toBe(false);
     expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes((cpuOut.primalResidual ?? 0) + 0.05) } as never).passed).toBe(false);
+  });
+
+  it('keeps default Legibility text at true display black with a ±0.125 D ADMM ensemble', () => {
+    expect(LEGIBILITY_LOWER_HEADROOM_FRACTION).toBe(0);
+    expect(legibilitySpreadD('clearsight-legibility')).toBe(0.125);
+    expect(legibilitySpreadD('legibility-realtime')).toBe(0.25);
+    const chart = buildLetterChart(14, psf.size);
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf, legibilitySpreadD('clearsight-legibility'));
+    const out = runAlgorithm('clearsight-legibility', chart.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble });
+    // Letter interiors (source ink = 0) must stay at (or within 2/255 of) true black: no lifted grey floor.
+    let inkN = 0;
+    let inkNearBlack = 0;
+    for (let i = 0; i < chart.image.r.length; i++) {
+      if (chart.image.r[i] === 0) {
+        inkN++;
+        if (out.displayed.r[i] <= 2 / 255) inkNearBlack++;
+      }
+    }
+    expect(inkN).toBeGreaterThan(100);
+    expect(inkNearBlack / inkN).toBeGreaterThan(0.5);
+    expect(planeStats(out.displayed.r).min).toBe(0);
   });
 });

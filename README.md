@@ -19,7 +19,7 @@ npm install
 # 2. Launch Celestia ClearSight (Consumer Experience + Optical Lab)
 npm run dev
 
-# 3. Run the analytical physics, scientific & letter-acuity observer regression unit tests (60 tests)
+# 3. Run the analytical physics, scientific & letter-acuity observer regression unit tests (61 tests)
 npm test
 
 # 4. Run the independent Python end-to-end cross-validation (22 checks: equations, 2D PSF, conv/adjoint, reflect-box projection, PGD vs ADMM)
@@ -58,7 +58,7 @@ npm run study:effectiveness -- desk-myopia-1.0 --quick
 
 ### 2. Pre-Compensation Algorithms & Fair Accessibility Baselines (`src/algorithms/`, `src/gpu/`)
 All methods output physically valid display signals strictly in linear `[0, 1]` and are evaluated through the **exact same optical forward PSF**:
-- **ClearSight Legibility (`clearsight-legibility`, default)**: Achromatic, contrast-targeted, defocus-robust bounded ADMM. It solves one luminance plane against the photopic luminance PSF, which is exact for grey output, so it adds **no colour fringes**. Its target is an attainable sharp-but-dimmer letter (`α = 1 − 0.6·strength`), and it minimises expected error over a ±0.25 D defocus ensemble at no extra per-iteration cost. It runs 8 iterations, costs ≈4× less CPU time than CSF-ADMM, and runs on the WebGPU compute engine (≈74 ms per 448×336 preview on an M1 Pro) with CPU-parity checks. It was chosen with a validated computational letter-acuity observer (see [docs/COMPENSATION_EFFECTIVENESS.md](docs/COMPENSATION_EFFECTIVENESS.md)).
+- **ClearSight Legibility (`clearsight-legibility`, default)**: Achromatic, contrast-targeted, defocus-robust bounded ADMM. It solves one luminance plane against the photopic luminance PSF, which is exact for grey output, so it adds **no colour fringes**. Its target is an attainable sharp letter on a dimmer page with text kept at true black (`α = 1 − 0.6·strength`), and it minimises expected error over a ±0.125 D defocus ensemble at no extra per-iteration cost. The simulated gain exists only when the viewing-distance setting matches where your eyes actually are, so the Focus Studio asks you to update it when you lean in. It runs 8 iterations, costs ≈4× less CPU time than CSF-ADMM, and runs on the WebGPU compute engine (≈74 ms per 448×336 preview on an M1 Pro) with CPU-parity checks. It was chosen with a validated computational letter-acuity observer (see [docs/COMPENSATION_EFFECTIVENESS.md](docs/COMPENSATION_EFFECTIVENESS.md)).
 - **ClearSight Legibility Real-Time (`legibility-realtime`)**: The same design in closed form, delivered as a blur-sized 15–29-tap single-pass FIR that is shared by R, G and B. It runs on the existing WebGL2 live shader and WebGPU FIR pipeline with GPU/CPU parity checks, and is markedly gentler than iterative solvers when viewed with glasses.
 - **ClearSight CSF-Weighted Bounded ADMM (`csf-perceptual-admm`, previous default)**: Convex ADMM over the reflect-consistent box set $\mathcal{C} = \{ R x : x \in [0, 1]^{W \times H} \}$ using exact Euclidean projection $\Pi_{\mathcal{C}}$, complete 2-block primal/dual residuals, Barten CSF weighting, polychromatic LCA, linear headroom budgeting, TV ringing control, and post-solve achromatic text chroma damping.
 - **Bounded TV-ADMM (`bounded-tv-admm`)**: Fast reflect-consistent Fourier ADMM adaptation inspired by Montalto et al. (2015) and PyOLimp HQS-PC (with solver & final-output objective and complete primal/dual residual tracking).
@@ -99,7 +99,7 @@ celestia-clearsight/
 ├── tests/
 │   ├── optics.test.ts   # Analytical optics, preset integrity, worker scheduling & calibration provenance (26 tests)
 │   ├── algorithms.test.ts # Algorithm physicality, convergence & psychophysics tests (22 tests)
-│   ├── legibility.test.ts # Letter-acuity observer + Legibility ADMM/FFT/real-time tier & GPU-parity regression tests (12 tests)
+│   ├── legibility.test.ts # Letter-acuity observer + Legibility ADMM/FFT/real-time tier & GPU-parity regression tests (13 tests)
 │   └── e2e/             # Automated Playwright browser regression suite (+ isolated WebGPU parity project)
 ├── scripts/
 │   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)

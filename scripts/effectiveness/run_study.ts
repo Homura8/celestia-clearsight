@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_ALGORITHM_PARAMS, runAlgorithm, type AlgorithmId } from '../../src/algorithms';
 import { runLegibilityAdmm, runLegibilityFilterFft, type PsfEnsembleMember } from '../../src/algorithms/legibilityAdmm';
-import { legibilityTargetContrast } from '../../src/algorithms/legibility';
+import { LEGIBILITY_ADMM_SPREAD_D, legibilityTargetContrast } from '../../src/algorithms/legibility';
 import { oklabChromaStats } from '../../src/metrics/letterAcuity';
 import { DEFAULT_OPTICAL_CONFIG, type OpticalConfig, type PsfResult } from '../../src/optics';
 import {
@@ -103,12 +103,18 @@ function main() {
       ensemble: ens ? ens.map(([d, w]): PsfEnsembleMember => ({ psf: P(d), weight: w })) : undefined,
     }).displayed;
   // Shipped configurations, exactly as the worker dispatches them (default strength → α = 1 − 0.6·s, ±0.25 D ensemble)
-  const prodEnsemble = (): PsfEnsembleMember[] => ENSEMBLE_25.map(([d, w]) => ({ psf: P(d), weight: w }));
+  const prodEnsemble = (spread = 0.25): PsfEnsembleMember[] => [-spread, 0, spread].map((d) => ({ psf: P(d), weight: 1 }));
   const prod = (aid: AlgorithmId): MethodFn => (src, psf) =>
-    runAlgorithm(aid, src, { psf, luminanceCdM2: 180, psfEnsemble: prodEnsemble() }, DEFAULT_ALGORITHM_PARAMS).displayed;
+    runAlgorithm(
+      aid,
+      src,
+      { psf, luminanceCdM2: 180, psfEnsemble: prodEnsemble(aid === 'clearsight-legibility' ? LEGIBILITY_ADMM_SPREAD_D : 0.25) },
+      DEFAULT_ALGORITHM_PARAMS
+    ).displayed;
   const prodAlpha = legibilityTargetContrast(DEFAULT_ALGORITHM_PARAMS.strength);
   const productionMethods: Array<[string, MethodFn]> = [
     ['ClearSight Legibility (shipped, 8 it)', prod('clearsight-legibility')],
+    ['Legibility v1 (black-lift, ±0.25 D, tv 0.004)', leg(prodAlpha, ENSEMBLE_25)],
     ['Legibility FFT filter (α0.53 ±0.25D)', (src, psf) =>
       runLegibilityFilterFft(src, psf, { targetContrast: prodAlpha, luminanceCdM2: 180, ensemble: prodEnsemble(), identityPrior: 0.08, smoothness: 0.01 }).displayed],
     ['Legibility-RT FIR (shipped)', prod('legibility-realtime')],
@@ -201,4 +207,4 @@ function main() {
   console.log(`done ${cond.id} in ${((performance.now() - t0) / 1000).toFixed(0)}s; noise=${JSON.stringify(OBSERVER_NOISE)}`);
 }
 
-main();
+if (import.meta.url === `file://${process.argv[1]}`) main();

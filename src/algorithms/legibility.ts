@@ -7,11 +7,32 @@ import { applyCompactKernel } from './realtimeKernel';
 import { AlgorithmParams, AlgorithmResult, PrecompensationContext } from './types';
 
 /**
- * Default defocus-uncertainty half-width (D) of the robust design ensemble.
+ * Defocus-uncertainty half-width (D) of the robust design ensemble for the real-time FIR tier.
  * ±0.25 D covers typical accommodation microfluctuation (~0.1–0.3 D), ~±10 cm distance drift at
  * 50–70 cm, and a quarter-diopter prescription rounding step (see docs/COMPENSATION_EFFECTIVENESS.md).
  */
 export const LEGIBILITY_ENSEMBLE_SPREAD_D = 0.25;
+
+/**
+ * Ensemble half-width (D) for the default Legibility ADMM. The readable-distance study
+ * (docs/COMPENSATION_EFFECTIVENESS.md §9) found ±0.125 D keeps the same robustness to ±0.25 D
+ * prescription/distance error as ±0.25 D while giving 0.02–0.06 logMAR more glasses-off acuity.
+ */
+export const LEGIBILITY_ADMM_SPREAD_D = 0.125;
+
+/** Total-variation weight of the default Legibility ADMM (lower = crisper strokes; §9). */
+export const LEGIBILITY_TV_WEIGHT = 0.001;
+
+/**
+ * Share of the (1 − α) display headroom placed below black in the default Legibility ADMM.
+ * 0 keeps text black at true display black (deep blacks); the study found no legibility cost (§9).
+ */
+export const LEGIBILITY_LOWER_HEADROOM_FRACTION = 0;
+
+/** Design-ensemble half-width used by each Legibility tier. */
+export function legibilitySpreadD(algorithmId: 'clearsight-legibility' | 'legibility-realtime'): number {
+  return algorithmId === 'clearsight-legibility' ? LEGIBILITY_ADMM_SPREAD_D : LEGIBILITY_ENSEMBLE_SPREAD_D;
+}
 
 /**
  * Production ADMM iteration count. The effectiveness study (Phase 2) found 8 iterations retain
@@ -83,6 +104,8 @@ export function runClearSightLegibility(
     maxDisplayRadiance: ctx.maxDisplayRadiance,
     pixelScale: ctx.pixelScale,
     iterations: LEGIBILITY_ADMM_ITERATIONS,
+    tvWeight: LEGIBILITY_TV_WEIGHT,
+    lowerHeadroomFraction: LEGIBILITY_LOWER_HEADROOM_FRACTION,
     // Below 20% strength blend smoothly toward the exact identity (continuous slider behaviour)
     strength: strength < 0.2 ? strength / 0.2 : 1,
   });

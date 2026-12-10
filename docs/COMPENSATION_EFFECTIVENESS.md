@@ -1,6 +1,6 @@
 # Compensation Effectiveness & Optimisation Study
 
-> **Epistemic status.** Every number in this document comes from a **computational observer model**, not from people. The model predicts letter identification by a human-like observer looking at a simulated retinal image. It is validated against a few textbook anchors (§2.3), but it cannot measure comfort, adaptation, binocular viewing, accommodation, attention or reading speed. The protocol in §9 defines how a human study would test these predictions. **No human data have been collected and none are reported here.** ClearSight remains an experimental accessibility aid, not a medical device or a substitute for glasses.
+> **Epistemic status.** Every number in this document comes from a **computational observer model**, not from people. The model predicts letter identification by a human-like observer looking at a simulated retinal image. It is validated against a few textbook anchors (§2.3), but it cannot measure comfort, adaptation, binocular viewing, accommodation, attention or reading speed. The protocol in §10 defines how a human study would test these predictions. **No human data have been collected and none are reported here.** ClearSight remains an experimental accessibility aid, not a medical device or a substitute for glasses.
 
 Reproduce every table with:
 
@@ -25,16 +25,17 @@ npx tsx scripts/effectiveness/summarize.ts               # Markdown tables from 
 | Observation | Root cause | Status after this work |
 | :-- | :-- | :-- |
 | Colour fringes (observation 4) | Independent R/G/B solves under longitudinal chromatic aberration (LCA). Red, green and blue are focused differently, so each channel is pre-sharpened differently and grey text gains colour. The fringes are yellow *and* blue: mean signed Oklab *b* ≈ 0, p99 chroma 0.03–0.30. The old fix blended only 65% of the chroma away. | **Removed.** The Legibility solver works on one luminance plane against the photopic luminance PSF. This is mathematically exact for achromatic output, so chroma on grey text is exactly 0 (unit-tested). |
-| Small benefit (observations 1 and 3) | The solver aimed for an unreachable target: ≈85% retinal contrast at default strength. The physical attainable range at 1 D is ≈50%. The optimiser therefore spent its range on ringing rather than on letter shape. The fidelity metrics (PSNR, SSIM, CSF error) reward closeness to the original image, not legibility. | **Improved, modestly.** Use an explicit, attainable target contrast α (default ≈0.53) and score methods by predicted letter identification. At 1 D (desktop 110 ppi), the shipped robust design improves sharp-observer threshold by 0.05 logMAR (0.45 → 0.40; CSF-ADMM 0.42). Supra-threshold legibility reserve improves by 0.18 log units (0.66 → 0.84; CSF-ADMM 0.77). A non-robust single-PSF design reaches 0.34 / 0.89 at matched blur, at the cost of mismatch fragility (§3.4). |
-| Distortion with glasses (observation 2) | This is inherent to any pre-compensation: the image is deliberately "pre-blurred inversely", so a sharp eye sees the pre-distortion. It worsens with blur magnitude and small text. It is not a bug. | **Reduced but not eliminated.** At a 1 D design, the shipped ADMM tier gives 0.22 logMAR in focus, against 0.33 for CSF-ADMM and −0.06 for the original. The single-pass `legibility-realtime` tier is far gentler (0.02–0.06 in focus across all desktop conditions). At a 1.5 D design every iterative solver, including Legibility, degrades in-focus acuity to ≈0.6–0.7, so compensation must be switched off when wearing glasses. |
+| Small benefit (observations 1 and 3) | The solver aimed for an unreachable target: ≈85% retinal contrast at default strength. The physical attainable range at 1 D is ≈50%. The optimiser therefore spent its range on ringing rather than on letter shape. The fidelity metrics (PSNR, SSIM, CSF error) reward closeness to the original image, not legibility. | **Improved, modestly.** Use an explicit, attainable target contrast α (default ≈0.53) and score methods by predicted letter identification. At 1 D (desktop 110 ppi), the shipped v2 design (§9) improves sharp-observer threshold by 0.10 logMAR (0.45 → 0.35; v1 0.40; CSF-ADMM 0.42). Supra-threshold legibility reserve improves by 0.24 log units (0.66 → 0.90; v1 0.84; CSF-ADMM 0.77). A non-robust single-PSF design reaches 0.34 / 0.89 at matched blur, at the cost of mismatch fragility (§3.4). |
+| Distortion with glasses (observation 2) | This is inherent to any pre-compensation: the image is deliberately "pre-blurred inversely", so a sharp eye sees the pre-distortion. It worsens with blur magnitude and small text. It is not a bug. | **Reduced but not eliminated.** At a 1 D design, the shipped ADMM tier gives 0.26 logMAR in focus (v1 0.22), against 0.33 for CSF-ADMM and −0.06 for the original. The single-pass `legibility-realtime` tier is far gentler (0.02–0.06 in focus across all desktop conditions). At a 1.5 D design every iterative solver, including Legibility, degrades in-focus acuity to ≈0.6–0.7, so compensation must be switched off when wearing glasses. |
 | Disproportionate cost (observation 5) | Three colour planes, 12 ADMM iterations and an over-engineered target, all evaluated against metrics that did not track the goal. | **≈4× (ADMM) to ≈13× (closed form) cheaper on CPU per frame,** with GPU single-pass delivery. One plane and 8 iterations (97% of the 24-iteration gain). The FIR tier (`legibility-realtime`) runs on the existing WebGL2/WebGPU shaders. It captures about half of the ADMM acuity gain and about two-thirds of its reserve gain, with much less glasses harm. |
 
-**What did not change, and cannot.** A 2D display cannot restore spatial frequencies beyond the eye's first optical-transfer-function zero (§4). Computed gains are therefore modest. They are largest for text a little above the threshold size, as a reserve against noise and fatigue, rather than as a large shift in acuity. The model predicts **0.05–0.15 logMAR (half to 1½ chart lines) for the shipped design at 1–1.5 D on a desktop display, and nothing measurable at 0.5 D**, where the original is already near threshold. Over-compensation (the eye is less blurred than the design assumes) is the main risk, and is why the default design is robust rather than maximal.
+**What did not change, and cannot.** A 2D display cannot restore spatial frequencies beyond the eye's first optical-transfer-function zero (§4). Computed gains are therefore modest. They are largest for text a little above the threshold size, as a reserve against noise and fatigue, rather than as a large shift in acuity. The model predicts **0.10–0.20 logMAR (one to two chart lines) for the shipped v2 design at 1–1.5 D on a desktop display, and ≈0.04 at 0.5 D**, where the original is already near threshold. These gains need the distance setting to match the real eye position (§9). Over-compensation (the eye is less blurred than the design assumes) is the main risk, and is why the default design is robust rather than maximal.
 
 **New defaults.**
 - `clearsight-legibility` is the default algorithm for new and reset profiles.
 - `legibility-realtime` is the single-pass FIR tier, wired into CPU, WebGL2 live preview and WebGPU compute, with parity tests.
 - Every previous algorithm and the existing benchmark remain available for comparison and as baselines.
+- **v2 (after the lean-in test, §9).** The default ADMM keeps text at true black, uses a ±0.125 D ensemble and a lower TV weight: 0.02–0.06 logMAR better glasses-off acuity than v1 in all six conditions, at some cost when viewed through glasses. The Focus Studio now asks users to keep the distance setting at their actual eye position, because the simulated benefit exists only there (+27% readable distance for a −3 D eye when matched, none when the setting is wrong).
 
 ---
 
@@ -140,9 +141,10 @@ The expected-loss ensemble over {−0.25, 0, +0.25} D trades about 0.05 logMAR o
 
 ```
 min_{z ∈ C}  E_m ½‖W_csf (K_m z − T)‖² + λ·α·s·TV(z)
-T = lo + α·Y_src,   lo = 0.4·(1 − α),   C = { R(x) : x ∈ [0, H]^N }   (reflect-consistent box)
+T = lo + α·Y_src,   lo = 0 (v2; v1 used 0.4·(1 − α)),   C = { R(x) : x ∈ [0, H]^N }   (reflect-consistent box)
 α = 1 − 0.6·strength      (default strength 0.78 → α ≈ 0.53)
-E_m over m ∈ {−0.25, 0, +0.25} D (equal weights; residual defocus offsets applied exactly in `generatePsf`)
+E_m over m ∈ {−0.125, 0, +0.125} D (v2; v1 used ±0.25 D; equal weights; offsets applied exactly in `generatePsf`)
+λ = 0.001 (v2; v1 used 0.004)
 ```
 
 - **Luminance-only.** One plane, against `K_Y` per ensemble member. Chromatic content keeps its original chroma offsets scaled by α, so coloured UI stays coloured.
@@ -176,12 +178,12 @@ Offsets in the column headers are added to the residual defocus:
 
 | Condition | Acuity matched: Orig / CSF-ADMM / **Legibility** / Legibility-RT | Acuity −0.5 D offset | Acuity in focus ("glasses") | Reserve @+0.1 logMAR matched | Chroma p99 (CSF-ADMM) |
 | :-- | :-- | :-- | :-- | :-- | --: |
-| Desktop 110 ppi @60 cm, +0.50 D myopic | 0.13 / 0.14 / **0.13** / 0.13 | -0.06 / 0.06 / **0.04** / 0.00 | -0.06 / 0.06 / **0.04** / 0.00 | 0.31 / 0.34 / **0.38** / 0.34 | 0.028 |
-| Desktop 110 ppi @60 cm, +1.00 D myopic | 0.45 / 0.42 / **0.40** / 0.43 | 0.13 / 0.33 / **0.25** / 0.20 | -0.06 / 0.33 / **0.22** / 0.05 | 0.66 / 0.77 / **0.84** / 0.78 | 0.098 |
-| Desktop 110 ppi @60 cm, +1.50 D myopic | 0.66 / 0.54 / **0.51** / 0.61 | 0.45 / 0.55 / **0.50** / 0.48 | -0.06 / 0.67 / **0.63** / 0.03 | 0.82 / 1.00 / **1.08** / 0.98 | 0.080 |
-| Desktop 110 ppi @50 cm, −1.00 D hyperopic/presbyopic | 0.44 / 0.40 / **0.38** / 0.41 | 0.64 / 0.60 / **0.63** / 0.61 | -0.04 / 0.34 / **0.18** / 0.06 | 0.69 / 0.78 / **0.84** / 0.80 | 0.046 |
-| Desktop 110 ppi @60 cm, −1.25 D × 180 astigmatism (M = 0) | 0.26 / 0.23 / **0.21** / 0.24 | 0.27 / 0.27 / **0.24** / 0.25 | -0.06 / 0.13 / **0.11** / 0.02 | 0.46 / 0.55 / **0.62** / 0.56 | 0.042 |
-| HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic | 0.45 / 0.40 / **0.38** / 0.44 | 0.13 / 0.34 / **0.24** / 0.22 | -0.09 / 0.34 / **0.20** / 0.06 | 0.66 / 0.78 / **0.85** / 0.71 | 0.143 |
+| Desktop 110 ppi @60 cm, +0.50 D myopic | 0.13 / 0.14 / **0.09** / 0.13 | -0.06 / 0.06 / **0.01** / 0.00 | -0.06 / 0.06 / **0.01** / 0.00 | 0.31 / 0.34 / **0.46** / 0.34 | 0.028 |
+| Desktop 110 ppi @60 cm, +1.00 D myopic | 0.45 / 0.42 / **0.35** / 0.43 | 0.13 / 0.33 / **0.26** / 0.20 | -0.06 / 0.33 / **0.26** / 0.05 | 0.66 / 0.77 / **0.90** / 0.78 | 0.098 |
+| Desktop 110 ppi @60 cm, +1.50 D myopic | 0.66 / 0.54 / **0.46** / 0.61 | 0.45 / 0.55 / **0.51** / 0.48 | -0.06 / 0.67 / **0.66** / 0.03 | 0.82 / 1.00 / **1.15** / 0.98 | 0.080 |
+| Desktop 110 ppi @50 cm, −1.00 D hyperopic/presbyopic | 0.44 / 0.40 / **0.35** / 0.41 | 0.64 / 0.60 / **0.64** / 0.61 | -0.04 / 0.34 / **0.23** / 0.06 | 0.69 / 0.78 / **0.89** / 0.80 | 0.046 |
+| Desktop 110 ppi @60 cm, −1.25 D × 180 astigmatism (M = 0) | 0.26 / 0.23 / **0.18** / 0.24 | 0.27 / 0.27 / **0.22** / 0.25 | -0.06 / 0.13 / **0.09** / 0.02 | 0.46 / 0.55 / **0.66** / 0.56 | 0.042 |
+| HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic | 0.45 / 0.40 / **0.34** / 0.44 | 0.13 / 0.34 / **0.27** / 0.22 | -0.09 / 0.34 / **0.28** / 0.06 | 0.66 / 0.78 / **0.90** / 0.71 | 0.143 |
 
 ### 6.0 Full per-condition tables
 
@@ -201,9 +203,10 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.12 / 0.06 | −0.01 | 0.05 | 0.27 | 0.03 | 0.03 | 0.40 | 0.77 | 0.64 | 0.000 (b +0.000) | 936 |
 | Legibility α0.50 ±0.25D | 0.12 / 0.06 | −0.01 | 0.06 | 0.27 | 0.03 | 0.03 | 0.39 | 0.78 | 0.64 | 0.000 (b +0.000) | 941 |
 | Legibility α0.35 ±0.25D | 0.13 / 0.07 | −0.01 | 0.06 | 0.27 | 0.04 | 0.04 | 0.37 | 0.76 | 0.63 | 0.000 (b +0.000) | 920 |
-| ClearSight Legibility (shipped, 8 it) | 0.13 / 0.07 | −0.00 | 0.06 | 0.27 | 0.04 | 0.04 | 0.38 | 0.78 | 0.62 | 0.000 (b +0.000) | 390 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.13 / 0.07 | −0.00 | 0.04 | 0.28 | 0.01 | 0.01 | 0.34 | 0.75 | 0.61 | 0.000 (b +0.000) | 127 |
-| Legibility-RT FIR (shipped) | 0.13 / 0.07 | −0.00 | 0.04 | 0.28 | 0.00 | 0.00 | 0.34 | 0.75 | 0.61 | 0.000 (b +0.000) | 83 |
+| ClearSight Legibility (shipped, 8 it) | 0.09 / 0.03 | −0.04 | 0.02 | 0.25 | 0.01 | 0.01 | 0.46 | 0.80 | 0.67 | 0.000 (b +0.000) | 382 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.12 / 0.06 | −0.01 | 0.05 | 0.27 | 0.03 | 0.03 | 0.39 | 0.78 | 0.64 | 0.000 (b +0.000) | 903 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.13 / 0.07 | −0.00 | 0.04 | 0.28 | 0.01 | 0.01 | 0.34 | 0.75 | 0.61 | 0.000 (b +0.000) | 130 |
+| Legibility-RT FIR (shipped) | 0.13 / 0.07 | −0.00 | 0.04 | 0.28 | 0.00 | 0.00 | 0.34 | 0.75 | 0.61 | 0.000 (b +0.000) | 85 |
 
 #### Desktop 110 ppi @60 cm, +1.00 D myopic (45.4 px/deg, PSF 35px reliable, 1st OTF null 6.7 cpd)
 
@@ -221,9 +224,10 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.40 / 0.16 | −0.05 | 0.29 | 0.51 | 0.25 | 0.23 | 0.82 | 1.17 | 1.09 | 0.000 (b +0.000) | 922 |
 | Legibility α0.50 ±0.25D | 0.39 / 0.17 | −0.06 | 0.29 | 0.51 | 0.25 | 0.23 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 896 |
 | Legibility α0.35 ±0.25D | 0.40 / 0.18 | −0.05 | 0.30 | 0.51 | 0.25 | 0.23 | 0.84 | 1.19 | 1.11 | 0.000 (b +0.000) | 891 |
-| ClearSight Legibility (shipped, 8 it) | 0.40 / 0.17 | −0.05 | 0.30 | 0.51 | 0.25 | 0.22 | 0.84 | 1.20 | 1.11 | 0.000 (b +0.000) | 411 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.43 / 0.18 | −0.03 | 0.32 | 0.52 | 0.21 | 0.07 | 0.79 | 1.17 | 1.13 | 0.000 (b +0.000) | 127 |
-| Legibility-RT FIR (shipped) | 0.43 / 0.18 | −0.02 | 0.32 | 0.52 | 0.20 | 0.05 | 0.78 | 1.18 | 1.14 | 0.000 (b +0.000) | 147 |
+| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.14 | −0.10 | 0.28 | 0.48 | 0.26 | 0.26 | 0.90 | 1.23 | 1.00 | 0.000 (b +0.000) | 389 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.39 / 0.17 | −0.06 | 0.29 | 0.51 | 0.25 | 0.23 | 0.85 | 1.20 | 1.11 | 0.000 (b +0.000) | 967 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.43 / 0.18 | −0.03 | 0.32 | 0.52 | 0.21 | 0.07 | 0.79 | 1.17 | 1.13 | 0.000 (b +0.000) | 129 |
+| Legibility-RT FIR (shipped) | 0.43 / 0.18 | −0.02 | 0.32 | 0.52 | 0.20 | 0.05 | 0.78 | 1.18 | 1.14 | 0.000 (b +0.000) | 152 |
 
 #### Desktop 110 ppi @60 cm, +1.50 D myopic (45.4 px/deg, PSF 43px reliable, 1st OTF null 4.3 cpd)
 
@@ -241,9 +245,10 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.51 / 0.16 | −0.15 | 0.50 | 0.59 | 0.54 | 0.65 | 1.06 | 1.37 | 1.06 | 0.000 (b +0.000) | 915 |
 | Legibility α0.50 ±0.25D | 0.47 / 0.17 | −0.18 | 0.48 | 0.56 | 0.55 | 0.68 | 1.11 | 1.41 | 0.95 | 0.000 (b +0.000) | 862 |
 | Legibility α0.35 ±0.25D | 0.46 / 0.18 | −0.20 | 0.48 | 0.54 | 0.56 | 0.69 | 1.13 | 1.41 | 0.77 | 0.000 (b +0.000) | 873 |
-| ClearSight Legibility (shipped, 8 it) | 0.51 / 0.19 | −0.14 | 0.50 | 0.60 | 0.50 | 0.63 | 1.08 | 1.40 | 1.11 | 0.000 (b +0.000) | 387 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.58 / 0.25 | −0.07 | 0.52 | 0.66 | 0.48 | 0.10 | 0.99 | 1.36 | 1.34 | 0.000 (b +0.000) | 130 |
-| Legibility-RT FIR (shipped) | 0.61 / 0.25 | −0.04 | 0.54 | 0.67 | 0.48 | 0.03 | 0.98 | 1.38 | 1.37 | 0.000 (b +0.000) | 248 |
+| ClearSight Legibility (shipped, 8 it) | 0.46 / 0.14 | −0.20 | 0.47 | 0.53 | 0.51 | 0.66 | 1.15 | 1.44 | 0.92 | 0.000 (b +0.000) | 387 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.48 / 0.16 | −0.18 | 0.49 | 0.56 | 0.54 | 0.68 | 1.10 | 1.40 | 0.98 | 0.000 (b +0.000) | 936 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.58 / 0.25 | −0.07 | 0.52 | 0.66 | 0.48 | 0.10 | 0.99 | 1.36 | 1.34 | 0.000 (b +0.000) | 128 |
+| Legibility-RT FIR (shipped) | 0.61 / 0.25 | −0.04 | 0.54 | 0.67 | 0.48 | 0.03 | 0.98 | 1.38 | 1.37 | 0.000 (b +0.000) | 245 |
 
 #### Desktop 110 ppi @50 cm, −1.00 D hyperopic/presbyopic (37.8 px/deg, PSF 31px reliable, 1st OTF null 7.1 cpd)
 
@@ -261,7 +266,8 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.38 / 0.15 | −0.06 | 0.51 | 0.30 | 0.62 | 0.17 | 0.83 | 1.16 | 1.11 | 0.000 (b +0.000) | 963 |
 | Legibility α0.50 ±0.25D | 0.37 / 0.16 | −0.07 | 0.51 | 0.30 | 0.64 | 0.17 | 0.85 | 1.19 | 1.13 | 0.000 (b +0.000) | 932 |
 | Legibility α0.35 ±0.25D | 0.37 / 0.17 | −0.06 | 0.51 | 0.30 | 0.66 | 0.17 | 0.84 | 1.17 | 1.13 | 0.000 (b +0.000) | 1050 |
-| ClearSight Legibility (shipped, 8 it) | 0.38 / 0.16 | −0.06 | 0.51 | 0.31 | 0.63 | 0.18 | 0.84 | 1.18 | 1.12 | 0.000 (b +0.000) | 394 |
+| ClearSight Legibility (shipped, 8 it) | 0.35 / 0.14 | −0.09 | 0.49 | 0.28 | 0.64 | 0.23 | 0.89 | 1.21 | 1.05 | 0.000 (b +0.000) | 399 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.37 / 0.16 | −0.07 | 0.51 | 0.30 | 0.64 | 0.17 | 0.85 | 1.18 | 1.13 | 0.000 (b +0.000) | 897 |
 | Legibility FFT filter (α0.53 ±0.25D) | 0.40 / 0.17 | −0.03 | 0.51 | 0.32 | 0.62 | 0.07 | 0.80 | 1.15 | 1.13 | 0.000 (b +0.000) | 130 |
 | Legibility-RT FIR (shipped) | 0.41 / 0.17 | −0.03 | 0.51 | 0.32 | 0.61 | 0.06 | 0.80 | 1.16 | 1.13 | 0.000 (b +0.000) | 121 |
 
@@ -281,9 +287,10 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.21 / 0.10 | −0.06 | 0.21 | 0.23 | 0.23 | 0.11 | 0.63 | 0.98 | 0.86 | 0.000 (b +0.000) | 935 |
 | Legibility α0.50 ±0.25D | 0.21 / 0.10 | −0.05 | 0.21 | 0.23 | 0.23 | 0.11 | 0.64 | 1.01 | 0.87 | 0.000 (b +0.000) | 914 |
 | Legibility α0.35 ±0.25D | 0.21 / 0.11 | −0.05 | 0.21 | 0.23 | 0.24 | 0.12 | 0.63 | 1.00 | 0.87 | 0.000 (b +0.000) | 916 |
-| ClearSight Legibility (shipped, 8 it) | 0.21 / 0.10 | −0.05 | 0.21 | 0.23 | 0.24 | 0.11 | 0.62 | 1.00 | 0.86 | 0.000 (b +0.000) | 389 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.23 / 0.11 | −0.03 | 0.23 | 0.25 | 0.25 | 0.04 | 0.57 | 0.97 | 0.87 | 0.000 (b +0.000) | 128 |
-| Legibility-RT FIR (shipped) | 0.24 / 0.11 | −0.03 | 0.23 | 0.26 | 0.25 | 0.02 | 0.56 | 0.97 | 0.87 | 0.000 (b +0.000) | 83 |
+| ClearSight Legibility (shipped, 8 it) | 0.18 / 0.08 | −0.08 | 0.19 | 0.20 | 0.22 | 0.09 | 0.66 | 1.01 | 0.86 | 0.000 (b +0.000) | 400 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.21 / 0.10 | −0.05 | 0.21 | 0.23 | 0.23 | 0.11 | 0.64 | 1.00 | 0.87 | 0.000 (b +0.000) | 904 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.23 / 0.11 | −0.03 | 0.23 | 0.25 | 0.25 | 0.04 | 0.57 | 0.97 | 0.87 | 0.000 (b +0.000) | 126 |
+| Legibility-RT FIR (shipped) | 0.24 / 0.11 | −0.03 | 0.23 | 0.26 | 0.25 | 0.02 | 0.56 | 0.97 | 0.87 | 0.000 (b +0.000) | 84 |
 
 #### HiDPI laptop 2× (254 ppi) @55 cm, +1.00 D myopic (96.0 px/deg, PSF 63px reliable, 1st OTF null 6.7 cpd)
 
@@ -301,9 +308,10 @@ Offsets in the column headers are added to the residual defocus:
 | Legibility α0.70 ±0.25D | 0.38 / 0.15 | −0.07 | 0.28 | 0.51 | 0.25 | 0.24 | 0.83 | 1.17 | 1.09 | 0.000 (b +0.000) | 951 |
 | Legibility α0.50 ±0.25D | 0.37 / 0.16 | −0.08 | 0.28 | 0.52 | 0.25 | 0.24 | 0.86 | 1.21 | 1.11 | 0.000 (b +0.000) | 888 |
 | Legibility α0.35 ±0.25D | 0.38 / 0.17 | −0.07 | 0.29 | 0.52 | 0.25 | 0.24 | 0.85 | 1.19 | 1.11 | 0.000 (b +0.000) | 918 |
-| ClearSight Legibility (shipped, 8 it) | 0.38 / 0.16 | −0.07 | 0.29 | 0.52 | 0.24 | 0.20 | 0.85 | 1.20 | 1.12 | 0.000 (b +0.000) | 363 |
-| Legibility FFT filter (α0.53 ±0.25D) | 0.42 / 0.17 | −0.03 | 0.31 | 0.52 | 0.20 | 0.02 | 0.79 | 1.17 | 1.14 | 0.000 (b +0.000) | 121 |
-| Legibility-RT FIR (shipped) | 0.44 / 0.20 | −0.01 | 0.33 | 0.54 | 0.22 | 0.06 | 0.71 | 1.11 | 1.11 | 0.000 (b +0.000) | 283 |
+| ClearSight Legibility (shipped, 8 it) | 0.34 / 0.13 | −0.11 | 0.28 | 0.49 | 0.27 | 0.28 | 0.90 | 1.23 | 0.98 | 0.000 (b +0.000) | 387 |
+| Legibility v1 (black-lift, ±0.25 D, tv 0.004) | 0.37 / 0.16 | −0.08 | 0.28 | 0.52 | 0.25 | 0.24 | 0.86 | 1.20 | 1.11 | 0.000 (b +0.000) | 875 |
+| Legibility FFT filter (α0.53 ±0.25D) | 0.42 / 0.17 | −0.03 | 0.31 | 0.52 | 0.20 | 0.02 | 0.79 | 1.17 | 1.14 | 0.000 (b +0.000) | 119 |
+| Legibility-RT FIR (shipped) | 0.44 / 0.20 | −0.01 | 0.33 | 0.54 | 0.22 | 0.06 | 0.71 | 1.11 | 1.11 | 0.000 (b +0.000) | 276 |
 
 <!-- RESULTS:END -->
 
@@ -399,7 +407,73 @@ Timings in this table were measured under contention from parallel study runs. �
 
 ---
 
-## 9. Human testing protocol (to be run; no results yet)
+## 9. Readable distance: the "lean-in" test and the v2 default
+
+### 9.1 Why users saw no benefit
+
+A natural real-world test, reported by a user, is to take glasses off and move towards the screen until the text becomes readable, then compare the filtered and unfiltered views. Users reported that at the distance where the filtered text became readable, the original was already readable too, and often looked better because of its deeper blacks.
+
+`scripts/effectiveness/distance_sweep.ts` simulates this test. A myopic eye (spectacle prescription, vertex distance and accommodation model as in the app) views text of fixed pixel size. The script finds the largest distance at which the sharp observer identifies ≥ 50% of letters. Two designs are compared:
+- **fixed:** the filter is designed once for the configured distance and then viewed from every distance (what the app does);
+- **tracked:** the filter is redesigned for the actual distance.
+
+Results for a −2 D eye at 110 ppi with 9 px letters, designed at 70 cm:
+
+| Method | Readable from |
+| :-- | --: |
+| Original | 78.3 cm |
+| v1 Legibility, fixed | 80.8 cm |
+| v1 Legibility, tracked | 81.6 cm |
+| Best of 30 designs, fixed (`distance_search.ts coarse`) | 81.2 cm |
+
+The user's observation is reproduced: the benefit is about 3%. No setting of contrast, black level or ensemble width changes this materially while the design distance is wrong (all 30 designs fall between 79.6 and 81.2 cm).
+
+### 9.2 The design must match the blur where you read
+
+The failure is a mismatch, not a weak method. As a myope leans in, residual blur falls by about 1/d. The point where the original becomes just readable is far from the design distance, so a fixed filter is over- or under-compensating there.
+
+Results for a −3 D eye at 110 ppi with 12 px letters, designed at 45 cm:
+
+| Method | Readable from |
+| :-- | --: |
+| Original | 57.8 cm |
+| v1, fixed | 58.0 cm |
+| v1, tracked | 64.2 cm |
+| **v2, tracked** | **73.3 cm** |
+| v2, fixed | 58.1 cm |
+
+A robust search for the tracked case (`distance_search.ts tracked`, 36 designs) designed each filter with a deliberate ±0.25 D error, standing in for a prescription or distance error. The v2 design then reads at 61.2–65.1 cm (−0.25 / +0.25 D error) against 57.8 cm for the original. Designing for slightly *more* blur than the true value is the safer error.
+
+The app now says so directly under the viewing-distance slider: set it to where your eyes are now, and move it if you lean in.
+
+### 9.3 v2 default design
+
+The six-condition candidate comparison (`scripts/effectiveness/candidates.ts`, 0.05 logMAR grid) changed three settings:
+
+| Setting | v1 | v2 | Evidence |
+| :-- | :-- | :-- | :-- |
+| Black level | lo = 0.4·(1 − α): black lifted to ≈19% | lo = 0: true black | No legibility cost: same design with only the black level changed scores within 0.01 logMAR matched and ≤ 0.03 in focus across all six conditions |
+| TV weight | 0.004 | 0.001 | Crisper strokes |
+| Ensemble | ±0.25 D | ±0.125 D | Same ±0.25 D robustness, better matched acuity |
+
+Sharp-observer acuity threshold (logMAR, lower is better), v1 → v2:
+
+| Condition | Matched | +0.25 D | −0.25 D | In focus ("glasses") |
+| :-- | :-- | :-- | :-- | :-- |
+| 0.5 D | 0.13 → 0.09 | 0.28 → 0.26 | 0.07 → 0.03 | 0.04 → 0.01 |
+| 1.0 D | 0.40 → 0.36 | 0.51 → 0.49 | 0.30 → 0.28 | 0.22 → 0.27 |
+| 1.5 D | 0.52 → 0.46 | 0.60 → 0.54 | 0.50 → 0.46 | 0.64 → 0.66 |
+| −1.0 D (hyperopic) | 0.38 → 0.36 | 0.31 → 0.28 | 0.51 → 0.49 | 0.19 → 0.23 |
+| Astigmatism | 0.22 → 0.19 | 0.23 → 0.20 | 0.22 → 0.19 | 0.11 → 0.09 |
+| HiDPI 1.0 D | 0.39 → 0.34 | 0.52 → 0.49 | 0.29 → 0.28 | 0.20 → 0.28 |
+
+What the v2 design costs:
+- At 1 D and above, it is harsher through full correction (in-focus reserve 1.11 → 1.00 at 1 D). The guidance to turn the filter off when wearing glasses stands.
+- With true black, the page white falls to α ≈ 0.53 linear at default strength: the page looks dimmer but text keeps full Weber contrast.
+
+The `legibility-realtime` FIR tier keeps the v1 design (±0.25 D, existing headroom contract) because its compact kernel shares the WebGL2/WebGPU FIR pipeline. Updating it is a follow-up.
+
+## 10. Human testing protocol (to be run; no results yet)
 
 The simulated gains are small enough that only a controlled human study can show whether they matter. Proposed pre-registered protocol:
 
@@ -438,15 +512,17 @@ The simulated gains are small enough that only a controlled human study can show
 
 ---
 
-## 10. Limitations
+## 11. Limitations
 
 - **Model only.**
   - The observer uses foveal, uncrowded, monochrome letter identification with fitted noise.
   - The display spectra are three narrow primaries.
   - There is no accommodation response, binocular combination, temporal adaptation or discomfort model.
   - Pupil size is fixed at 3.5 mm.
-- **Visible dimming.** At the default strength, white is displayed at ≈72% and black at ≈19% linear luminance (Weber text contrast ≈74%). The page looks greyer, which some users may dislike even when letters are easier to identify. Comfort and preference are primary questions for the human study.
-- **Small effects.** The gains are about 0.05–0.1 logMAR at ~1 D, which is within the test–retest variability of a single clinical chart. Individual users may not notice them.
+- **Visible dimming.** At the default strength (v2), text stays at true black but white is displayed at ≈53% linear luminance (≈76% in sRGB), so the page looks greyer. v1 instead lifted black to ≈19% and kept white at ≈72%; the observer scores both the same (§9.3). Comfort and preference are primary questions for the human study.
+- **The filter needs the right distance.** The gain exists only when the design blur matches the blur at the actual viewing position (§9.2). Without distance tracking the user must keep the distance setting current.
+- **Glasses on.** v2 is somewhat harsher than v1 when viewed through full correction (in-focus acuity 0.27 vs 0.22 logMAR at 1 D). Turn the filter off when wearing glasses.
+- **Small effects.** The predicted gains are about 0.1 logMAR at ~1 D, and only at the matched distance. That is about one chart line, near the test–retest variability of a single clinical chart, so individual users may not notice them.
 - **Robust design is a choice.** ±0.25 D reflects typical accommodative microfluctuation and distance drift. Users with very stable viewing may prefer the single-PSF design, which the scientific controls cannot select directly. Users with large uncertainty would need ±0.5 D, which gives little gain.
 - **Quick-mode grid.** Results use a 0.1 logMAR grid with interpolated thresholds (`--quick`). Rerun without `--quick` (0.05 grid) for publication-grade tables.
 - **Timings.** Measured on a shared machine; GPU timings depend strongly on the device.

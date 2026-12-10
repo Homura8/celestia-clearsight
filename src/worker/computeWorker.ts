@@ -3,7 +3,7 @@ import {
   ALGORITHM_CATALOG,
   AlgorithmId,
   AlgorithmParams,
-  LEGIBILITY_ENSEMBLE_SPREAD_D,
+  legibilitySpreadD,
   PrecompensationContext,
   runAlgorithm,
   simulateRetinalImage,
@@ -263,10 +263,11 @@ function buildContext(
 ): PrecompensationContext {
   const ctx: PrecompensationContext = { psf, luminanceCdM2: config.displayLuminanceCdM2, ...extra };
   if (algorithmId === 'clearsight-legibility' || algorithmId === 'legibility-realtime') {
+    const spread = legibilitySpreadD(algorithmId);
     ctx.psfEnsemble = [
-      { psf: cachedPsf(config, maxKernelSize, -LEGIBILITY_ENSEMBLE_SPREAD_D), weight: 1 },
+      { psf: cachedPsf(config, maxKernelSize, -spread), weight: 1 },
       { psf, weight: 1 },
-      { psf: cachedPsf(config, maxKernelSize, LEGIBILITY_ENSEMBLE_SPREAD_D), weight: 1 },
+      { psf: cachedPsf(config, maxKernelSize, spread), weight: 1 },
     ];
   }
   return ctx;

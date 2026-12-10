@@ -270,6 +270,52 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test('fits the Focus Studio preview and quick controls on one 1280×720 screen and shows 1:1 previews side by side on wide windows', async ({
+    page,
+  }) => {
+    // Laptop 1280×720: one filtered preview, the in-place compare toggle and both quick sliders fit on screen
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(page.locator('.home-direct-pair canvas.physical-canvas-exact')).toHaveCount(1);
+    await expect(page.locator('.mobile-compare-bar button', { hasText: 'Filtered' })).toHaveClass(/active/);
+    await page.evaluate(() => {
+      const r = document.querySelector('#focus-studio .studio-shell')!.getBoundingClientRect();
+      window.scrollTo({ top: window.scrollY + r.top - 90, behavior: 'instant' });
+    });
+    const fit = await page.evaluate(() => {
+      const canvas = document.querySelector('.home-direct-pair canvas')!.getBoundingClientRect();
+      const quick = document.querySelector('.stage-quick-controls')!.getBoundingClientRect();
+      return { canvasTop: canvas.top, quickBottom: quick.bottom, vh: window.innerHeight };
+    });
+    expect(fit.canvasTop).toBeGreaterThan(0);
+    expect(fit.quickBottom).toBeLessThanOrEqual(fit.vh);
+    await expect(page.locator('.stage-quick-controls .studio-slider', { hasText: 'Filter strength' })).toBeVisible();
+    await expect(page.locator('.stage-quick-controls .studio-slider', { hasText: 'Viewing distance' })).toBeVisible();
+
+    // Scrolling the controls column keeps the sticky preview in view
+    await page.evaluate(() => window.scrollBy({ top: 400, behavior: 'instant' }));
+    const stageTop = await page.locator('.studio-stage').evaluate((el) => el.getBoundingClientRect().top);
+    expect(stageTop).toBeGreaterThanOrEqual(0);
+    expect(stageTop).toBeLessThan(120);
+
+    // In-place A/B: Original replaces the filtered canvas at the same 1:1 size
+    await page.locator('.mobile-compare-bar button', { hasText: 'Original' }).click();
+    await expect(page.locator('.home-direct-pair figcaption')).toContainText('Unmodified');
+    await assertExactPhysicalCanvas(page, '.home-direct-pair canvas.physical-canvas-exact', 0);
+
+    // Wide 1440×900: both 1:1 canvases side by side, aligned at the same height, no page overflow
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(page.locator('.home-direct-pair canvas.physical-canvas-exact')).toHaveCount(2);
+    const pair = await page.evaluate(() => {
+      const c = [...document.querySelectorAll('.home-direct-pair canvas')].map((el) => el.getBoundingClientRect());
+      return { dy: Math.abs(c[0].top - c[1].top), dx: c[1].left - c[0].left, overflow: document.documentElement.scrollWidth > window.innerWidth };
+    });
+    expect(pair.dy).toBeLessThanOrEqual(1);
+    expect(pair.dx).toBeGreaterThanOrEqual(448);
+    expect(pair.overflow).toBe(false);
+  });
+
   test('preserves exact 1:1 physical canvas content-box dimensions without border-box shrinkage', async ({
     page,
   }) => {

@@ -84,9 +84,9 @@ export const ALGORITHM_CATALOG: AlgorithmMetadata[] = [
     category: 'bounded-optimization',
     personalized: true,
     reference:
-      'ClearSight 2026 effectiveness study (luminance-PSF bounded ADMM + explicit target contrast + ±0.25 D expected-loss ensemble)',
+      'ClearSight 2026 effectiveness study (luminance-PSF bounded ADMM + explicit target contrast + ±0.125 D expected-loss ensemble, true-black text)',
     description:
-      'Solves one achromatic luminance plane against the photopic luminance PSF (no colour fringes on text), targets a sharp letter at reduced contrast instead of the unattainable full-contrast original, and averages over ±0.25 D defocus uncertainty so small prescription or distance errors do not distort text.',
+      'Solves one achromatic luminance plane against the photopic luminance PSF (no colour fringes on text), targets a sharp letter at reduced contrast instead of the unattainable full-contrast original while keeping text at true display black, and averages over ±0.125 D defocus uncertainty so small prescription or distance errors do not distort text.',
   },
   {
     id: 'legibility-realtime',

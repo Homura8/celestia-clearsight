@@ -28,6 +28,11 @@ import {
   buildLegibilityRealtimeKernel,
   designCompactInverseKernel,
   LEGIBILITY_ADMM_ITERATIONS,
+  LEGIBILITY_ADMM_SPREAD_D,
+  LEGIBILITY_ENSEMBLE_SPREAD_D,
+  LEGIBILITY_LOWER_HEADROOM_FRACTION,
+  LEGIBILITY_TV_WEIGHT,
+  legibilitySpreadD,
   legibilityTargetContrast,
   resolveLegibilityFirSize,
   resolveScaledFirSize,
@@ -1487,18 +1492,20 @@ export class WebGpuOpticalEngine {
   private cachedEnsembleKey: string | null = null;
   private cachedEnsemble: Array<{ psf: PsfResult; weight: number }> | null = null;
 
-  /** Cached ±0.25 D Legibility design ensemble for the current preview PSF (main-thread PSF gen once). */
+  /** Cached Legibility design ensemble (per tier spread) for the current preview PSF (main-thread PSF gen once). */
   private legibilityEnsemble(
     psfKey: string,
     previewConfig: OpticalConfig,
     previewMaxKernel: number,
-    previewPsf: PsfResult
+    previewPsf: PsfResult,
+    spreadD: number
   ): Array<{ psf: PsfResult; weight: number }> {
-    if (this.cachedEnsembleKey === psfKey && this.cachedEnsemble && this.cachedEnsemble[1].psf === previewPsf) {
+    const key = `${psfKey}|${spreadD}`;
+    if (this.cachedEnsembleKey === key && this.cachedEnsemble && this.cachedEnsemble[1].psf === previewPsf) {
       return this.cachedEnsemble;
     }
-    this.cachedEnsemble = buildLegibilityEnsemble(previewConfig, previewMaxKernel, previewPsf);
-    this.cachedEnsembleKey = psfKey;
+    this.cachedEnsemble = buildLegibilityEnsemble(previewConfig, previewMaxKernel, previewPsf, spreadD);
+    this.cachedEnsembleKey = key;
     return this.cachedEnsemble;
   }
   private cachedCssPsf: PsfResult | null = null;
@@ -2017,7 +2024,7 @@ export class WebGpuOpticalEngine {
       // is exact for any pad >= half-kernel, so retinal simulation is unaffected by the wider pad).
       const legEnsemble =
         algorithmId === 'clearsight-legibility' && params.strength > 1e-4
-          ? this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf)
+          ? this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf, LEGIBILITY_ADMM_SPREAD_D)
           : null;
       const padKernel = legEnsemble
         ? Math.max(previewPsf.size, ...legEnsemble.map((m) => m.psf.size))
@@ -2485,12 +2492,12 @@ export class WebGpuOpticalEngine {
         }
         hasAdmmStats = true;
       } else if (algorithmId === 'clearsight-legibility' && legEnsemble) {
-        // ClearSight Legibility: single luminance-plane bounded ADMM over the +/-0.25 D ensemble.
+        // ClearSight Legibility: single luminance-plane bounded ADMM over the +/-0.125 D ensemble.
         // Exact GPU port of runLegibilityAdmm() as dispatched by runClearSightLegibility().
         const alpha = legibilityTargetContrast(strength);
-        const lo = 0.4 * (1 - alpha);
+        const lo = LEGIBILITY_LOWER_HEADROOM_FRACTION * (1 - alpha);
         const blend = strength < 0.2 ? strength / 0.2 : 1;
-        const tvBase = 0.004;
+        const tvBase = LEGIBILITY_TV_WEIGHT;
         const lambdaTv = tvBase * alpha * scale;
         const rhoZ = 0.08;
         const rhoW = Math.max(0.02, tvBase * 14 * scale * scale);
@@ -2776,7 +2783,7 @@ export class WebGpuOpticalEngine {
                 previewPsf,
                 strength,
                 previewConfig.displayLuminanceCdM2,
-                this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf),
+                this.legibilityEnsemble(psfKey, previewConfig, previewMaxKernel, previewPsf, LEGIBILITY_ENSEMBLE_SPREAD_D),
                 maxVal,
                 scale,
                 firSize
@@ -3739,7 +3746,7 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       params: baseParams,
     },
     {
-      label: 'Legibility ADMM ±0.25 D Ensemble 1×',
+      label: 'Legibility ADMM ±0.125 D Ensemble 1×',
       algorithmId: 'clearsight-legibility',
       renderScale: 1,
       hdrMaxRadiance: 1.0,
@@ -3830,7 +3837,7 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
           psf: cpuPreviewPsf,
           psfEnsemble:
             tc.algorithmId === 'legibility-realtime' || tc.algorithmId === 'clearsight-legibility'
-              ? buildLegibilityEnsemble(previewConfig, previewMaxKernel, cpuPreviewPsf)
+              ? buildLegibilityEnsemble(previewConfig, previewMaxKernel, cpuPreviewPsf, legibilitySpreadD(tc.algorithmId))
               : undefined,
           luminanceCdM2: previewConfig.displayLuminanceCdM2,
           maxDisplayRadiance: tc.hdrMaxRadiance,
