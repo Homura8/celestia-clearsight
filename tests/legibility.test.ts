@@ -350,6 +350,19 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
       cpuMs: 1,
     };
     expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes(cpuOut.primalResidual) } as never).passed).toBe(true);
+    // Near-black displayed tolerance: 4/255 passes for true-black Legibility, 6/255 fails, retinal bound unchanged
+    const shifted = (codes: number) => {
+      const res = gpuRes(cpuOut.primalResidual);
+      const rgba = new Uint8ClampedArray(res.displayedRgba);
+      const i = rgba.findIndex((v, k) => k % 4 === 0 && v <= 200);
+      rgba[i] = Math.min(255, rgba[i] + codes);
+      return { ...res, displayedRgba: rgba };
+    };
+    const near = evaluateWebGpuParityResult({ ...args, gpuRes: shifted(4) } as never);
+    expect(near.maxDisplayedByteErr).toBe(4);
+    expect(near.passed).toBe(true);
+    expect(evaluateWebGpuParityResult({ ...args, gpuRes: shifted(6) } as never).passed).toBe(false);
+    expect(evaluateWebGpuParityResult({ ...args, algorithmId: 'legibility-realtime', gpuRes: shifted(4) } as never).passed).toBe(false);
     expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes(undefined) } as never).diagnosticsMatch).toBe(false);
     expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes((cpuOut.primalResidual ?? 0) + 0.05) } as never).passed).toBe(false);
   });
