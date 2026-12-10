@@ -16,7 +16,9 @@ test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
   test('enforces live WebGL2 GPU, WebGL2 HDR row-mapping & 13-case WebGPU parity self-tests including HDR, HiDPI, identity, Legibility ADMM/RT & fellow-eye', async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    // CI runs WebGPU on SwiftShader (software Vulkan): the 13 sequential GPU+CPU parity cases take ~2-3 min
+    // there (~4 s on real hardware). Only the time budget is generous; every parity tolerance stays strict.
+    test.setTimeout(330_000);
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'networkidle' });
@@ -35,7 +37,7 @@ test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
 
     // Strictly enforce WebGPU parity verification (NO silent skip when WebGPU is unavailable!)
     await expect(page.locator('.callout-ok')).toContainText('WebGPU Compute vs. CPU Reference', {
-      timeout: 90_000,
+      timeout: 270_000,
     });
     const parityText = (await page.locator('.callout-ok').textContent()) ?? '';
     expect(parityText).not.toContain('Not available in this browser');
