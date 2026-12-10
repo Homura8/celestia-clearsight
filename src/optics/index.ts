@@ -6,3 +6,4 @@ export * from './calibration';
 export * from './zernike';
 export * from './fft';
 export * from './psf';
+export * from './viewingDistance';

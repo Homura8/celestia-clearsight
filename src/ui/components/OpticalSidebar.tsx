@@ -394,7 +394,7 @@ export const OpticalSidebar: React.FC<OpticalSidebarProps> = ({
             type="range"
             min={25}
             max={120}
-            step={5}
+            step={1}
             value={config.viewingDistanceCm}
             onChange={(e) =>
               onChangeConfig({ ...config, viewingDistanceCm: parseInt(e.target.value, 10) })

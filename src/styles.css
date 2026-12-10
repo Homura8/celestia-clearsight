@@ -3297,3 +3297,76 @@ input[type='range']::-moz-range-thumb {
     color: CanvasText;
   }
 }
+
+/* Experimental blind-spot viewing-distance check (?distanceCheck=1). Plain, high-contrast and
+   motion-only where essential: no blur or decoration competes with the fixation target. */
+.studio-distance-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.studio-distance-check .btn-secondary {
+  min-height: 44px;
+}
+.distance-check {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #ffffff;
+  color: #111111;
+  outline: none;
+}
+.distance-check-panel {
+  max-width: 560px;
+  margin: var(--space-6, 32px) auto 0;
+  padding: var(--space-4, 20px);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.distance-check-panel h2 {
+  margin: 0 0 var(--space-3, 12px);
+  font-size: 22px;
+}
+.distance-check-note {
+  font-size: 14px;
+  color: #3a3a3a;
+}
+.distance-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-3, 12px);
+}
+.distance-check-actions button {
+  min-height: 44px;
+  min-width: 96px;
+}
+.distance-check-gone {
+  min-width: 160px;
+  font-size: 18px;
+}
+.distance-check-fixation,
+.distance-check-dot {
+  position: absolute;
+  top: 60%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.distance-check-fixation {
+  font: 700 32px/1 system-ui, sans-serif;
+  color: #000000;
+}
+.distance-check-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #000000;
+}
+@media (forced-colors: active) {
+  .distance-check-dot {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}
