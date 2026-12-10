@@ -23,7 +23,10 @@ import {
   SLOAN_LETTERS,
   thresholdFromPsychometric,
 } from '../src/metrics/letterAcuity';
+import { evaluateWebGpuParityResult, WEBGPU_SUPPORTED_ALGORITHMS } from '../src/gpu/webgpuOpticalEngine';
+import { evaluateCanonicalRetinalMetrics } from '../src/metrics/metrics';
 import {
+  linearRgbToRgba,
   buildCalibrationConfigForResidual,
   computeResidualRefraction,
   DEFAULT_OPTICAL_CONFIG,
@@ -296,5 +299,57 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     for (let i = 0; i < chart.image.g.length; i++) lowDiff = Math.max(lowDiff, Math.abs(low.displayed.g[i] - chart.image.g[i]));
     expect(lowDiff).toBeGreaterThan(0);
     expect(lowDiff).toBeLessThan(0.5);
+  });
+
+  it('routes both Legibility tiers to WebGPU and strictly checks the GPU Legibility ADMM primal residual', () => {
+    expect(WEBGPU_SUPPORTED_ALGORITHMS.has('clearsight-legibility')).toBe(true);
+    expect(WEBGPU_SUPPORTED_ALGORITHMS.has('legibility-realtime')).toBe(true);
+
+    const chart = buildLetterChart(10, psf.size);
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf);
+    const cpuOut = runAlgorithm('clearsight-legibility', chart.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble });
+    expect(cpuOut.iterationsUsed).toBe(8);
+    expect(Number.isFinite(cpuOut.primalResidual)).toBe(true);
+    const cpuRet = simulateRetinalImage(cpuOut.displayed, psf, 1);
+    const cpuMetrics = evaluateCanonicalRetinalMetrics(chart.image, cpuRet, psf, psf, 1, 180, cpuOut.clippedFraction, 0);
+    const gpuRes = (primalResidual: number | undefined) => ({
+      type: 'single-result' as const,
+      requestId: 0,
+      width: chart.image.width,
+      height: chart.image.height,
+      renderScale: 1,
+      maxDisplayRadiance: 1,
+      peakRadiance: 1,
+      hdrPixelFraction: 0,
+      psf,
+      previewPsf: psf,
+      displayedRgba: linearRgbToRgba(cpuOut.displayed),
+      unmodifiedRetinalRgba: linearRgbToRgba(cpuRet),
+      compensatedRetinalRgba: linearRgbToRgba(cpuRet),
+      unmodifiedMetrics: cpuMetrics,
+      compensatedMetrics: cpuMetrics,
+      preClipMin: cpuOut.preClipMin,
+      preClipMax: cpuOut.preClipMax,
+      iterationsUsed: cpuOut.iterationsUsed,
+      primalResidual,
+      computeBackend: 'webgpu' as const,
+    });
+    const args = {
+      label: 'Legibility ADMM',
+      algorithmId: 'clearsight-legibility' as const,
+      renderScale: 1,
+      hdrMaxRadiance: 1,
+      strength: DEFAULT_ALGORITHM_PARAMS.strength,
+      simulateOtherEye: false,
+      cpuDisplayed: cpuOut.displayed,
+      cpuRetinal: cpuRet,
+      cpuOtherEyeRetinal: null,
+      cpuMetrics,
+      cpuOut,
+      cpuMs: 1,
+    };
+    expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes(cpuOut.primalResidual) } as never).passed).toBe(true);
+    expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes(undefined) } as never).diagnosticsMatch).toBe(false);
+    expect(evaluateWebGpuParityResult({ ...args, gpuRes: gpuRes((cpuOut.primalResidual ?? 0) + 0.05) } as never).passed).toBe(false);
   });
 });

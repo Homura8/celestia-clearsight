@@ -13,7 +13,7 @@ async function attachErrorCollectors(page: Page) {
 }
 
 test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
-  test('enforces live WebGL2 GPU, WebGL2 HDR row-mapping & 10-case WebGPU parity self-tests including HDR, HiDPI, identity, Legibility-RT & fellow-eye', async ({
+  test('enforces live WebGL2 GPU, WebGL2 HDR row-mapping & 13-case WebGPU parity self-tests including HDR, HiDPI, identity, Legibility ADMM/RT & fellow-eye', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -46,6 +46,9 @@ test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
     expect(parityText).toContain('CSF-ADMM Strength 0 Identity: disp err 0/255');
     expect(parityText).toContain('TV-ADMM SDR 1× + Diagnostics');
     expect(parityText).toContain('RT-FIR Asymmetric Coma HiDPI 2×');
+    expect(parityText).toContain('Legibility ADMM ±0.25 D Ensemble 1×');
+    expect(parityText).toContain('Legibility ADMM HiDPI 2×');
+    expect(parityText).toContain('Legibility ADMM HDR 2× (low strength blend)');
     expect(parityText).toContain('Legibility-RT Polychromatic ±0.25 D Ensemble 1×');
     expect(parityText).toContain('Fellow-Eye Anisometropia (Mismatched FFT)');
     expect(parityText).toContain('diag OK');
