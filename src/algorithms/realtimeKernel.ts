@@ -11,6 +11,27 @@ export interface CompactInverseKernel {
   headroom: number;
   maxRadiance: number; // Upper linear radiance ceiling (>= 1.0; 1.0 = SDR, >1.0 = HDR headroom)
   isIdentity: boolean; // True when strength == 0 (bypass soft-knee on both CPU & GPU for exact identity)
+  /**
+   * Explicit display affine `out = cLow + cSpan · (K * src)` (Legibility-RT v2: cLow = lo, cSpan = α,
+   * identical to the ADMM target). When absent, the legacy headroom contract applies.
+   */
+  affine?: { cLow: number; cSpan: number };
+}
+
+/**
+ * Resolve the display affine `out = cLow + cSpan · (K * src)` of a compact kernel. Every backend
+ * (CPU reference, WebGL2 shader uniforms, WebGPU realtime-FIR uniforms) uses this one function.
+ * Legacy headroom contract: cLow = 0.65 h, cSpan = 1 − max(0, h − (H − 1)) − cLow.
+ */
+export function compactKernelAffine(
+  compact: Pick<CompactInverseKernel, 'headroom' | 'affine'>,
+  maxRadiance: number
+): { cLow: number; cSpan: number } {
+  if (compact.affine) return compact.affine;
+  const maxVal = Math.max(1, maxRadiance);
+  const cLow = compact.headroom * 0.65;
+  const topReserve = Math.max(0, compact.headroom - (maxVal - 1.0));
+  return { cLow, cSpan: 1 - topReserve - cLow };
 }
 
 /**
@@ -198,7 +219,6 @@ export function runRealtimeFirPrecompensation(
 ): AlgorithmResult {
   const t0 = performance.now();
   const { width, height } = src;
-  const n = width * height;
   const maxVal = Math.max(1.0, maxDisplayRadiance);
   const scale = Math.max(1.0, pixelScale);
 
@@ -223,11 +243,25 @@ export function runRealtimeFirPrecompensation(
 
   const firSize = resolveScaledFirSize(15, scale);
   const compact = designCompactInverseKernel(psf, params, luminanceCdM2, firSize, maxVal, scale);
+  return applyCompactKernel(src, compact, t0, 'realtime-fir');
+}
+
+/**
+ * CPU reference of the single-pass compact FIR shader for ANY CompactInverseKernel
+ * (bit-for-bit the same arithmetic as the WebGL2 / WebGPU realtime-FIR pipelines).
+ */
+export function applyCompactKernel(
+  src: LinearRgbImage,
+  compact: CompactInverseKernel,
+  t0: number = performance.now(),
+  algorithmId: AlgorithmResult['algorithmId'] = 'realtime-fir'
+): AlgorithmResult {
+  const { width, height } = src;
+  const n = width * height;
+  const maxVal = compact.maxRadiance;
   const kSize = compact.size;
   const half = (kSize - 1) >> 1;
-  const cLow = compact.headroom * 0.65;
-  const topReserve = Math.max(0, compact.headroom - (maxVal - 1.0));
-  const cSpan = 1 - topReserve - cLow;
+  const { cLow, cSpan } = compactKernelAffine(compact, maxVal);
 
   const outR = new Float32Array(n);
   const outG = new Float32Array(n);
@@ -315,7 +349,7 @@ export function runRealtimeFirPrecompensation(
   filterPlane(src.b, compact.channels[2], outB);
 
   return {
-    algorithmId: 'realtime-fir',
+    algorithmId,
     displayed: { width, height, r: outR, g: outG, b: outB },
     computeTimeMs: performance.now() - t0,
     preClipMin,

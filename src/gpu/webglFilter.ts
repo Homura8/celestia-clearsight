@@ -1,4 +1,4 @@
-import { CompactInverseKernel } from '../algorithms/realtimeKernel';
+import { CompactInverseKernel, compactKernelAffine } from '../algorithms/realtimeKernel';
 
 /**
  * Real-time WebGL2 linear-light spatial pre-compensation filter.
@@ -33,7 +33,8 @@ uniform sampler2D uSource;
 uniform sampler2D uKernel; // 15x15 RGBA32F (r=kR, g=kG, b=kB)
 uniform ivec2 uSrcSize;
 uniform int uKernelSize;
-uniform float uHeadroom;
+uniform float uCLow;  // display affine out = cLow + cSpan * (K * src), from compactKernelAffine()
+uniform float uCSpan;
 uniform float uMaxRadiance; // 1.0 = SDR [0, 1], >1.0 = HDR headroom [0, H]
 uniform int uHdrOutputMode; // 0 = clamped SDR sRGB, 1 = linear extended, 2 = unclamped extended sRGB
 uniform float uBlend; // 0 = exact unmodified identity (bypasses soft-knee), 1 = pre-compensated
@@ -79,9 +80,8 @@ float softKnee(float v, float maxVal) {
 void main() {
   int halfK = uKernelSize / 2;
   float maxVal = max(1.0, uMaxRadiance);
-  float cLow = uHeadroom * 0.65;
-  float topReserve = max(0.0, uHeadroom - (maxVal - 1.0));
-  float cSpan = 1.0 - topReserve - cLow;
+  float cLow = uCLow;
+  float cSpan = uCSpan;
 
   // Exact integer canvas coordinates (x = 0..w-1 left-to-right, y = 0..h-1 top-to-bottom)
   ivec2 px = ivec2(int(gl_FragCoord.x), (uSrcSize.y - 1) - int(gl_FragCoord.y));
@@ -298,7 +298,9 @@ export class WebGl2PrecompRenderer {
 
     gl.uniform2i(gl.getUniformLocation(this.program, 'uSrcSize'), w, h);
     gl.uniform1i(gl.getUniformLocation(this.program, 'uKernelSize'), kSize);
-    gl.uniform1f(gl.getUniformLocation(this.program, 'uHeadroom'), kernel.headroom);
+    const { cLow, cSpan } = compactKernelAffine(kernel, maxRadiance);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'uCLow'), cLow);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'uCSpan'), cSpan);
     gl.uniform1f(gl.getUniformLocation(this.program, 'uMaxRadiance'), maxRadiance);
     gl.uniform1i(gl.getUniformLocation(this.program, 'uHdrOutputMode'), hdrOutputMode);
     // Bypass soft-knee completely when kernel is exact identity (strength == 0)

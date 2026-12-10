@@ -770,7 +770,7 @@ describe('PR #1 Scientific Remediation Regression Tests (Algorithms & Optimizati
     expect(Math.abs(objAdmm - objPgd) / objInit).toBeLessThan(0.01);
   });
 
-  it('approaches exact identity at strength = 0 across ALL 9 algorithms', () => {
+  it('approaches exact identity at strength = 0 across ALL 11 catalog algorithms (incl. both Legibility tiers)', () => {
     const img = createSyntheticTextPattern(48, 48);
     const psf = generatePsf(DEFAULT_OPTICAL_CONFIG, { maxKernelSize: 27 });
 

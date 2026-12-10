@@ -1,0 +1,632 @@
+{
+ "condition": {
+  "id": "ho-phone-myopia-0.75",
+  "label": "Held-out: phone 2× (326 ppi) @35 cm, +0.75 D myopic",
+  "displayPpi": 326,
+  "viewingDistanceCm": 35,
+  "pupilMm": 3,
+  "residualMD": 0.75,
+  "cylD": 0,
+  "axisDeg": 0,
+  "maxKernel": 129,
+  "pixelScale": 2
+ },
+ "pixelsPerDegree": 78.40437912799825,
+ "designPsf": {
+  "size": 41,
+  "required": 41,
+  "reliability": "reliable",
+  "firstNullCpd": 12.250684238749727
+ },
+ "observerNoise": {
+  "ideal": {
+   "add": 0.0000012483270395993244,
+   "mult": 0.00009449037514859097
+  },
+  "sharp": {
+   "add": 0.0000012081570674920636,
+   "mult": 0.00007612828049283939
+  }
+ },
+ "reserveSizes": [
+  0.34,
+  0.49
+ ],
+ "generatedWith": {
+  "grid": 0.1,
+  "trialsPerLetter": 300,
+  "observerSeed": 424242,
+  "pixelScale": 2,
+  "heldout": true
+ },
+ "results": [
+  {
+   "method": "Original",
+   "acuity": {
+    "matched": {
+     "ideal": 0.1044,
+     "sharp": 0.24241645244215937,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.25": {
+     "ideal": 0.15222816399286987,
+     "sharp": 0.3815463917525773,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.25": {
+     "ideal": 0.024926686217008793,
+     "sharp": 0.08003533568904597,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.5": {
+     "ideal": 0.19139784946236563,
+     "sharp": 0.4857142857142857,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.5": {
+     "ideal": -0.06032608695652174,
+     "sharp": -0.0444976076555024,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "focus": {
+     "ideal": -0.1,
+     "sharp": -0.08859649122807017,
+     "censoredIdeal": "floor",
+     "censoredSharp": "none"
+    }
+   },
+   "reserve": {
+    "0.34": {
+     "matched": {
+      "ideal": 0.5448474884033203,
+      "sharp": 0.4406604766845703
+     },
+     "+0.25": {
+      "ideal": 0.4009380340576172,
+      "sharp": -2.9999942779541016
+     },
+     "-0.25": {
+      "ideal": 0.6639804840087891,
+      "sharp": 0.6747722625732422
+     },
+     "+0.5": {
+      "ideal": 0.3042125701904297,
+      "sharp": -2.9999942779541016
+     },
+     "-0.5": {
+      "ideal": 0.7444210052490234,
+      "sharp": 0.7809734344482422
+     },
+     "focus": {
+      "ideal": 0.7674694061279297,
+      "sharp": 0.8117465972900391
+     }
+    },
+    "0.49": {
+     "matched": {
+      "ideal": 0.8729152679443359,
+      "sharp": 0.8621578216552734
+     },
+     "+0.25": {
+      "ideal": 0.7751026153564453,
+      "sharp": 0.6440563201904297
+     },
+     "-0.25": {
+      "ideal": 0.9475536346435547,
+      "sharp": 0.9783382415771484
+     },
+     "+0.5": {
+      "ideal": 0.6672878265380859,
+      "sharp": 0.0054416656494140625
+     },
+     "-0.5": {
+      "ideal": 0.9920940399169922,
+      "sharp": 1.0333499908447266
+     },
+     "focus": {
+      "ideal": 1.007944107055664,
+      "sharp": 1.0492229461669922
+     }
+    }
+   },
+   "chromaP99": 3.727399544573018e-8,
+   "chromaMeanSignedB": 0,
+   "timeMs256": 0.0016250000044237822
+  },
+  {
+   "method": "ClearSight Legibility (shipped, 8 it)",
+   "acuity": {
+    "matched": {
+     "ideal": 0.04696707105719238,
+     "sharp": 0.1663316582914573,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.25": {
+     "ideal": 0.11657458563535911,
+     "sharp": 0.33060312732688013,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.25": {
+     "ideal": 0.004516129032258061,
+     "sharp": 0.10026548672566372,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.5": {
+     "ideal": 0.14140127388535031,
+     "sharp": 0.46023035230352305,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.5": {
+     "ideal": -0.030464716006884704,
+     "sharp": 0.06038216560509553,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "focus": {
+     "ideal": -0.040064620355411966,
+     "sharp": 0.051272727272727275,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    }
+   },
+   "reserve": {
+    "0.34": {
+     "matched": {
+      "ideal": 0.6744060516357422,
+      "sharp": 0.6199550628662109
+     },
+     "+0.25": {
+      "ideal": 0.5104923248291016,
+      "sharp": 0.09930610656738281
+     },
+     "-0.25": {
+      "ideal": 0.7770366668701172,
+      "sharp": 0.7635555267333984
+     },
+     "+0.5": {
+      "ideal": 0.3891162872314453,
+      "sharp": -2.9999942779541016
+     },
+     "-0.5": {
+      "ideal": 0.8229618072509766,
+      "sharp": 0.8114604949951172
+     },
+     "focus": {
+      "ideal": 0.8405170440673828,
+      "sharp": 0.8238887786865234
+     }
+    },
+    "0.49": {
+     "matched": {
+      "ideal": 0.9717350006103516,
+      "sharp": 0.9667339324951172
+     },
+     "+0.25": {
+      "ideal": 0.8685550689697266,
+      "sharp": 0.7977962493896484
+     },
+     "-0.25": {
+      "ideal": 1.023336410522461,
+      "sharp": 1.0357303619384766
+     },
+     "+0.5": {
+      "ideal": 0.7477283477783203,
+      "sharp": 0.3501720428466797
+     },
+     "-0.5": {
+      "ideal": 1.0502643585205078,
+      "sharp": 1.0545787811279297
+     },
+     "focus": {
+      "ideal": 1.061422348022461,
+      "sharp": 1.0604381561279297
+     }
+    }
+   },
+   "chromaP99": 3.239555823597584e-8,
+   "chromaMeanSignedB": 0,
+   "timeMs256": 692.5506250000326
+  },
+  {
+   "method": "Legibility-RT FIR (shipped)",
+   "acuity": {
+    "matched": {
+     "ideal": 0.09503386004514675,
+     "sharp": 0.2327683615819209,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.25": {
+     "ideal": 0.13876221498371336,
+     "sharp": 0.35266768292682926,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.25": {
+     "ideal": 0.036915887850467295,
+     "sharp": 0.11801385681293303,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.5": {
+     "ideal": 0.17982832618025751,
+     "sharp": 0.4589797344514326,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.5": {
+     "ideal": 0.003566529492455415,
+     "sharp": 0.03704819277108435,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "focus": {
+     "ideal": -0.01714876033057848,
+     "sharp": 0.014958448753462597,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    }
+   },
+   "reserve": {
+    "0.34": {
+     "matched": {
+      "ideal": 0.5968837738037109,
+      "sharp": 0.5006732940673828
+     },
+     "+0.25": {
+      "ideal": 0.46045875549316406,
+      "sharp": -2.3216686248779297
+     },
+     "-0.25": {
+      "ideal": 0.7016315460205078,
+      "sharp": 0.6904506683349609
+     },
+     "+0.5": {
+      "ideal": 0.3447589874267578,
+      "sharp": -2.9999942779541016
+     },
+     "-0.5": {
+      "ideal": 0.7534847259521484,
+      "sharp": 0.7742099761962891
+     },
+     "focus": {
+      "ideal": 0.7728366851806641,
+      "sharp": 0.7953586578369141
+     }
+    },
+    "0.49": {
+     "matched": {
+      "ideal": 0.9380092620849609,
+      "sharp": 0.9259700775146484
+     },
+     "+0.25": {
+      "ideal": 0.8454723358154297,
+      "sharp": 0.7500286102294922
+     },
+     "-0.25": {
+      "ideal": 0.9958591461181641,
+      "sharp": 1.0161609649658203
+     },
+     "+0.5": {
+      "ideal": 0.7317066192626953,
+      "sharp": 0.3432140350341797
+     },
+     "-0.5": {
+      "ideal": 1.0230388641357422,
+      "sharp": 1.0554485321044922
+     },
+     "focus": {
+      "ideal": 1.030111312866211,
+      "sharp": 1.066274642944336
+     }
+    }
+   },
+   "chromaP99": 3.1349369322697385e-8,
+   "chromaMeanSignedB": 0,
+   "timeMs256": 456.0307090000133
+  },
+  {
+   "method": "CSF-ADMM (current default)",
+   "acuity": {
+    "matched": {
+     "ideal": 0.10010857763300761,
+     "sharp": 0.22582480091012513,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.25": {
+     "ideal": 0.13451327433628318,
+     "sharp": 0.3506422018348624,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.25": {
+     "ideal": 0.04944852941176471,
+     "sharp": 0.1572093023255814,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.5": {
+     "ideal": 0.17695473251028807,
+     "sharp": 0.4672456575682382,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.5": {
+     "ideal": 0.026174496644295303,
+     "sharp": 0.13286852589641435,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "focus": {
+     "ideal": 0.021197411003236258,
+     "sharp": 0.12910521140609638,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    }
+   },
+   "reserve": {
+    "0.34": {
+     "matched": {
+      "ideal": 0.5934619903564453,
+      "sharp": 0.4952831268310547
+     },
+     "+0.25": {
+      "ideal": 0.4553661346435547,
+      "sharp": -0.6450519561767578
+     },
+     "-0.25": {
+      "ideal": 0.6924877166748047,
+      "sharp": 0.6624813079833984
+     },
+     "+0.5": {
+      "ideal": 0.33138084411621094,
+      "sharp": -2.9999942779541016
+     },
+     "-0.5": {
+      "ideal": 0.7408733367919922,
+      "sharp": 0.7314434051513672
+     },
+     "focus": {
+      "ideal": 0.7572154998779297,
+      "sharp": 0.7492275238037109
+     }
+    },
+    "0.49": {
+     "matched": {
+      "ideal": 0.9035625457763672,
+      "sharp": 0.8856410980224609
+     },
+     "+0.25": {
+      "ideal": 0.8061733245849609,
+      "sharp": 0.7076053619384766
+     },
+     "-0.25": {
+      "ideal": 0.9676265716552734,
+      "sharp": 0.9769191741943359
+     },
+     "+0.5": {
+      "ideal": 0.6901531219482422,
+      "sharp": 0.2804889678955078
+     },
+     "-0.5": {
+      "ideal": 0.9920940399169922,
+      "sharp": 1.0179805755615234
+     },
+     "focus": {
+      "ideal": 1.0013294219970703,
+      "sharp": 1.0273189544677734
+     }
+    }
+   },
+   "chromaP99": 0.048224642872810364,
+   "chromaMeanSignedB": -0.0026536383346546805,
+   "timeMs256": 12212.364333000034
+  },
+  {
+   "method": "Control: contrast remap only (no inverse)",
+   "acuity": {
+    "matched": {
+     "ideal": 0.10748299319727891,
+     "sharp": 0.25,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.25": {
+     "ideal": 0.15709090909090911,
+     "sharp": 0.3867741935483871,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.25": {
+     "ideal": 0.029595015576324005,
+     "sharp": 0.08961038961038958,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.5": {
+     "ideal": 0.19977528089887645,
+     "sharp": 0.487981220657277,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.5": {
+     "ideal": -0.04925650557620819,
+     "sharp": -0.03179571663920923,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "focus": {
+     "ideal": -0.08959435626102294,
+     "sharp": -0.07747747747747749,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    }
+   },
+   "reserve": {
+    "0.34": {
+     "matched": {
+      "ideal": 0.5325222015380859,
+      "sharp": 0.41710853576660156
+     },
+     "+0.25": {
+      "ideal": 0.3915996551513672,
+      "sharp": -2.9999942779541016
+     },
+     "-0.25": {
+      "ideal": 0.6531887054443359,
+      "sharp": 0.6576747894287109
+     },
+     "+0.5": {
+      "ideal": 0.29233360290527344,
+      "sharp": -2.9999942779541016
+     },
+     "-0.5": {
+      "ideal": 0.7305049896240234,
+      "sharp": 0.7656497955322266
+     },
+     "focus": {
+      "ideal": 0.7572383880615234,
+      "sharp": 0.7969837188720703
+     }
+    },
+    "0.49": {
+     "matched": {
+      "ideal": 0.8633251190185547,
+      "sharp": 0.8481159210205078
+     },
+     "+0.25": {
+      "ideal": 0.7654209136962891,
+      "sharp": 0.6311931610107422
+     },
+     "-0.25": {
+      "ideal": 0.9388790130615234,
+      "sharp": 0.9647426605224609
+     },
+     "+0.5": {
+      "ideal": 0.6578235626220703,
+      "sharp": -0.03296470642089844
+     },
+     "-0.5": {
+      "ideal": 0.9838085174560547,
+      "sharp": 1.0233020782470703
+     },
+     "focus": {
+      "ideal": 0.9987545013427734,
+      "sharp": 1.0401477813720703
+     }
+    }
+   },
+   "chromaP99": 3.0202517820043795e-8,
+   "chromaMeanSignedB": 0,
+   "timeMs256": 0.4688750000204891
+  },
+  {
+   "method": "Control: Legibility designed for in-focus eye (placebo)",
+   "acuity": {
+    "matched": {
+     "ideal": 0.09885583524027458,
+     "sharp": 0.22663438256658597,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.25": {
+     "ideal": 0.1431239388794567,
+     "sharp": 0.37492877492877497,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.25": {
+     "ideal": 0.013391557496360992,
+     "sharp": 0.06021840873634946,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "+0.5": {
+     "ideal": 0.18175965665236055,
+     "sharp": 0.4807032590051458,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "-0.5": {
+     "ideal": -0.06079365079365081,
+     "sharp": -0.03577981651376147,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    },
+    "focus": {
+     "ideal": -0.08059914407988589,
+     "sharp": -0.05938606847697757,
+     "censoredIdeal": "none",
+     "censoredSharp": "none"
+    }
+   },
+   "reserve": {
+    "0.34": {
+     "matched": {
+      "ideal": 0.5620021820068359,
+      "sharp": 0.47071266174316406
+     },
+     "+0.25": {
+      "ideal": 0.41313743591308594,
+      "sharp": -2.9999942779541016
+     },
+     "-0.25": {
+      "ideal": 0.6865482330322266,
+      "sharp": 0.7004642486572266
+     },
+     "+0.5": {
+      "ideal": 0.31192588806152344,
+      "sharp": -2.9999942779541016
+     },
+     "-0.5": {
+      "ideal": 0.7624225616455078,
+      "sharp": 0.8021678924560547
+     },
+     "focus": {
+      "ideal": 0.7857112884521484,
+      "sharp": 0.8292789459228516
+     }
+    },
+    "0.49": {
+     "matched": {
+      "ideal": 0.8920841217041016,
+      "sharp": 0.8850345611572266
+     },
+     "+0.25": {
+      "ideal": 0.7911472320556641,
+      "sharp": 0.6696453094482422
+     },
+     "-0.25": {
+      "ideal": 0.9635181427001953,
+      "sharp": 0.9960880279541016
+     },
+     "+0.5": {
+      "ideal": 0.6797962188720703,
+      "sharp": 0.10414695739746094
+     },
+     "-0.5": {
+      "ideal": 1.0094890594482422,
+      "sharp": 1.047231674194336
+     },
+     "focus": {
+      "ideal": 1.0227527618408203,
+      "sharp": 1.061594009399414
+     }
+    }
+   },
+   "chromaP99": 3.1269522082766343e-8,
+   "chromaMeanSignedB": 0,
+   "timeMs256": 1265.8229580000043
+  }
+ ]
+}

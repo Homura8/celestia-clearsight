@@ -3,6 +3,7 @@ import {
   ALGORITHM_CATALOG,
   AlgorithmId,
   AlgorithmParams,
+  legibilityContextEnsemble,
   runAlgorithm,
 } from '../../algorithms';
 import {
@@ -334,17 +335,22 @@ export const CalibrationWorkspace: React.FC<CalibrationWorkspaceProps> = ({
     const linearSrc = rgbaToLinearRgb(srcRgba, SWEEP_W, SWEEP_H);
     CANDIDATE_DIOPTERS.forEach((magD, idx) => {
       const targetResidualMD = magD === 0 ? 0 : residualSign * magD;
-      const { psf } = buildCalibrationPatchModel(
+      const { config: patchConfig, psf } = buildCalibrationPatchModel(
         snapshotConfig,
         targetResidualMD,
         activeTestCyl,
         effectiveSweepAxis,
         65
       );
+      // Same context as the worker's calibration-sweep path (incl. the Legibility design ensemble)
       const res = runAlgorithm(
         effectivePreviewAlgId,
         linearSrc,
-        { psf, luminanceCdM2: snapshotConfig.displayLuminanceCdM2 },
+        {
+          psf,
+          luminanceCdM2: snapshotConfig.displayLuminanceCdM2,
+          psfEnsemble: legibilityContextEnsemble(effectivePreviewAlgId, patchConfig, 65, psf),
+        },
         snapshotParams
       );
       paintSinglePatch(idx, {

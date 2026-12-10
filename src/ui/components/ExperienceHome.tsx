@@ -135,6 +135,9 @@ function paintRgba(
   ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
 }
 
+/** Window width (CSS px) at which the Focus Studio can show both 1:1 previews side by side (see styles.css). */
+export const STUDIO_SIDE_BY_SIDE_MIN_WIDTH = 1400;
+
 export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   config,
   onChangeConfig,
@@ -170,10 +173,11 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
   const [stageMode, setStageMode] = useState<'direct' | 'curtain'>('direct');
   const [curtainPos, setCurtainPos] = useState<number>(50);
   const [baselineMode, setBaselineMode] = useState<'clearsight' | TypographicBaselineMode>('clearsight');
-  // On compact mobile screens, show the active filtered sample by default with 1-tap toggle to Original/Both
-  // so the 1:1 preview and adjustment controls fit together without repetitive scrolling.
+  // Show both 1:1 previews only when the window is wide enough to place them side by side; otherwise show
+  // the filtered sample with a 1-tap Filtered/Original toggle in the same spot (an in-place A/B is also the
+  // fairer comparison: same position, same viewing distance) so preview and controls fit on one screen.
   const [directFocusView, setDirectFocusView] = useState<DirectFocusView>(() =>
-    typeof window !== 'undefined' && window.innerWidth <= 900 ? 'compensated' : 'both'
+    typeof window !== 'undefined' && window.innerWidth < STUDIO_SIDE_BY_SIDE_MIN_WIDTH ? 'compensated' : 'both'
   );
   const [isSimulatingBaselineCurtain, setIsSimulatingBaselineCurtain] = useState(false);
 
@@ -439,7 +443,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
     onChangeConfig(nextConfig);
     setBaselineMode('clearsight');
     if (!isPersonalizedAlg) {
-      onChangeAlgorithm('csf-perceptual-admm');
+      onChangeAlgorithm('clearsight-legibility');
     }
   };
 
@@ -578,7 +582,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
       </section>
 
       {/* BEAT 2 — INTERACTIVE FOCUS STUDIO */}
-      <section id="focus-studio" className="celestia-section" aria-labelledby="studio-heading">
+      <section id="focus-studio" className="celestia-section studio-section" aria-labelledby="studio-heading">
         <div className="section-head">
           <div>
             <p className="eyebrow">✦ Focus Studio</p>
@@ -807,7 +811,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                     onClick={() => {
                       setBaselineMode('clearsight');
                       if (!isPersonalizedAlg) {
-                        onChangeAlgorithm('csf-perceptual-admm');
+                        onChangeAlgorithm('clearsight-legibility');
                       }
                     }}
                   >
@@ -860,52 +864,6 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
 
             {/* Shared Everyday Controls */}
             <div className="studio-common-controls">
-              <label className={`studio-slider ${!strengthApplies ? 'is-disabled' : ''}`}>
-                <div className="studio-slider-row">
-                  <span>Filter strength</span>
-                  <strong className="tabular">
-                    {!strengthApplies
-                      ? baselineMode === 'bold-tracked'
-                        ? 'N/A (Bold text)'
-                        : baselineMode === 'magnified-135'
-                          ? 'N/A (Larger text)'
-                          : 'Off (Unmodified)'
-                      : `${Math.round(algoParams.strength * 100)}%${algoParams.strength === 0 ? ' (off)' : ''}`}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  disabled={!strengthApplies}
-                  value={algoParams.strength}
-                  onChange={(e) =>
-                    onChangeAlgoParams({ ...algoParams, strength: parseFloat(e.target.value) })
-                  }
-                />
-              </label>
-
-              <label className="studio-slider">
-                <div className="studio-slider-row">
-                  <span>Viewing distance</span>
-                  <strong className="tabular">{config.viewingDistanceCm} cm</strong>
-                </div>
-                <input
-                  type="range"
-                  min={25}
-                  max={110}
-                  step={5}
-                  value={config.viewingDistanceCm}
-                  onChange={(e) =>
-                    onChangeConfig({
-                      ...config,
-                      viewingDistanceCm: parseInt(e.target.value, 10),
-                    })
-                  }
-                />
-              </label>
-
               <div className="studio-polarity-row">
                 <span>Sample surface:</span>
                 <div className="segmented-pill" role="group" aria-label="Sample text polarity">
@@ -1007,17 +965,48 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   type="button"
                   className={stageMode === 'direct' ? 'active' : ''}
                   onClick={() => setStageMode('direct')}
+                  aria-label="See with your own eyes (1:1)"
                 >
-                  <Eye size={15} aria-hidden="true" /> See with your own eyes (1:1)
+                  <Eye size={15} aria-hidden="true" /> Own eyes (1:1)
                 </button>
                 <button
                   type="button"
                   className={stageMode === 'curtain' ? 'active' : ''}
                   onClick={() => setStageMode('curtain')}
+                  aria-label="Simulated eye curtain"
                 >
-                  <SplitSquareHorizontal size={15} aria-hidden="true" /> Simulated eye curtain
+                  <SplitSquareHorizontal size={15} aria-hidden="true" /> Eye curtain
                 </button>
               </div>
+
+              {stageMode === 'direct' && (
+                <div className="mobile-compare-bar" role="group" aria-label="Compare filtered or original view">
+                  <span className="visually-hidden">Compare:</span>
+                  <div className="segmented-pill">
+                    <button
+                      type="button"
+                      className={directFocusView === 'compensated' ? 'active' : ''}
+                      onClick={() => setDirectFocusView('compensated')}
+                    >
+                      Filtered
+                    </button>
+                    <button
+                      type="button"
+                      className={directFocusView === 'unmodified' ? 'active' : ''}
+                      onClick={() => setDirectFocusView('unmodified')}
+                    >
+                      Original
+                    </button>
+                    <button
+                      type="button"
+                      className={directFocusView === 'both' ? 'active' : ''}
+                      onClick={() => setDirectFocusView('both')}
+                    >
+                      Both
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="sample-pills" role="group" aria-label="Sample content">
                 {(
@@ -1038,35 +1027,6 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                 ))}
               </div>
             </div>
-
-            {stageMode === 'direct' && (
-              <div className="mobile-compare-bar" role="group" aria-label="Compare filtered or original view">
-                <span className="mobile-compare-label">Quick compare:</span>
-                <div className="segmented-pill">
-                  <button
-                    type="button"
-                    className={directFocusView === 'compensated' ? 'active' : ''}
-                    onClick={() => setDirectFocusView('compensated')}
-                  >
-                    Filtered
-                  </button>
-                  <button
-                    type="button"
-                    className={directFocusView === 'unmodified' ? 'active' : ''}
-                    onClick={() => setDirectFocusView('unmodified')}
-                  >
-                    Original
-                  </button>
-                  <button
-                    type="button"
-                    className={directFocusView === 'both' ? 'active' : ''}
-                    onClick={() => setDirectFocusView('both')}
-                  >
-                    Both
-                  </button>
-                </div>
-              </div>
-            )}
 
             {stimulusId === 'custom-text' && (
               <div className="studio-custom-text">
@@ -1139,7 +1099,7 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   {showCompFigure && (
                     <figure className="stage-figure stage-figure-accent">
                       <figcaption>
-                        <strong>{comparisonHeading}</strong>
+                        <strong title={comparisonHeading}>{comparisonHeading}</strong>
                         <span className="quiet-tag quiet-tag-accent">{comparisonTagText}</span>
                       </figcaption>
                       <div className="physical-canvas-frame">
@@ -1257,6 +1217,59 @@ export const ExperienceHome: React.FC<ExperienceHomeProps> = ({
                   </label>
                 </div>
               )}
+            </div>
+
+            {/* Quick controls sit directly under the preview so adjusting and looking need no scrolling */}
+            <div className="stage-quick-controls">
+              <label className={`studio-slider ${!strengthApplies ? 'is-disabled' : ''}`}>
+                <div className="studio-slider-row">
+                  <span>Filter strength</span>
+                  <strong className="tabular">
+                    {!strengthApplies
+                      ? baselineMode === 'bold-tracked'
+                        ? 'N/A (Bold text)'
+                        : baselineMode === 'magnified-135'
+                          ? 'N/A (Larger text)'
+                          : 'Off (Unmodified)'
+                      : `${Math.round(algoParams.strength * 100)}%${algoParams.strength === 0 ? ' (off)' : ''}`}
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  disabled={!strengthApplies}
+                  value={algoParams.strength}
+                  onChange={(e) =>
+                    onChangeAlgoParams({ ...algoParams, strength: parseFloat(e.target.value) })
+                  }
+                />
+              </label>
+
+              <label className="studio-slider">
+                <div className="studio-slider-row">
+                  <span>Viewing distance</span>
+                  <strong className="tabular">{config.viewingDistanceCm} cm</strong>
+                </div>
+                <input
+                  type="range"
+                  min={25}
+                  max={110}
+                  step={5}
+                  value={config.viewingDistanceCm}
+                  onChange={(e) =>
+                    onChangeConfig({
+                      ...config,
+                      viewingDistanceCm: parseInt(e.target.value, 10),
+                    })
+                  }
+                />
+              </label>
+              <p className="panel-hint studio-distance-hint">
+                Set distance to where your eyes are <em>now</em>; if you lean in to read, slide it closer too.
+              </p>
+
             </div>
 
             {/* Quiet Physical & Optical Footing */}

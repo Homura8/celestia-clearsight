@@ -3,6 +3,8 @@ import { PsfResult } from '../optics/types';
 
 export type AlgorithmId =
   | 'unmodified'
+  | 'clearsight-legibility'
+  | 'legibility-realtime'
   | 'wiener-affine'
   | 'wiener-clipped'
   | 'ji-tonemap'
@@ -74,6 +76,27 @@ export const ALGORITHM_CATALOG: AlgorithmMetadata[] = [
     personalized: false,
     reference: 'Control baseline',
     description: 'Original display signal without optical pre-compensation or enhancement.',
+  },
+  {
+    id: 'clearsight-legibility',
+    name: 'ClearSight Legibility (Achromatic, Contrast-Targeted, Defocus-Robust)',
+    shortName: 'Legibility',
+    category: 'bounded-optimization',
+    personalized: true,
+    reference:
+      'ClearSight 2026 effectiveness study (luminance-PSF bounded ADMM + explicit target contrast + ±0.125 D expected-loss ensemble, true-black text)',
+    description:
+      'Solves one achromatic luminance plane against the photopic luminance PSF (no colour fringes on text), targets a sharp letter at reduced contrast instead of the unattainable full-contrast original while keeping text at true display black, and averages over ±0.125 D defocus uncertainty so small prescription or distance errors do not distort text.',
+  },
+  {
+    id: 'legibility-realtime',
+    name: 'ClearSight Legibility Real-Time (Single-Pass FIR)',
+    shortName: 'Legibility-RT',
+    category: 'realtime-gpu',
+    personalized: true,
+    reference: 'Closed-form, ensemble-robust luminance inverse of the Legibility design cropped to a compact FIR',
+    description:
+      'Single-pass GPU tier of ClearSight Legibility: one achromatic CSF-weighted, ±0.25 D-robust inverse kernel (15×15 at 1×, 29×29 at 2×) applied identically to R, G and B with the same target-contrast mapping. Effective while the blur fits the kernel support.',
   },
   {
     id: 'csf-perceptual-admm',
@@ -159,6 +182,11 @@ export const ALGORITHM_CATALOG: AlgorithmMetadata[] = [
 
 export interface PrecompensationContext {
   psf: PsfResult;
+  /**
+   * Optional defocus-uncertainty ensemble (PSFs at the design defocus ± offsets with prior weights)
+   * used by robust methods ('clearsight-legibility'). Must be generated at the same pixel scale as `psf`.
+   */
+  psfEnsemble?: Array<{ psf: PsfResult; weight: number }>;
   luminanceCdM2: number;
   /** Physical maximum linear display radiance relative to SDR diffuse white (1.0 = SDR, >1.0 = HDR headroom). */
   maxDisplayRadiance?: number;

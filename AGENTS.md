@@ -8,6 +8,7 @@ Before any non-trivial change, inspect the relevant code and docs:
 
 - `README.md` for architecture layout and local verification commands;
 - `docs/RESEARCH_AND_VALIDATION.md` for optical equations, literature audit findings, benchmark baselines, and documented model assumptions;
+- `docs/COMPENSATION_EFFECTIVENESS.md` for the letter-acuity observer, effectiveness diagnoses, the Legibility design rationale, Phase 2 quality/cost trade-offs, and the human-testing protocol;
 - `docs/ANDROID_ARCHITECTURE.md` for future rootless Android portability constraints;
 - `src/styles/tokens.css` (and canonical `Homura8/celestiaglow` `DESIGN_LANGUAGE.md`) for the Celestia Design Language v4.0 visual system;
 - `package.json`, `.github/workflows/ci.yml`, `tests/`, and `scripts/` before changing builds, solvers, or verification workflows.
@@ -28,6 +29,7 @@ Confidence is not evidence. Verify claims against code, equations, or live execu
 ## 3. Scientific & clinical integrity invariants
 
 - **Non-medical positioning:** ClearSight is an experimental computational vision accessibility aid, never a medical device, diagnostic instrument, or replacement for prescribed eyewear. Perceptual calibration tunes an experimental filter—never present it as clinical refraction.
+- **Reading vs. Lab previews:** only the Optical Lab requests `detail: 'full'` previews (PSNR/SSIM/CSF fidelity metrics); every other view requests `'reading'`, whose fidelity fields are NaN and must never be displayed.
 - **Simulated vs. human evidence:** Never equate simulated retinal PSNR/SSIM/CSF improvements with verified human reading speed, acuity, or visual comfort.
 - **Physical optical consistency (`src/optics/`, `src/algorithms/`, `src/gpu/`):**
   - Process optical simulation and pre-compensation strictly in **linear display light** (IEC 61966-2-1 EOTF/OETF) bounded in `[0, H]` (`H = 1.0` for SDR; `H > 1.0` only when extended-range HDR is explicitly enabled/simulated).
@@ -37,6 +39,8 @@ Confidence is not evidence. Verify claims against code, equations, or live execu
   - Preserve physical-scale invariance (`pixelScale = renderScale`) across HiDPI backing resolutions: scale ADMM `lambdaTv` by `s` and `rhoW` by `s^2`, Fourier smoothness `smoothGamma` by `s^2`, compact FIR taps via `resolveScaledFirSize(15, s)` (up to `29×29`), and unsharp-mask `unsharpSigmaPx` by `s`.
   - Keep CPU (`realtimeKernel.ts`), WebGL2 GPU (`webglFilter.ts`), and WebGPU compute (`webgpuOpticalEngine.ts`) filtering as exact **2D spatial convolution** (`-dx, -dy`), with bit-exact identity bypass (`isIdentity`) at `strength = 0`, finite-value guards, and CPU-matching solver diagnostics (`preClipMin/Max`, ADMM objectives, complete 2-block primal/dual residuals, `converged`).
   - Preserve exact symmetric PSF subpixel integration, HOA-inclusive Nyquist phase-step checks, pre-renormalization captured-energy/reliability reporting, and exact Euclidean projection (`projectReflectBoxInPlace`) in bounded ADMM.
+  - Judge compensation changes by **predicted legibility, not pixel fidelity**. Use the computational letter-acuity observer (`src/metrics/letterAcuity.ts`, `scripts/effectiveness/`) and report all of: matched, ±0.25/±0.5 D mismatch, in-focus ("with glasses") acuity and reserve, and achromatic-text chroma. Never present observer predictions as human results.
+  - Keep `clearsight-legibility` / `legibility-realtime` **exactly achromatic** on grey content: solve one luminance plane against `psf.luminancePsf`, and use one shared FIR for R, G and B. Keep the strength → target-contrast mapping (`α = 1 − 0.6·strength`, identity at 0) identical across CPU, WebGL2 and WebGPU. Build design ensembles on every execution path (worker, WebGPU, UI fallbacks, Lab live shader, study scripts) with `legibilityContextEnsemble(id, config, maxKernel, psf)` (±0.125 D for the ADMM tier, ±0.25 D for the real-time FIR) at the same pixel scale as the centre PSF; keep both Legibility tiers in the WebGPU startup self-check (`buildWebGpuStartupChecks`); run effectiveness studies at the shipped `pixelScale` and keep the control baselines and `--heldout` conditions (never tune on them); and keep Legibility text at true black (`LEGIBILITY_LOWER_HEADROOM_FRACTION = 0`) on CPU, WebGL2 and WebGPU; the real-time tier carries its target as an explicit `CompactInverseKernel.affine`, always resolved through `compactKernelAffine`. Size the real-time FIR with `resolveLegibilityFirSize` (≤ 29 taps).
   - Propagate `degraded` / `unreliable` PSF model reliability honestly from the **active preview PSF** (`result.previewPsf ?? psf`) wherever metrics, rankings, or stimuli are shown.
 - **Psychophysical & physical-scale invariants (`src/stimuli/`, `src/metrics/`, `src/ui/`):**
   - Never let CSS borders or `border-box` shrink calibrated 1:1 CSS pixel canvases or Split Curtain stages (`box-sizing: content-box; border: 0` on calibrated `<canvas>` elements; wrap `.split-stage` inside `.physical-canvas-frame` so narrow 390px viewports scroll cleanly at exact 1:1 scale without page overflow).
@@ -71,7 +75,7 @@ python3 scripts/cross_validate_reference.py
 npm run test:e2e
 ```
 
-Run `npm run benchmark` when optical physics or pre-compensation algorithms change. Add focused regression tests (unit, Python reference, or Playwright E2E) whenever fixing a real defect, and keep test names/assertions honest about what is verified.
+Run `npm run benchmark` when optical physics or pre-compensation algorithms change, and for compensation changes also run at least `npm run study:effectiveness -- desk-myopia-1.0 --quick` (commit the updated `scripts/effectiveness/results/*.json` when results change). Add focused regression tests (unit, Python reference, or Playwright E2E) whenever fixing a real defect, and keep test names/assertions honest about what is verified.
 
 ## 7. Git & pull request workflow
 

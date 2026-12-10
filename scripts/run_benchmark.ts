@@ -8,9 +8,14 @@
  * across 6 refractive profiles under identical Wave-Optics Polychromatic LCA PSF degradation.
  *
  * Run via: npm run benchmark
+ *
+ * NOTE: these are retinal pixel-fidelity metrics (PSNR/SSIM/CSF-RMSE vs. the sharp source). They do
+ * not measure letter legibility; see `npm run study:effectiveness` and
+ * docs/COMPENSATION_EFFECTIVENESS.md for the letter-acuity / legibility-reserve evaluation.
  */
 import {
   ALGORITHM_CATALOG,
+  buildLegibilityEnsemble,
   DEFAULT_ALGORITHM_PARAMS,
   runAlgorithm,
   simulateRetinalImage,
@@ -165,6 +170,7 @@ function main() {
       psfModel: 'wave-polychromatic',
     };
     const psf = generatePsf(cfg, { maxKernelSize: 65 });
+    const psfEnsemble = buildLegibilityEnsemble(cfg, 65, psf);
     const res = psf.residual;
 
     console.log(`--- ${preset.name} ---`);
@@ -196,7 +202,7 @@ function main() {
         const out = runAlgorithm(
           meta.id,
           s.img,
-          { psf, luminanceCdM2: cfg.displayLuminanceCdM2 },
+          { psf, psfEnsemble, luminanceCdM2: cfg.displayLuminanceCdM2 },
           DEFAULT_ALGORITHM_PARAMS
         );
         const retinal = simulateRetinalImage(out.displayed, psf);

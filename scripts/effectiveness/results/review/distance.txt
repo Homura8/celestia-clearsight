@@ -1,0 +1,18 @@
+-2 D, 9 px, set 70 cm | Original                           | readable from 78.2 cm
+-2 D, 9 px, set 70 cm | Shipped Legibility, fixed          | readable from 81.1 cm
+-2 D, 9 px, set 70 cm | Shipped Legibility, tracked        | readable from 83.8 cm
+-2 D, 9 px, set 70 cm | Distance ensemble ×{0.85,1,1.2}, fixed | readable from 80.1 cm
+-2 D, 9 px, set 70 cm | Distance ensemble ×{1,1.2,1.4}, fixed | readable from 80.6 cm
+-2 D, 9 px, set 70 cm | Shipped, set 1.3× further, fixed   | readable from 75.8 cm
+-3 D, 12 px, set 45 cm | Original                           | readable from 57.4 cm
+-3 D, 12 px, set 45 cm | Shipped Legibility, fixed          | readable from 57.7 cm
+-3 D, 12 px, set 45 cm | Shipped Legibility, tracked        | readable from 73.4 cm
+-3 D, 12 px, set 45 cm | Distance ensemble ×{0.85,1,1.2}, fixed | readable from 58.2 cm
+-3 D, 12 px, set 45 cm | Distance ensemble ×{1,1.2,1.4}, fixed | readable from 58.8 cm
+-3 D, 12 px, set 45 cm | Shipped, set 1.3× further, fixed   | readable from 63.5 cm
+-1.5 D, 7 px, set 60 cm | Original                           | readable from 94.3 cm
+-1.5 D, 7 px, set 60 cm | Shipped Legibility, fixed          | readable from 95.4 cm
+-1.5 D, 7 px, set 60 cm | Shipped Legibility, tracked        | readable from 98.2 cm
+-1.5 D, 7 px, set 60 cm | Distance ensemble ×{0.85,1,1.2}, fixed | readable from 95.1 cm
+-1.5 D, 7 px, set 60 cm | Distance ensemble ×{1,1.2,1.4}, fixed | readable from 96.1 cm
+-1.5 D, 7 px, set 60 cm | Shipped, set 1.3× further, fixed   | readable from 96.6 cm
