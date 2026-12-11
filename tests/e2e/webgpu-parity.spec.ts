@@ -13,10 +13,10 @@ async function attachErrorCollectors(page: Page) {
 }
 
 test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
-  test('enforces live WebGL2 GPU, WebGL2 HDR row-mapping & 13-case WebGPU parity self-tests including HDR, HiDPI, identity, Legibility ADMM/RT & fellow-eye', async ({
+  test('enforces live WebGL2 GPU, WebGL2 HDR row-mapping & 14-case WebGPU parity self-tests including HDR, HiDPI, identity, Legibility ADMM/RT & fellow-eye', async ({
     page,
   }) => {
-    // CI runs WebGPU on SwiftShader (software Vulkan): the 13 sequential GPU+CPU parity cases take ~2-3 min
+    // CI runs WebGPU on SwiftShader (software Vulkan): the 14 sequential GPU+CPU parity cases take ~2-3 min
     // there (~4 s on real hardware). Only the time budget is generous; every parity tolerance stays strict.
     test.setTimeout(330_000);
     const { consoleErrors, pageErrors } = await attachErrorCollectors(page);
@@ -50,6 +50,7 @@ test.describe('Celestia ClearSight WebGPU & HDR Parity Suite', () => {
     expect(parityText).toContain('RT-FIR Asymmetric Coma HiDPI 2×');
     expect(parityText).toContain('Legibility ADMM ±0.125 D Ensemble 1×');
     expect(parityText).toContain('Legibility ADMM HiDPI 2×');
+    expect(parityText).toContain('Legibility ADMM Dark Page HiDPI 2× (background lift)');
     expect(parityText).toContain('Legibility ADMM HDR 2× (low strength blend)');
     expect(parityText).toContain('Legibility-RT Polychromatic ±0.25 D Ensemble 1×');
     expect(parityText).toContain('Fellow-Eye Anisometropia (Mismatched FFT)');

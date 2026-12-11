@@ -63,6 +63,14 @@ class GpuParityCheck(private val fx: JsonObject) {
 
     private fun image(): LinearImage = fx["image"]!!.jsonObject.let { LinearImage(it["width"]!!.i, it["height"]!!.i, it["r"]!!.floats(), it["g"]!!.floats(), it["b"]!!.floats()) }
 
+    /** The case's source: the fixture image, or its inverse (light on dark) for dark-mode cases. */
+    private fun imageFor(o: JsonObject): LinearImage {
+        val img = image()
+        if (o.opt("inverted")?.jsonPrimitive?.boolean != true) return img
+        val inv = { a: FloatArray -> FloatArray(a.size) { 1f - a[it] } }
+        return LinearImage(img.width, img.height, inv(img.r), inv(img.g), inv(img.b))
+    }
+
     private fun toRgba(img: LinearImage) = FloatArray(img.width * img.height * 4).also { a ->
         for (i in 0 until img.width * img.height) { a[4 * i] = img.r[i]; a[4 * i + 1] = img.g[i]; a[4 * i + 2] = img.b[i]; a[4 * i + 3] = 1f }
     }
@@ -79,10 +87,11 @@ class GpuParityCheck(private val fx: JsonObject) {
 
     fun admmMatchesReferenceWithinFp32Tolerance() {
         val img = image()
-        val src = LinearTexture(img.width, img.height).also { it.upload(toRgba(img)) }
+        val src = LinearTexture(img.width, img.height)
         val out = LinearTexture(img.width, img.height)
         for (c in fx["cases"]!!.jsonArray) {
             val o = c.jsonObject
+            src.upload(toRgba(imageFor(o)))
             val ctx = DesignContext.create(config(o["config"]!!.jsonObject), o["pixelScale"]!!.d, o["maxDisplayRadiance"]!!.d)
             val plan = Compensators.legibility.plan(ctx, o["strength"]!!.d) as LuminanceAdmmPlan
             val gpu = GpuLegibilityAdmm(img.width, img.height, plan)
@@ -102,10 +111,11 @@ class GpuParityCheck(private val fx: JsonObject) {
 
     fun realtimeFirMatchesReference() {
         val img = image()
-        val src = LinearTexture(img.width, img.height).also { it.upload(toRgba(img)) }
+        val src = LinearTexture(img.width, img.height)
         val out = LinearTexture(img.width, img.height)
         for (c in fx["cases"]!!.jsonArray) {
             val o = c.jsonObject
+            src.upload(toRgba(imageFor(o)))
             val ctx = DesignContext.create(config(o["config"]!!.jsonObject), o["pixelScale"]!!.d, o["maxDisplayRadiance"]!!.d)
             val plan = Compensators.legibilityRealtime().plan(ctx, o["strength"]!!.d) as FirPlan
             val fir = GpuFir(plan.kernel)

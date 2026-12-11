@@ -4,7 +4,10 @@ import {
   compactKernelAffine,
   buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
+  createPaddedWorkspace,
+  legibilityBackgroundLift,
   legibilityContextEnsemble,
+  legibilityDarkLiftAmplitude,
   DEFAULT_ALGORITHM_PARAMS,
   legibilityTargetContrast,
   runAlgorithm,
@@ -25,7 +28,15 @@ import {
   SLOAN_LETTERS,
   thresholdFromPsychometric,
 } from '../src/metrics/letterAcuity';
-import { LEGIBILITY_LOWER_HEADROOM_FRACTION, legibilitySpreadD } from '../src/algorithms/legibility';
+import {
+  LEGIBILITY_DARK_BACKGROUND_LIFT,
+  LEGIBILITY_DARK_LIFT_FLARE,
+  LEGIBILITY_DARK_LIFT_MIN_CONTRAST,
+  LEGIBILITY_DARK_LIFT_REF_BACKGROUND_Y,
+  LEGIBILITY_DARK_LIFT_REF_TEXT_Y,
+  LEGIBILITY_LOWER_HEADROOM_FRACTION,
+  legibilitySpreadD,
+} from '../src/algorithms/legibility';
 import {
   buildWebGpuStartupChecks,
   evaluateWebGpuParityResult,
@@ -392,6 +403,70 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     expect(inkN).toBeGreaterThan(100);
     expect(inkNearBlack / inkN).toBeGreaterThan(0.5);
     expect(planeStats(out.displayed.r).min).toBe(0);
+  });
+
+  it('lifts only dark local backgrounds (polarity-aware target) and improves dark-mode letter identification', () => {
+    expect(LEGIBILITY_DARK_BACKGROUND_LIFT).toBe(0.2);
+    const ppd = psf.residual.pixelsPerDegree;
+    const h = letterHeightPxForLogMar(0.5, ppd);
+    const light = buildLetterChart(h, psf.size, 'positive');
+    const dark = buildLetterChart(h, psf.size, 'negative');
+    const alpha = legibilityTargetContrast(DEFAULT_ALGORITHM_PARAMS.strength);
+    const ws = createPaddedWorkspace(light.image.width, light.image.height, psf.size);
+    const lum = (img: typeof light.image) => {
+      const y = new Float32Array(img.r.length);
+      for (let i = 0; i < y.length; i++) y[i] = 0.2126 * img.r[i] + 0.7152 * img.g[i] + 0.0722 * img.b[i];
+      return y;
+    };
+    // Light page: exactly zero lift everywhere, so light-mode output and true-black text are unchanged.
+    expect(planeStats(legibilityBackgroundLift(lum(light.image), ws, alpha, 1, 0.4)!).max).toBe(0);
+    expect(legibilityBackgroundLift(lum(light.image), ws, alpha, 1, 0)).toBeNull();
+    // Dark page: the background far from the letters gets the full (contrast-capped) lift.
+    const darkLift = legibilityBackgroundLift(lum(dark.image), ws, alpha, 1, 0.4)!;
+    expect(darkLift[0]).toBeCloseTo(legibilityDarkLiftAmplitude(alpha, 0.4), 3);
+
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf, legibilitySpreadD('clearsight-legibility'));
+    const v3 = runAlgorithm('clearsight-legibility', dark.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble }).displayed;
+    expect(countMismatches(v3.r, v3.g) + countMismatches(v3.r, v3.b)).toBe(0); // still exactly achromatic
+    const v2 = runLegibilityAdmm(dark.image, psf, {
+      targetContrast: alpha, ensemble, luminanceCdM2: 180, iterations: 8, tvWeight: 0.001, lowerHeadroomFraction: 0, darkBackgroundLift: 0,
+    }).displayed;
+    // The dark background (source 0) is lifted on average by at least half the capped amplitude over v2.
+    let bgV2 = 0;
+    let bgV3 = 0;
+    let bgN = 0;
+    for (let i = 0; i < dark.image.g.length; i++) {
+      if (dark.image.g[i] === 0) {
+        bgV2 += v2.g[i];
+        bgV3 += v3.g[i];
+        bgN++;
+      }
+    }
+    expect((bgV3 - bgV2) / bgN).toBeGreaterThan(0.5 * legibilityDarkLiftAmplitude(alpha, LEGIBILITY_DARK_BACKGROUND_LIFT));
+    const focus = generatePsf(buildCalibrationConfigForResidual(BASE, 0), { maxKernelSize: 65 });
+    const templates = neuralWindows(dark, dark.image, focus);
+    const pcV2 = sharpObserverPc(neuralWindows(dark, v2, psf), templates, h, ppd);
+    const pcV3 = sharpObserverPc(neuralWindows(dark, v3, psf), templates, h, ppd);
+    expect(pcV3).toBeGreaterThan(pcV2);
+  });
+
+  it('caps the dark-page lift so reference grey text keeps 4.5:1 in the target', () => {
+    const yt = LEGIBILITY_DARK_LIFT_REF_TEXT_Y;
+    const yb = LEGIBILITY_DARK_LIFT_REF_BACKGROUND_Y;
+    const f = LEGIBILITY_DARK_LIFT_FLARE;
+    const ratio = (a: number, l: number) => (l + a * yt + f) / (l + a * yb + f);
+    for (const strength of [0.3, 0.5, 0.6, 0.78, 1]) {
+      const a = legibilityTargetContrast(strength);
+      const amp = legibilityDarkLiftAmplitude(a, LEGIBILITY_DARK_BACKGROUND_LIFT);
+      expect(amp).toBeGreaterThanOrEqual(0);
+      expect(amp).toBeLessThanOrEqual(LEGIBILITY_DARK_BACKGROUND_LIFT * (1 - a) + 1e-15);
+      if (amp < LEGIBILITY_DARK_BACKGROUND_LIFT * (1 - a)) expect(ratio(a, amp)).toBeCloseTo(LEGIBILITY_DARK_LIFT_MIN_CONTRAST, 10);
+      else expect(ratio(a, amp)).toBeGreaterThanOrEqual(LEGIBILITY_DARK_LIFT_MIN_CONTRAST);
+    }
+    // Weak strengths are untouched; the default 60% is capped (0.072 -> about 0.041).
+    expect(legibilityDarkLiftAmplitude(legibilityTargetContrast(0.3), 0.2)).toBeCloseTo(0.2 * 0.18, 12);
+    expect(legibilityDarkLiftAmplitude(legibilityTargetContrast(0.6), 0.2)).toBeCloseTo(0.041, 3);
+    expect(legibilityDarkLiftAmplitude(legibilityTargetContrast(0.6), 0.2, 0)).toBeCloseTo(0.072, 12);
   });
 
   it('runs Legibility-RT v2 at true black through one explicit display affine shared by every backend', () => {

@@ -148,16 +148,23 @@ function makeImage(w: number, h: number): LinearRgbImage {
   return { width: w, height: h, r, g, b };
 }
 const img = makeImage(64, 48);
+// Dark-mode version (light strokes on a dark background) for the polarity-aware target.
+const imgInv: LinearRgbImage = {
+  width: img.width, height: img.height,
+  r: img.r.map((v) => 1 - v), g: img.g.map((v) => 1 - v), b: img.b.map((v) => 1 - v),
+};
 const imgJson = { width: img.width, height: img.height, r: arr(img.r), g: arr(img.g), b: arr(img.b) };
 
 // --- 3. Legibility tiers on the test image -------------------------------------------------------
-interface Case { id: string; config: OpticalConfig; pixelScale: number; strength: number; maxDisplayRadiance: number }
+interface Case { id: string; config: OpticalConfig; pixelScale: number; strength: number; maxDisplayRadiance: number; inverted?: boolean }
 const cases: Case[] = [
   { id: 'desk-moderate-myopia', config: configs['preset-moderate-myopia'], pixelScale: 1, strength: 0.78, maxDisplayRadiance: 1 },
   { id: 'astig-hidpi2', config: configs['preset-astigmatism-wtr'], pixelScale: 2, strength: 1.0, maxDisplayRadiance: 1 },
   { id: 'presby-low-strength', config: configs['preset-presbyopia-56'], pixelScale: 1, strength: 0.1, maxDisplayRadiance: 1 },
   { id: 'phone-presby-1.5x', config: phonePresby, pixelScale: 1.5, strength: 0.78, maxDisplayRadiance: 1 },
   { id: 'combined-hdr2', config: configs['preset-combined-complex'], pixelScale: 1, strength: 0.6, maxDisplayRadiance: 2 },
+  // Light strokes on a dark background: exercises the polarity-aware (dark-background lift) target.
+  { id: 'phone-dark-mode-1.5x', config: phonePresby, pixelScale: 1.5, strength: 0.6, maxDisplayRadiance: 1, inverted: true },
 ];
 
 const legibility: unknown[] = [];
@@ -174,11 +181,12 @@ for (const c of cases) {
   };
   const admmCtx = { ...ctxBase, psfEnsemble: legibilityContextEnsemble('clearsight-legibility', previewConfig, maxKernel, psf) };
   const rtCtx = { ...ctxBase, psfEnsemble: legibilityContextEnsemble('legibility-realtime', previewConfig, maxKernel, psf) };
-  const admm = runClearSightLegibility(img, admmCtx as never, params);
-  const rt = runLegibilityRealtime(img, rtCtx as never, params);
+  const src = c.inverted ? imgInv : img;
+  const admm = runClearSightLegibility(src, admmCtx as never, params);
+  const rt = runLegibilityRealtime(src, rtCtx as never, params);
   const firSize = resolveLegibilityFirSize(psf);
   const kernel = buildLegibilityRealtimeKernel(psf, c.strength, previewConfig.displayLuminanceCdM2, rtCtx.psfEnsemble, c.maxDisplayRadiance, c.pixelScale, firSize);
-  const retinalUnmod = simulateRetinalImage(img, psf, c.maxDisplayRadiance);
+  const retinalUnmod = simulateRetinalImage(src, psf, c.maxDisplayRadiance);
   const retinalComp = simulateRetinalImage(admm.displayed, psf, c.maxDisplayRadiance);
   legibility.push({
     ...c,

@@ -6,6 +6,7 @@ import dev.celestia.clearsight.engine.optics.Fft
 import dev.celestia.clearsight.engine.optics.PsfResult
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -41,7 +42,8 @@ class EnsembleSpectra(val h2: DoubleArray, val kRe: DoubleArray, val kIm: Double
  * Port of runLegibilityAdmm (src/algorithms/legibilityAdmm.ts): achromatic, contrast-targeted,
  * defocus-robust bounded ADMM on one luminance plane in double precision.
  *
- *   min_{Z in C} E_m 0.5 || W_csf (K_m Z - T) ||^2 + lambda alpha TV(Z),  T = R(lo + alpha Y_src)
+ *   min_{Z in C} E_m 0.5 || W_csf (K_m Z - T) ||^2 + lambda alpha TV(Z),  T = R(lo + lift + alpha Y_src)
+ * where lift lifts dark local backgrounds (polarity-aware target, see [backgroundLift]).
  *
  * This is the numerical reference for the GPU executor; it is far too slow for full-screen use on a
  * phone CPU and is used by tests, parity checks and small-image fallbacks.
@@ -50,6 +52,10 @@ object LegibilityAdmm {
     class Options(
         val targetContrast: Double,
         val lowerHeadroomFraction: Double = 0.4,
+        /** Polarity-aware target: lift dark local backgrounds by up to this fraction of (1 - alpha); 0 disables. */
+        val darkBackgroundLift: Double = 0.0,
+        /** Contrast cap on the lift (see [darkLiftAmplitude]); <= 1 disables it. */
+        val darkLiftMinContrast: Double = Legibility.DARK_LIFT_MIN_CONTRAST,
         val ensemble: List<PsfEnsembleMember>? = null,
         val luminanceCdM2: Double,
         val maxDisplayRadiance: Double = 1.0,
@@ -71,7 +77,13 @@ object LegibilityAdmm {
     )
 
     /** Solver constants shared with the GPU executor so both derive identical coefficients. */
-    class Coefficients(val lambdaTv: Double, val rhoZ: Double, val rhoW: Double, val alpha: Double, val lo: Double, val maxVal: Double, val strength: Double, val iterations: Int) {
+    class Coefficients(
+        val lambdaTv: Double, val rhoZ: Double, val rhoW: Double, val alpha: Double, val lo: Double, val maxVal: Double, val strength: Double, val iterations: Int,
+        /** Maximum dark-background lift, darkBackgroundLift * (1 - alpha); 0 = disabled. */
+        val liftAmp: Double = 0.0,
+        /** Background-estimate Gaussian sigma in processing pixels. */
+        val backgroundSigmaPx: Double = Legibility.BACKGROUND_SIGMA_PX,
+    ) {
         val tvThresh get() = lambdaTv / rhoW
     }
 
@@ -84,7 +96,45 @@ object LegibilityAdmm {
             lambdaTv = tvBase * alpha * scale, rhoZ = 0.08, rhoW = max(0.02, tvBase * 14 * scale * scale),
             alpha = alpha, lo = (1 - alpha) * lowFrac, maxVal = max(1.0, o.maxDisplayRadiance),
             strength = max(0.0, min(1.0, o.strength)), iterations = max(3, min(200, o.iterations)),
+            liftAmp = darkLiftAmplitude(alpha, o.darkBackgroundLift, o.darkLiftMinContrast),
+            backgroundSigmaPx = Legibility.BACKGROUND_SIGMA_PX * scale,
         )
+    }
+
+    /** Port of legibilityDarkLiftAmplitude: liftFraction (1 - alpha), capped for the reference text contrast. */
+    fun darkLiftAmplitude(alpha: Double, liftFraction: Double, minContrast: Double = Legibility.DARK_LIFT_MIN_CONTRAST): Double {
+        val amp = max(0.0, min(1.0, liftFraction)) * (1 - alpha)
+        if (!(minContrast > 1)) return amp
+        val f = Legibility.DARK_LIFT_FLARE
+        val cap = (alpha * Legibility.DARK_LIFT_REF_TEXT_Y + f - minContrast * (alpha * Legibility.DARK_LIFT_REF_BACKGROUND_Y + f)) / (minContrast - 1)
+        return max(0.0, min(amp, cap))
+    }
+
+    /** Gaussian transfer function exp(-2 pi^2 sigma^2 |f|^2) (f in cycles per sample) of the background estimate. */
+    fun backgroundGaussian(fx: Double, fy: Double, sigmaPx: Double) = exp(-2 * PI * PI * sigmaPx * sigmaPx * (fx * fx + fy * fy))
+
+    /** Lift for a local mean luminance b: amp * (1 - smoothstep(EDGE_LO, EDGE_HI, b)). */
+    fun liftFor(b: Double, amp: Double): Double {
+        val t = max(0.0, min(1.0, (b - Legibility.BACKGROUND_EDGE_LO) / (Legibility.BACKGROUND_EDGE_HI - Legibility.BACKGROUND_EDGE_LO)))
+        return amp * (1 - t * t * (3 - 2 * t))
+    }
+
+    /** Port of legibilityBackgroundLift: null when disabled. */
+    fun backgroundLift(srcY: FloatArray, ws: PaddedWorkspace, c: Coefficients): FloatArray? {
+        if (c.liftAmp <= 0) return null
+        val fw = ws.fftW; val fh = ws.fftH
+        val re = ws.reflectPad(srcY); val im = DoubleArray(ws.total)
+        Fft.fft2d(re, im, fw, fh, false)
+        for (y in 0 until fh) {
+            val fy = (if (y <= fh shr 1) y else y - fh).toDouble() / fh
+            for (x in 0 until fw) {
+                val g = backgroundGaussian((if (x <= fw shr 1) x else x - fw).toDouble() / fw, fy, c.backgroundSigmaPx)
+                re[y * fw + x] *= g; im[y * fw + x] *= g
+            }
+        }
+        Fft.fft2d(re, im, fw, fh, true)
+        val b = ws.crop(re)
+        return FloatArray(b.size) { liftFor(b[it].toDouble(), c.liftAmp).toFloat() }
     }
 
     /** Fourier-domain solver terms: rhs = W^2 conj(E[K]) T_hat (needs T_hat) and invDenom. */
@@ -112,9 +162,10 @@ object LegibilityAdmm {
         val c = coefficients(o)
         val srcY = FloatArray(n) { i -> (Chromatic.LUMA_R * src.r[i] + Chromatic.LUMA_G * src.g[i] + Chromatic.LUMA_B * src.b[i]).toFloat() }
         if (c.strength <= 1e-4) return Result(src.copy(), srcY, 0.0, 1.0, 0.0, 0, 0.0)
-        val target = FloatArray(n) { i -> (c.lo + c.alpha * srcY[i]).toFloat() }
         val ensemble = o.ensemble?.takeIf { it.isNotEmpty() } ?: listOf(PsfEnsembleMember(psf, 1.0))
         val ws = PaddedWorkspace(w, h, ensemble.maxOf { it.psf.size })
+        val lift = backgroundLift(srcY, ws, c)
+        val target = FloatArray(n) { i -> (c.lo + (lift?.get(i) ?: 0f) + c.alpha * srcY[i]).toFloat() }
         val fw = ws.fftW; val fh = ws.fftH; val total = ws.total
         val targetPad = ws.reflectPad(target)
         val tRe = targetPad.copyOf(); val tIm = DoubleArray(total)

@@ -114,6 +114,35 @@ void main() {
 }"""
 
     /**
+     * Polarity-aware target, step 1: Gaussian low-pass of the source luminance spectrum (transposed
+     * spectral layout i = kx * H + ky), exp(-2 pi^2 sigma^2 |f|^2) with f in cycles per sample.
+     */
+    val BACKGROUND_GAUSS = HEADER + """
+layout(std430, binding = 0) buffer F { vec2 fq[]; };
+uniform uint uW; uniform uint uH; uniform float uSigma;
+void main() {
+    uint i = gl_GlobalInvocationID.x; if (i >= uW * uH) return;
+    uint x = i / uH; uint y = i - x * uH;
+    float fx = float((x <= uW / 2u) ? int(x) : int(x) - int(uW)) / float(uW);
+    float fy = float((y <= uH / 2u) ? int(y) : int(y) - int(uH)) / float(uH);
+    fq[i] *= exp(-19.7392088 * uSigma * uSigma * (fx * fx + fy * fy));
+}"""
+
+    /** Step 2: add lift = amp (1 - smoothstep(lo, hi, B)) of the local mean luminance B to the interior target. */
+    val BACKGROUND_LIFT = HEADER + """
+layout(std430, binding = 0) readonly buffer X { vec2 xb[]; };
+layout(std430, binding = 1) buffer ZS { float zs[]; };
+uniform int uImgW; uniform int uImgH; uniform int uW; uniform int uPad;
+uniform float uAmp; uniform float uEdgeLo; uniform float uEdgeHi;
+void main() {
+    int p = int(gl_GlobalInvocationID.x); if (p >= uImgW * uImgH) return;
+    int py = p / uImgW; int px = p - py * uImgW;
+    float b = xb[(py + uPad) * uW + px + uPad].x;
+    float t = clamp((b - uEdgeLo) / (uEdgeHi - uEdgeLo), 0.0, 1.0);
+    zs[p] += uAmp * (1.0 - t * t * (3.0 - 2.0 * t));
+}"""
+
+    /**
      * Exact Euclidean projection onto the reflect-consistent box (port of projectReflectBoxInPlace):
      * z_p = clip(mean over reflected copies q of (x_q + uZ_q), 0, H).
      */

@@ -36,6 +36,7 @@ npx tsx scripts/effectiveness/summarize.ts               # Markdown tables from 
 - `legibility-realtime` is the single-pass FIR tier, wired into CPU, WebGL2 live preview and WebGPU compute, with parity tests.
 - Every previous algorithm and the existing benchmark remain available for comparison and as baselines.
 - **Review follow-up (§12).** The specific correctness findings were confirmed and fixed. Control baselines and five held-out conditions confirm the gains come from blur inversion and generalise. Contrast-target, HDR and distance-ensemble alternatives gave no practical gain. Reading previews outside the Lab are 2–4× faster.
+- **v3 (dark mode, §14).** The ADMM tier's target is now polarity-aware. It lifts only dark local backgrounds, by 20% of the freed range capped so grey text keeps 4.5:1 (a #202124 page shows as about #3E3E3E at default strength), so light text on a dark page gets room for the dark halos it needs. Simulated phone dark mode at +1 D, strength 0.6: 0.33 → 0.31 logMAR matched (realistic colours at the user-tuned +1.25 D, 50%: 0.43 → 0.40–0.41). Light pages are unchanged. A 40% lift scored better but washed pages out on the device (§14.3).
 - **v2 (after the lean-in test, §9).** Both Legibility tiers keep text at true black (§9.3, §9.4). The default ADMM also uses a ±0.125 D ensemble and a lower TV weight: 0.02–0.06 logMAR better glasses-off acuity than v1 in all six conditions, at some cost when viewed through glasses. The Focus Studio now asks users to keep the distance setting at their actual eye position, because the simulated benefit exists only there (+27% readable distance for a −3 D eye when matched, none when the setting is wrong).
 
 ---
@@ -739,6 +740,67 @@ Known limits:
    - **Safety:** fade the filter to off whenever tracking is lost or the eye is much closer than the design.
    - **Privacy and dependencies:** it must stay 100% local, with self-hosted assets and an explicit, revocable camera permission, and the added size must be justified per AGENTS.md.
 4. **Do not pursue** fixed distance-robust designs (§12.3).
+
+## 14. Dark mode: polarity-aware target (v3; simulated)
+
+### 14.1 Why v2 helped dark mode less
+
+Pre-compensation needs room on both sides of every edge. Dark text on a light page has it: the target page white is α, so the solver can push bright halos up to 1 and dark halos down to black. Light text on a black page has none below black. Every dark halo the inverse filter needs is clipped, and the v2 target (true black) leaves the background exactly at the lower bound. The phone study (`scripts/effectiveness/android_polarity.ts`: phone geometry, pixelScale 1.875, 250 cd/m², 35 cm, 3 mm pupil, strength 0.6, α = 0.64, sharp observer) measured this. At +1 D, v2 improved dark-mode acuity only from 0.40 to 0.33 logMAR, against 0.39 → 0.29 in light mode.
+
+### 14.2 Design
+
+The target becomes `T = lo + lift(x) + α·Y` with
+
+`lift(x) = A(α) · (1 − smoothstep(0.1, 0.4, B(x)))`, with `A(α) = min(0.2 · (1 − α), cap(α))`
+
+The cap keeps a reference secondary-text pair (Material dark #9AA0A6 on #202124) at 4.5:1 or more in the target: `(A + α·Yt + F) / (A + α·Yb + F) ≥ 4.5`, with `F` = 1% display flare, the same contrast measure as §14.3. It binds from strength ≈ 0.4 upward (at 60%: A = 0.041 instead of 0.072). `legibilityDarkLiftAmplitude` computes it on the CPU and WebGPU, and `LegibilityAdmm.darkLiftAmplitude` on Android.
+
+- `B` is the local mean luminance: a Gaussian of σ = 8 px × pixelScale (about 1.5 lines of body text), applied in the Fourier domain on the same reflect-padded workspace as the solve.
+- Light backgrounds (`B ≥ 0.4`) get exactly zero lift, so light-mode output and true-black text are unchanged bit for bit.
+- The lift scales with `1 − α`, so it is zero at strength 0 and the identity bypass is untouched. It enters only the luminance target, so grey content stays exactly achromatic.
+- `legibilityBackgroundLift` computes it for the CPU reference. WebGPU runs it on the GPU (two small passes around the existing FFT), and the Android engine (`LegibilityAdmm.backgroundLift`) and GPU (`BACKGROUND_GAUSS`, `BACKGROUND_LIFT`, one extra forward and inverse FFT per solve) port it exactly; the parity fixtures include a dark-mode case.
+- The real-time FIR tier keeps true black. A spatially varying target does not fit a single shift-invariant kernel; this is a follow-up.
+
+The lift fraction is a product decision, and the observer alone chose badly here (§14.3). With pure white letters on pure black, 40% captured almost all of the acuity gain of a full mirror of the light-mode mapping (100%), so the first v3 draft shipped 40% (black → about #6A6A6A). On the phone, 40% made dark pages look washed out and grey secondary text hard to read. v3 ships 20%, with a contrast cap for grey text.
+
+### 14.3 Results: realistic dark-theme colours
+
+The first study (`android_polarity.ts`) used pure white letters on pure black. Real dark themes use off-white primary text, grey secondary text and a dark-grey page, and the observer scores letter identification only: it does not model glare, comfort or how washed out a page looks. `scripts/effectiveness/android_darkmode.ts` therefore uses Google/Material dark colours (#E8EAED and #9AA0A6 on #202124) and also reports what the screen shows: the mean displayed background and text levels and their contrast ratio (1% flare). Phone geometry as above; sharp observer; logMAR, lower is better.
+
+User-tuned profile, +1.25 D, strength 0.5 (α = 0.70):
+
+| Design | Primary text: acuity / screen contrast | Secondary text: acuity / screen contrast | Displayed background |
+| :-- | :-- | :-- | :-- |
+| Original | 0.49 / 29.9:1 | 0.49 / 13.5:1 | #232323 |
+| v2 (true black) | 0.43 / 42.6:1 | 0.43 / 19.6:1 | #171717 |
+| Flat lift 40% (first draft) | 0.38 / 6.7:1 | 0.37 / **3.4:1** | #626262 |
+| Flat lift 20%, no cap | 0.41 / 11.6:1 | 0.39 / 5.3:1 | #474747 |
+| **v3: 20% lift, 4.5:1 cap** | **0.41 / 14.1:1** | **0.40 / 6.3:1** | #3F3F3F |
+| Lift scaled by local light content (best variant) | 0.43 / 16.2:1 | 0.42 / 10.0:1 | #3C3C3C |
+
+Android default, +0.75 D, strength 0.6 (α = 0.64):
+
+| Design | Primary text: acuity / screen contrast | Secondary text: acuity / screen contrast | Displayed background |
+| :-- | :-- | :-- | :-- |
+| Original | 0.23 / 29.3:1 | 0.23 / 12.8:1 | #212121 |
+| v2 (true black) | 0.18 / 32.8:1 | 0.18 / 13.5:1 | #171717 |
+| Flat lift 40% (first draft) | 0.14 / 4.9:1 | 0.15 / 2.6:1 | #6C6C6C |
+| Flat lift 20%, no cap | 0.15 / 7.9:1 | 0.16 / **3.8:1** | #4F4F4F |
+| **v3: 20% lift, 4.5:1 cap** | **0.16 / 11.4:1** | **0.16 / 5.2:1** | #3E3E3E |
+
+Light mode is identical for every design in both conditions (+1.25 D: 0.48 → 0.39; +0.75 D: 0.24 → 0.17).
+
+- **The trade-off is direct.** Acuity gain comes from the lift itself, and so does the loss of on-screen contrast. Scaling the lift by the local amount of light content (`darkLiftContentRef`, a research-only option) keeps contrast high but gives up nearly all of the gain, so it was not adopted.
+- **20% with a cap is a compromise.** The 20% lift keeps about two-thirds of the 40% gain. Uncapped, secondary text fell to 3.8:1 at the 60% default. The cap keeps it at 5.2:1 or better in both conditions for at most 0.01 logMAR. (Contrast here includes 1% flare. WCAG's formula assumes 5% and would rate every compensated dark page lower, because the α dimming itself lowers text luminance.)
+- **White-on-black check** (`android_polarity.ts`, strength 0.6, with the cap): dark mode at +1 D improves from 0.33 (v2) to 0.31, +0.75 D from 0.19 to 0.17, and −1.5 D from 0.50 to 0.48. Light mode is unchanged.
+
+Results: `scripts/effectiveness/results/android/darkmode-*.json` and `polarity-*.json`.
+
+What v3 costs and does not show:
+- **Visible grey.** A dark page turns dark grey (a #202124 page shows as about #3E3E3E at default strength) and loses some of its tint (the chroma offsets are scaled with α on a brighter base). Comfort and preference in dark mode are primary questions for the human study (§10).
+- **Local, not global.** Any dark region at least about a text line wide is lifted, including dark photos and heavy black type on light pages.
+- **Cost.** One extra forward and inverse FFT: on the Xiaomi 15 Pro the 8-iteration GPU solve went from 429 to 468 ms at native resolution and from 95 to 106 ms at half resolution.
+- **Simulated only.** As everywhere in this document, these are observer predictions, not human results.
 
 ## References
 

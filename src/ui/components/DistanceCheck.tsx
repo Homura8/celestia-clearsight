@@ -36,6 +36,7 @@ export const DistanceCheck: React.FC<DistanceCheckProps> = ({ displayPpi, onAppl
   const [offsetPx, setOffsetPx] = useState(0);
   const offsetRef = useRef(0);
   const rafRef = useRef<number | null>(null);
+  const dotClockRef = useRef<{ t0: number; pxPerSec: number } | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [viewportW, setViewportW] = useState(() => window.innerWidth);
 
@@ -62,10 +63,12 @@ export const DistanceCheck: React.FC<DistanceCheckProps> = ({ displayPpi, onAppl
     setOffsetPx(startOffset);
     setPhase('running');
     const pxPerSec = (DOT_SPEED_CM_PER_S / 2.54) * displayPpi;
-    let last = performance.now();
+    const t0 = performance.now();
+    // The dot's position is a function of elapsed time, not of how many frames were drawn, so a busy
+    // main thread (dropped frames) cannot shift where a response is recorded.
+    dotClockRef.current = { t0, pxPerSec };
     const step = (now: number) => {
-      offsetRef.current += ((now - last) / 1000) * pxPerSec;
-      last = now;
+      offsetRef.current = startOffset + (Math.max(0, now - t0) / 1000) * pxPerSec;
       if (offsetRef.current >= maxOffset) {
         // Reached the screen edge without a response: record a miss
         stopDot();
@@ -85,13 +88,19 @@ export const DistanceCheck: React.FC<DistanceCheckProps> = ({ displayPpi, onAppl
   const recordGone = useCallback(() => {
     if (rafRef.current === null) return;
     stopDot();
-    const d = distanceFromBlindSpotOffset(offsetRef.current, displayPpi);
+    // Position at the moment of the response (not at the last drawn frame)
+    const clock = dotClockRef.current;
+    const offset = clock
+      ? Math.min(maxOffset, startOffset + ((performance.now() - clock.t0) / 1000) * clock.pxPerSec)
+      : offsetRef.current;
+    offsetRef.current = offset;
+    const d = distanceFromBlindSpotOffset(offset, displayPpi);
     setTrials((t) => {
       const next = [...t, d];
       if (next.length >= DISTANCE_CHECK_TRIALS) setPhase('done');
       return next;
     });
-  }, [displayPpi]);
+  }, [displayPpi, maxOffset, startOffset]);
 
   // Start the next trial automatically after a short pause
   useEffect(() => {
