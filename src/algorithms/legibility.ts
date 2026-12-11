@@ -24,7 +24,7 @@ export const LEGIBILITY_ADMM_SPREAD_D = 0.125;
 /** Total-variation weight of the default Legibility ADMM (lower = crisper strokes; §9). */
 export const LEGIBILITY_TV_WEIGHT = 0.001;
 
-export { LEGIBILITY_DARK_BACKGROUND_LIFT, LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
+export * from './legibilityConstants';
 
 /**
  * The design ensemble a Legibility tier must run with, or `undefined` for every other algorithm.

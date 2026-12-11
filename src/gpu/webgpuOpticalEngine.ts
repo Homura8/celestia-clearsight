@@ -28,9 +28,11 @@ import {
   compactKernelAffine,
   designCompactInverseKernel,
   LEGIBILITY_ADMM_ITERATIONS,
+  LEGIBILITY_BACKGROUND_EDGE_HI,
+  LEGIBILITY_BACKGROUND_EDGE_LO,
+  LEGIBILITY_BACKGROUND_SIGMA_PX,
   LEGIBILITY_DARK_BACKGROUND_LIFT,
   LEGIBILITY_LOWER_HEADROOM_FRACTION,
-  legibilityBackgroundLift,
   LEGIBILITY_TV_WEIGHT,
   legibilityContextEnsemble,
   legibilityTargetContrast,
@@ -1326,6 +1328,46 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // 20. Legibility finalize: crop solved luminance (channel 0), low-strength identity blend, re-add source
 //     chroma offsets scaled by alpha (exactly achromatic for grey input), clamp to [0, H]
+/**
+ * Polarity-aware Legibility target on the GPU (port of legibilityBackgroundLift):
+ * WGSL_LEG_BG_GAUSS low-passes the padded luminance spectrum (channel 0, row-major) with
+ * exp(-2 pi^2 sigma^2 |f|^2); after the inverse FFT, WGSL_LEG_BG_LIFT writes the target source
+ * Y' = Y + lift / alpha with lift = amp (1 - smoothstep(edgeLo, edgeHi, B)) from the interior of B.
+ */
+const WGSL_LEG_BG_GAUSS = /* wgsl */ `
+struct GaussParams { fftW: u32, fftH: u32, sigma: f32, _p: f32 };
+@group(0) @binding(0) var<storage, read_write> spec: array<vec2<f32>>;
+@group(0) @binding(1) var<uniform> p: GaussParams;
+@compute @workgroup_size(256, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= p.fftW * p.fftH) { return; }
+  let y = i / p.fftW;
+  let x = i % p.fftW;
+  let fy = f32(select(i32(y) - i32(p.fftH), i32(y), y <= p.fftH / 2u)) / f32(p.fftH);
+  let fx = f32(select(i32(x) - i32(p.fftW), i32(x), x <= p.fftW / 2u)) / f32(p.fftW);
+  spec[i] = spec[i] * exp(-19.739208802178716 * p.sigma * p.sigma * (fx * fx + fy * fy));
+}
+`;
+
+const WGSL_LEG_BG_LIFT = /* wgsl */ `
+struct LiftParams { width: u32, height: u32, pad: u32, fftW: u32, amp: f32, alpha: f32, edgeLo: f32, edgeHi: f32 };
+@group(0) @binding(0) var<storage, read> blurred: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read> srcY: array<f32>;
+@group(0) @binding(2) var<storage, read_write> outY: array<f32>;
+@group(0) @binding(3) var<uniform> p: LiftParams;
+@compute @workgroup_size(256, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= p.width * p.height) { return; }
+  let y = i / p.width;
+  let x = i % p.width;
+  let b = blurred[(y + p.pad) * p.fftW + x + p.pad].x;
+  let t = clamp((b - p.edgeLo) / (p.edgeHi - p.edgeLo), 0.0, 1.0);
+  outY[i] = srcY[i] + p.amp * (1.0 - t * t * (3.0 - 2.0 * t)) / p.alpha;
+}
+`;
+
 const WGSL_LEG_FINALIZE = /* wgsl */ `
 struct LegFinParams {
   width: u32,
@@ -1393,6 +1435,8 @@ interface Pipelines {
   admmObjReduce: WgpuComputePipeline;
   legPrecompute: WgpuComputePipeline;
   legFinalize: WgpuComputePipeline;
+  legBgGauss: WgpuComputePipeline;
+  legBgLift: WgpuComputePipeline;
 }
 
 interface WorkspaceBuffers {
@@ -1618,6 +1662,8 @@ export class WebGpuOpticalEngine {
         admmObjReduce: mk(WGSL_ADMM_OBJ_REDUCE),
         legPrecompute: mk(WGSL_LEG_PRECOMPUTE),
         legFinalize: mk(WGSL_LEG_FINALIZE),
+        legBgGauss: mk(WGSL_LEG_BG_GAUSS),
+        legBgLift: mk(WGSL_LEG_BG_LIFT),
       };
       const initErr = await popAllGpuErrorScopes(device, hasScopes);
       if (initErr) {
@@ -2525,27 +2571,84 @@ export class WebGpuOpticalEngine {
         this.device.queue.writeBuffer(srcYBuf, 0, srcY);
         temps.push(srcYBuf);
 
-        // Polarity-aware target: the dark-background lift plane comes from the shared CPU reference
-        // function (one Gaussian on the same padded workspace) and enters the target pass as
-        // Y + lift / alpha, so the reflect-pad shader still computes T = lo + alpha * Y' = lo + lift + alpha * Y.
-        // srcYBuf itself stays the true luminance for the strength blend and chroma in the finalise pass.
-        const lift = legibilityBackgroundLift(srcY, ws, alpha, scale, LEGIBILITY_DARK_BACKGROUND_LIFT);
+        // Polarity-aware target (GPU port of legibilityBackgroundLift): pad Y into tHatBuf, Gaussian
+        // low-pass in the Fourier domain, then write Y' = Y + lift / alpha so the reflect-pad pass below
+        // still computes T = lo + alpha * Y' = lo + lift + alpha * Y. srcYBuf stays the true luminance
+        // for the strength blend and chroma in the finalise pass.
+        const liftAmp = Math.max(0, Math.min(1, LEGIBILITY_DARK_BACKGROUND_LIFT)) * (1 - alpha);
         let targetSrcBuf = srcYBuf;
-        if (lift) {
-          const tgt = new Float32Array(n);
-          for (let i = 0; i < n; i++) tgt[i] = srcY[i] + lift[i] / alpha;
-          targetSrcBuf = this.device.createBuffer({
-            size: Math.max(16, tgt.byteLength),
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-          });
-          this.device.queue.writeBuffer(targetSrcBuf, 0, tgt);
-          temps.push(targetSrcBuf);
+        if (liftAmp > 0) {
+          const bgPadData = new ArrayBuffer(48);
+          new Uint32Array(bgPadData).set([width, height, ws.pad, ws.fftW, ws.fftH, 0]);
+          new Float32Array(bgPadData, 24).set([0, 1, 3.0e38]);
+          const bgPadU = this.makeUniform(new Uint8Array(bgPadData));
+          const gaussData = new ArrayBuffer(16);
+          new Uint32Array(gaussData).set([ws.fftW, ws.fftH]);
+          new Float32Array(gaussData, 8).set([LEGIBILITY_BACKGROUND_SIGMA_PX * Math.max(1, scale), 0]);
+          const gaussU = this.makeUniform(new Uint8Array(gaussData));
+          const liftData = new ArrayBuffer(32);
+          new Uint32Array(liftData).set([width, height, ws.pad, ws.fftW]);
+          new Float32Array(liftData, 16).set([liftAmp, alpha, LEGIBILITY_BACKGROUND_EDGE_LO, LEGIBILITY_BACKGROUND_EDGE_HI]);
+          const liftU = this.makeUniform(new Uint8Array(liftData));
+          targetSrcBuf = this.device.createBuffer({ size: Math.max(16, n * 4), usage: GPUBufferUsage.STORAGE });
+          temps.push(bgPadU, gaussU, liftU, targetSrcBuf);
+
+          const pBgPad = encoder.beginComputePass();
+          pBgPad.setPipeline(this.pipes.reflectPad);
+          pBgPad.setBindGroup(
+            0,
+            this.device.createBindGroup({
+              layout: this.pipes.reflectPad.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: srcYBuf } },
+                { binding: 1, resource: { buffer: wsBuf.tHatBuf } },
+                { binding: 2, resource: { buffer: wsBuf.zCurBuf } },
+                { binding: 3, resource: { buffer: bgPadU } },
+              ],
+            })
+          );
+          pBgPad.dispatchWorkgroups(wgPlane, 1, 1);
+          pBgPad.end();
+          this.encodeFft2d(encoder, wsBuf.tHatBuf, wsBuf, false, 1);
+          const pGauss = encoder.beginComputePass();
+          pGauss.setPipeline(this.pipes.legBgGauss);
+          pGauss.setBindGroup(
+            0,
+            this.device.createBindGroup({
+              layout: this.pipes.legBgGauss.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: wsBuf.tHatBuf } },
+                { binding: 1, resource: { buffer: gaussU } },
+              ],
+            })
+          );
+          pGauss.dispatchWorkgroups(wgPlane, 1, 1);
+          pGauss.end();
+          this.encodeFft2d(encoder, wsBuf.tHatBuf, wsBuf, true, 1);
+          const pLift = encoder.beginComputePass();
+          pLift.setPipeline(this.pipes.legBgLift);
+          pLift.setBindGroup(
+            0,
+            this.device.createBindGroup({
+              layout: this.pipes.legBgLift.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: wsBuf.tHatBuf } },
+                { binding: 1, resource: { buffer: srcYBuf } },
+                { binding: 2, resource: { buffer: targetSrcBuf } },
+                { binding: 3, resource: { buffer: liftU } },
+              ],
+            })
+          );
+          pLift.dispatchWorkgroups(Math.ceil(n / 256), 1, 1);
+          pLift.end();
         }
 
-        // Target T = lo + alpha * Y', reflect-padded into tHatBuf (complex) and zCurBuf (real) channel 0
+        // Target T = lo + alpha * Y', reflect-padded into tHatBuf (complex) and zCurBuf (real) channel 0.
+        // Y' = Y + lift / alpha exceeds 1 on light text over a lifted dark background, so the pass must not
+        // clamp it (the CPU reference never clamps the target); Y itself is already inside [0, maxVal].
         const padData = new ArrayBuffer(48);
         new Uint32Array(padData).set([width, height, ws.pad, ws.fftW, ws.fftH, 1]);
-        new Float32Array(padData, 24).set([lo, alpha, maxVal]);
+        new Float32Array(padData, 24).set([lo, alpha, liftAmp > 0 ? 3.0e38 : maxVal]);
         const padU = this.makeUniform(new Uint8Array(padData));
         temps.push(padU);
         const bgTarget = this.device.createBindGroup({
@@ -3593,6 +3696,8 @@ export function buildWebGpuStartupChecks(): Array<{
   algorithmId: AlgorithmId;
   hdrMaxRadiance: number;
   config: OpticalConfig;
+  /** Use the inverted (light-on-dark) pattern: exercises the polarity-aware dark-background lift. */
+  inverted?: boolean;
 }> {
   const comaCfg: OpticalConfig = {
     ...DEFAULT_OPTICAL_CONFIG,
@@ -3620,6 +3725,13 @@ export function buildWebGpuStartupChecks(): Array<{
       config: DEFAULT_OPTICAL_CONFIG,
     },
     {
+      label: 'Startup Legibility ADMM dark page',
+      algorithmId: 'clearsight-legibility',
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      inverted: true,
+    },
+    {
       label: 'Startup Legibility-RT',
       algorithmId: 'legibility-realtime',
       hdrMaxRadiance: 1.0,
@@ -3631,8 +3743,15 @@ export function buildWebGpuStartupChecks(): Array<{
 async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boolean> {
   const w = 32;
   const h = 32;
-  const rgba = makeParityTestPattern(w, h, 1);
-  const linearSrc = rgbaToLinearRgb(rgba, w, h);
+  const rgbaPos = makeParityTestPattern(w, h, 1);
+  const rgbaNeg = new Uint8ClampedArray(rgbaPos);
+  for (let i = 0; i < rgbaNeg.length; i += 4) {
+    rgbaNeg[i] = 255 - rgbaNeg[i];
+    rgbaNeg[i + 1] = 255 - rgbaNeg[i + 1];
+    rgbaNeg[i + 2] = 255 - rgbaNeg[i + 2];
+  }
+  const linearPos = rgbaToLinearRgb(rgbaPos, w, h);
+  const linearNeg = rgbaToLinearRgb(rgbaNeg, w, h);
   const params: AlgorithmParams = {
     strength: 0.78,
     contrastHeadroom: 0.12,
@@ -3646,6 +3765,8 @@ async function verifyEngineOnStartup(engine: WebGpuOpticalEngine): Promise<boole
   };
   const checks = buildWebGpuStartupChecks();
   for (const tc of checks) {
+    const rgba = tc.inverted ? rgbaNeg : rgbaPos;
+    const linearSrc = tc.inverted ? linearNeg : linearPos;
     const gpuRes = await engine.processSingle({
       rgba,
       width: w,
@@ -3763,6 +3884,8 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
     params: AlgorithmParams;
     simulateOtherEye?: boolean;
     requireMismatchedFellowFft?: boolean;
+    /** Light-on-dark pattern: exercises the polarity-aware dark-background lift. */
+    inverted?: boolean;
   }> = [
     {
       label: 'CSF-ADMM SDR 1×',
@@ -3837,6 +3960,15 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       params: baseParams,
     },
     {
+      label: 'Legibility ADMM Dark Page HiDPI 2× (background lift)',
+      algorithmId: 'clearsight-legibility',
+      renderScale: 2,
+      hdrMaxRadiance: 1.0,
+      config: DEFAULT_OPTICAL_CONFIG,
+      params: baseParams,
+      inverted: true,
+    },
+    {
       label: 'Legibility ADMM HDR 2× (low strength blend)',
       algorithmId: 'clearsight-legibility',
       renderScale: 1,
@@ -3880,6 +4012,13 @@ export async function runWebGpuParityVerification(): Promise<WebGpuParityReport>
       const w = Math.round(base * tc.renderScale);
       const h = Math.round(base * tc.renderScale);
       const rgba = makeParityTestPattern(w, h, tc.renderScale);
+      if (tc.inverted) {
+        for (let i = 0; i < rgba.length; i += 4) {
+          rgba[i] = 255 - rgba[i];
+          rgba[i + 1] = 255 - rgba[i + 1];
+          rgba[i + 2] = 255 - rgba[i + 2];
+        }
+      }
       const linearSrc = rgbaToLinearRgb(rgba, w, h);
       const simOther = Boolean(tc.simulateOtherEye);
 

@@ -756,7 +756,7 @@ The target becomes `T = lo + lift(x) + α·Y` with
 - `B` is the local mean luminance: a Gaussian of σ = 8 px × pixelScale (about 1.5 lines of body text), applied in the Fourier domain on the same reflect-padded workspace as the solve.
 - Light backgrounds (`B ≥ 0.4`) get exactly zero lift, so light-mode output and true-black text are unchanged bit for bit.
 - The lift scales with `1 − α`, so it is zero at strength 0 and the identity bypass is untouched. It enters only the luminance target, so grey content stays exactly achromatic.
-- `legibilityBackgroundLift` computes it for the CPU reference and the WebGPU path. The Android engine (`LegibilityAdmm.backgroundLift`) and GPU (`BACKGROUND_GAUSS`, `BACKGROUND_LIFT`, one extra forward and inverse FFT per solve) port it exactly; the parity fixtures include a dark-mode case.
+- `legibilityBackgroundLift` computes it for the CPU reference. WebGPU runs it on the GPU (two small passes around the existing FFT), and the Android engine (`LegibilityAdmm.backgroundLift`) and GPU (`BACKGROUND_GAUSS`, `BACKGROUND_LIFT`, one extra forward and inverse FFT per solve) port it exactly; the parity fixtures include a dark-mode case.
 - The real-time FIR tier keeps true black. A spatially varying target does not fit a single shift-invariant kernel; this is a follow-up.
 
 The lift fraction was a product decision. 40% lifts a black page to about #6A6A6A at default strength; a full mirror of the light-mode mapping (100%) lifts it to about #A2A2A2. The study found 40% captures almost all of the acuity gain of 100%.
