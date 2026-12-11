@@ -36,6 +36,7 @@ npx tsx scripts/effectiveness/summarize.ts               # Markdown tables from 
 - `legibility-realtime` is the single-pass FIR tier, wired into CPU, WebGL2 live preview and WebGPU compute, with parity tests.
 - Every previous algorithm and the existing benchmark remain available for comparison and as baselines.
 - **Review follow-up (§12).** The specific correctness findings were confirmed and fixed. Control baselines and five held-out conditions confirm the gains come from blur inversion and generalise. Contrast-target, HDR and distance-ensemble alternatives gave no practical gain. Reading previews outside the Lab are 2–4× faster.
+- **v3 (dark mode, §14).** The ADMM tier's target is now polarity-aware. It lifts only dark local backgrounds, by 40% of the freed range (black → about #6A6A6A at default strength), so light text on a dark page gets the dark halos it needs. Simulated phone dark mode at +1 D: 0.33 → 0.27 logMAR matched. Light pages are unchanged.
 - **v2 (after the lean-in test, §9).** Both Legibility tiers keep text at true black (§9.3, §9.4). The default ADMM also uses a ±0.125 D ensemble and a lower TV weight: 0.02–0.06 logMAR better glasses-off acuity than v1 in all six conditions, at some cost when viewed through glasses. The Focus Studio now asks users to keep the distance setting at their actual eye position, because the simulated benefit exists only there (+27% readable distance for a −3 D eye when matched, none when the setting is wrong).
 
 ---
@@ -739,6 +740,49 @@ Known limits:
    - **Safety:** fade the filter to off whenever tracking is lost or the eye is much closer than the design.
    - **Privacy and dependencies:** it must stay 100% local, with self-hosted assets and an explicit, revocable camera permission, and the added size must be justified per AGENTS.md.
 4. **Do not pursue** fixed distance-robust designs (§12.3).
+
+## 14. Dark mode: polarity-aware target (v3; simulated)
+
+### 14.1 Why v2 helped dark mode less
+
+Pre-compensation needs room on both sides of every edge. Dark text on a light page has it: the target page white is α, so the solver can push bright halos up to 1 and dark halos down to black. Light text on a black page has none below black. Every dark halo the inverse filter needs is clipped, and the v2 target (true black) leaves the background exactly at the lower bound. The phone study (`scripts/effectiveness/android_polarity.ts`: phone geometry, pixelScale 1.875, 250 cd/m², 35 cm, 3 mm pupil, strength 0.6, α = 0.64, sharp observer) measured this. At +1 D, v2 improved dark-mode acuity only from 0.40 to 0.33 logMAR, against 0.39 → 0.29 in light mode.
+
+### 14.2 Design
+
+The target becomes `T = lo + lift(x) + α·Y` with
+
+`lift(x) = 0.4 · (1 − α) · (1 − smoothstep(0.1, 0.4, B(x)))`
+
+- `B` is the local mean luminance: a Gaussian of σ = 8 px × pixelScale (about 1.5 lines of body text), applied in the Fourier domain on the same reflect-padded workspace as the solve.
+- Light backgrounds (`B ≥ 0.4`) get exactly zero lift, so light-mode output and true-black text are unchanged bit for bit.
+- The lift scales with `1 − α`, so it is zero at strength 0 and the identity bypass is untouched. It enters only the luminance target, so grey content stays exactly achromatic.
+- `legibilityBackgroundLift` computes it for the CPU reference and the WebGPU path. The Android engine (`LegibilityAdmm.backgroundLift`) and GPU (`BACKGROUND_GAUSS`, `BACKGROUND_LIFT`, one extra forward and inverse FFT per solve) port it exactly; the parity fixtures include a dark-mode case.
+- The real-time FIR tier keeps true black. A spatially varying target does not fit a single shift-invariant kernel; this is a follow-up.
+
+The lift fraction was a product decision. 40% lifts a black page to about #6A6A6A at default strength; a full mirror of the light-mode mapping (100%) lifts it to about #A2A2A2. The study found 40% captures almost all of the acuity gain of 100%.
+
+### 14.3 Results (phone, strength 0.6, sharp observer, logMAR; lower is better)
+
+| Condition | Polarity | Original | v2 (true black) | v3 (40% dark lift) | 100% lift (uniform) |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| +1.0 D matched | light | 0.39 | 0.29 | 0.29 | 0.34 |
+| +1.0 D matched | dark | 0.40 | 0.33 | **0.27** | 0.26 |
+| +1.0 D ±0.25 D | dark | 0.49 / 0.23 | 0.46 / 0.25 | 0.43 / 0.20 | 0.41 / 0.20 |
+| +1.0 D in focus (sharp-sighted viewer) | dark | −0.03 | 0.21 | 0.16 | 0.16 |
+| +1.0 D reserve at 0.5 logMAR, matched | dark | 0.69 | 0.75 | 0.86 | 0.90 |
+| +0.75 D matched (Android default) | light | 0.24 | 0.17 | 0.17 | n/a |
+| +0.75 D matched (Android default) | dark | 0.23 | 0.19 | **0.14** | n/a |
+| +0.75 D in focus (sharp-sighted viewer) | dark | −0.03 | 0.09 | 0.05 | n/a |
+| −1.5 D matched | light | 0.56 | 0.43 | 0.43 | n/a |
+| −1.5 D matched | dark | 0.56 | 0.50 | **0.45** | 0.42 |
+
+In every condition v3 equals v2 on light pages, improves dark-mode matched acuity by 0.05–0.06 logMAR, and is gentler (+1 D, +0.75 D) or about the same (−1.5 D: 0.46 → 0.47) for a sharp-sighted viewer of a dark page. The desktop effectiveness study (`desk-myopia-1.0`, positive-polarity charts) is unchanged. Results: `scripts/effectiveness/results/android/polarity-*.json`.
+
+What v3 costs and does not show:
+- **Visible grey.** A dark page turns mid-grey and loses most of its tint (the chroma offsets are scaled with α on a brighter base). Comfort and preference in dark mode are primary questions for the human study (§10).
+- **Local, not global.** Any dark region at least about a text line wide is lifted, including dark photos and heavy black type on light pages.
+- **Cost.** One extra forward and inverse FFT: on the Xiaomi 15 Pro the 8-iteration GPU solve went from 429 to 468 ms at native resolution and from 95 to 106 ms at half resolution.
+- **Simulated only.** As everywhere in this document, these are observer predictions, not human results.
 
 ## References
 

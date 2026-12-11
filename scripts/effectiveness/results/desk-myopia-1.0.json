@@ -33,7 +33,10 @@
  ],
  "generatedWith": {
   "grid": 0.1,
-  "trialsPerLetter": 300
+  "trialsPerLetter": 300,
+  "observerSeed": 9001,
+  "pixelScale": 1,
+  "heldout": false
  },
  "results": [
   {
@@ -132,7 +135,7 @@
    },
    "chromaP99": 3.727399544573018e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 0.0016250000044237822
+   "timeMs256": 0.0014159999991534278
   },
   {
    "method": "Unsharp (generic)",
@@ -230,7 +233,7 @@
    },
    "chromaP99": 3.727399544573018e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 12.177542000004905
+   "timeMs256": 11.477834000004805
   },
   {
    "method": "CSF-ADMM (current default)",
@@ -328,7 +331,7 @@
    },
    "chromaP99": 0.09797761589288712,
    "chromaMeanSignedB": -0.014952830219059436,
-   "timeMs256": 1672.1659169999766
+   "timeMs256": 1569.3577909999876
   },
   {
    "method": "TV-ADMM",
@@ -426,7 +429,7 @@
    },
    "chromaP99": 0.22344832122325897,
    "chromaMeanSignedB": -0.0056423657214699436,
-   "timeMs256": 1401.7756669999799
+   "timeMs256": 1336.049874999997
   },
   {
    "method": "RT-FIR",
@@ -524,7 +527,7 @@
    },
    "chromaP99": 0.21100591123104095,
    "chromaMeanSignedB": 0.007584419557240482,
-   "timeMs256": 99.49720800001523
+   "timeMs256": 96.9886669999978
   },
   {
    "method": "Wiener-Clip",
@@ -622,7 +625,7 @@
    },
    "chromaP99": 0.20323216915130615,
    "chromaMeanSignedB": 0.0037902644169659477,
-   "timeMs256": 119.69112500001211
+   "timeMs256": 117.27170900002238
   },
   {
    "method": "Legibility α0.70",
@@ -720,7 +723,7 @@
    },
    "chromaP99": 3.727399544573018e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 894.4891660000139
+   "timeMs256": 851.6062910000037
   },
   {
    "method": "Legibility α0.50",
@@ -818,7 +821,7 @@
    },
    "chromaP99": 3.679550530932829e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 904.2008749999804
+   "timeMs256": 817.6692080000066
   },
   {
    "method": "Legibility α0.35",
@@ -916,7 +919,7 @@
    },
    "chromaP99": 3.443963336735578e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 937.562082999968
+   "timeMs256": 810.4648329999764
   },
   {
    "method": "Legibility α0.70 ±0.25D",
@@ -1014,7 +1017,7 @@
    },
    "chromaP99": 3.727399544573018e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 922.0484590000124
+   "timeMs256": 833.4739169999957
   },
   {
    "method": "Legibility α0.50 ±0.25D",
@@ -1112,7 +1115,7 @@
    },
    "chromaP99": 3.4892668310249064e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 895.9021659999853
+   "timeMs256": 838.8184159999946
   },
   {
    "method": "Legibility α0.35 ±0.25D",
@@ -1210,7 +1213,7 @@
    },
    "chromaP99": 3.300385387206006e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 890.624792000046
+   "timeMs256": 837.3682499999995
   },
   {
    "method": "ClearSight Legibility (shipped, 8 it)",
@@ -1308,7 +1311,7 @@
    },
    "chromaP99": 3.415841476339665e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 678.4548749999958
+   "timeMs256": 455.78595900000073
   },
   {
    "method": "Legibility v1 (black-lift, ±0.25 D, tv 0.004)",
@@ -1406,7 +1409,7 @@
    },
    "chromaP99": 3.52741018616598e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 1220.2612920000101
+   "timeMs256": 835.1012089999858
   },
   {
    "method": "Legibility FFT filter (α0.53 ±0.25D)",
@@ -1504,7 +1507,7 @@
    },
    "chromaP99": 3.4725971431726066e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 184.37770800001454
+   "timeMs256": 117.67195799999172
   },
   {
    "method": "Legibility-RT FIR (shipped)",
@@ -1602,7 +1605,7 @@
    },
    "chromaP99": 3.199917841811839e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 205.997457999998
+   "timeMs256": 140.25125000003027
   },
   {
    "method": "Control: contrast remap only (no inverse)",
@@ -1700,7 +1703,7 @@
    },
    "chromaP99": 3.0202517820043795e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 0.19724999996833503
+   "timeMs256": 0.1264579999842681
   },
   {
    "method": "Control: Legibility designed for in-focus eye (placebo)",
@@ -1798,7 +1801,7 @@
    },
    "chromaP99": 3.134192283482662e-8,
    "chromaMeanSignedB": 0,
-   "timeMs256": 380.2473749999772
+   "timeMs256": 375.35954199999105
   }
  ]
 }

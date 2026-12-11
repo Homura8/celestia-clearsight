@@ -1,6 +1,6 @@
 # ClearSight for Android (native proof of concept)
 
-ClearSight for Android is an **experimental computational vision accessibility aid**: not a medical device, not a diagnostic instrument, and not a substitute for prescribed eyewear. It brings the web engine's optical model and the Legibility v2 compensation to a native app that can compensate **other installed apps** on stock, rootless Android. All processing is local, and the app has no `INTERNET` permission.
+ClearSight for Android is an **experimental computational vision accessibility aid**: not a medical device, not a diagnostic instrument, and not a substitute for prescribed eyewear. It brings the web engine's optical model and the Legibility compensation to a native app that can compensate **other installed apps** on stock, rootless Android. All processing is local, and the app has no `INTERNET` permission.
 
 Everything below was measured on one physical device: a Xiaomi 15 Pro (Snapdragon 8 Elite, Adreno 830, 1440×3200 at 521.8 ppi, density 3.75, HyperOS on Android 17). Other devices have not been validated.
 
@@ -10,7 +10,7 @@ Everything below was measured on one physical device: a Xiaomi 15 Pro (Snapdrago
 android/
   engine/   Pure Kotlin/JVM engine (no Android dependencies), unit-tested against the TypeScript reference
     optics/      PSF (Zernike, polychromatic wave optics), prescription and accommodation, CSF, FFT, calibration
-    algorithms/  Legibility v2 bounded ADMM, Legibility-RT FIR, retinal simulation, padded workspaces
+    algorithms/  Legibility v3 bounded ADMM (polarity-aware target), Legibility-RT FIR, retinal simulation, padded workspaces
     pipeline/    DesignContext (pixelScale/maxKernel contract), compensators and plans, CPU reference executors
     metrics/     Letter-acuity observer port and the readability guard
   app/      Android app (minSdk 34, target 37)
@@ -55,7 +55,7 @@ GitHub Actions (`.github/workflows/android.yml`) checks that the committed fixtu
 | Check | Tolerance | Where |
 |---|---|---|
 | PSF, residual refraction and MTF for 14 configurations | 1e-9 (luminance PSF 1e-7) | `OpticsParityTest` |
-| Legibility v2 ADMM and Legibility-RT images, 5 cases (HiDPI, HDR ×2, low strength, phone) | ≤ 2e-6 | `LegibilityParityTest` |
+| Legibility ADMM (v3) and Legibility-RT images, 6 cases (HiDPI, HDR ×2, low strength, phone, phone dark mode) | ≤ 2e-6 | `LegibilityParityTest` |
 | Strength 0 is an exact identity; grey input stays exactly achromatic | exact | `LegibilityParityTest` |
 | GPU ADMM against the TS reference (on device) | max 3–6e-7, primal residual and pre-clip range within 1e-5 | `GpuParityCheck` |
 | GPU FIR (Legibility-RT) against the TS reference (on device) | max ≤ 1.1e-6 | `GpuParityCheck` |
@@ -99,7 +99,7 @@ When sharing ends outside ClearSight (Android's "Stop sharing" control, the shar
 
 | Stage | Native 1440×3200 (FFT grid 2048×4096) | Half 720×1600 (1024×2048) |
 |---|---|---|
-| Legibility v2 ADMM, 8 iterations (GPU) | **429 ms** (725 ms before the transposed-FFT layout) | **95 ms** (146 ms before) |
+| Legibility v3 ADMM, 8 iterations (GPU) | **468 ms** (429 ms for v2 without the dark-background estimate; 725 ms before the transposed-FFT layout) | **106 ms** (v2 95 ms; 146 ms before) |
 | Legibility-RT FIR 29×29 (GPU) | 117 ms | 30 ms |
 | End-to-end live solve (decode + ADMM + encode, measured in the app) | about 0.5–0.7 s | about 0.2 s |
 | Readability check (CPU observer, release build) | about 1.5–4 s per profile, in the background | |
@@ -178,7 +178,7 @@ All guard outputs are simulated predictions, and the app says so.
 
 ## 10. Known limitations and next steps
 
-- **Dark mode.** Text on near-black backgrounds has no headroom below black, so dim text gains little and can lose contrast. The filter works best on light pages.
+- **Dark mode.** Live compensation (Quality and Performance both run the ADMM) lifts dark local backgrounds so light text gets the dark halos it needs ([COMPENSATION_EFFECTIVENESS.md §14](COMPENSATION_EFFECTIVENESS.md#14-dark-mode-polarity-aware-target-v3-simulated); +1 D: 0.33 → 0.27 logMAR in the phone study). Lifted backgrounds look grey (about #6A6A6A at 60% strength); comfort and preference are open questions for human testing. The real-time FIR tier, not used for live capture, still keeps true black.
 - **One app at a time.** Live mode follows the one app the user shares. A "follow any app" reading mode (`takeScreenshotOfWindow`, about 3 frames/s) is planned.
 - **Assumed text size.** The readability guard assumes 16 sp body text; it does not yet measure the text on screen.
 - **Screen scale.** The screen's physical scale comes from the OS-reported xdpi; card-based PPI calibration is not yet available on Android.
