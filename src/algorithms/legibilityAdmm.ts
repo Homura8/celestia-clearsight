@@ -37,6 +37,11 @@ export interface LegibilityAdmmOptions {
    * (see legibilityBackgroundLift). 0 or undefined disables it.
    */
   darkBackgroundLift?: number;
+  /**
+   * Research option: scale the lift by min(1, B / ref), so it follows the local amount of light content
+   * (empty dark areas stay dark; grey text gets proportionally less lift). 0 or undefined = flat lift.
+   */
+  darkLiftContentRef?: number;
   /** Optional defocus-uncertainty ensemble (expected-loss / robust design). Defaults to [psf]. */
   ensemble?: PsfEnsembleMember[];
   luminanceCdM2: number;
@@ -137,7 +142,7 @@ export function runLegibilityAdmm(
   const kernelSize = Math.max(...ensemble.map((m) => m.psf.size));
   const ws = createPaddedWorkspace(width, height, kernelSize);
 
-  const lift = legibilityBackgroundLift(srcY, ws, alpha, scale, opts.darkBackgroundLift ?? 0);
+  const lift = legibilityBackgroundLift(srcY, ws, alpha, scale, opts.darkBackgroundLift ?? 0, opts.darkLiftContentRef ?? 0);
   const targetSmall = new Float32Array(n);
   for (let i = 0; i < n; i++) targetSmall[i] = lo + (lift ? lift[i] : 0) + alpha * srcY[i];
   const { fftW, fftH } = ws;
@@ -315,7 +320,8 @@ export function legibilityBackgroundLift(
   ws: PaddedWorkspace,
   alpha: number,
   pixelScale: number,
-  liftFraction: number
+  liftFraction: number,
+  contentRef = 0
 ): Float32Array | null {
   const amp = Math.max(0, Math.min(1, liftFraction)) * (1 - alpha);
   if (amp <= 0) return null;
@@ -341,7 +347,8 @@ export function legibilityBackgroundLift(
   const out = new Float32Array(b.length);
   for (let i = 0; i < b.length; i++) {
     const t = Math.max(0, Math.min(1, (b[i] - lo) / span));
-    out[i] = amp * (1 - t * t * (3 - 2 * t));
+    const content = contentRef > 0 ? Math.max(0, Math.min(1, b[i] / contentRef)) : 1;
+    out[i] = amp * content * (1 - t * t * (3 - 2 * t));
   }
   return out;
 }

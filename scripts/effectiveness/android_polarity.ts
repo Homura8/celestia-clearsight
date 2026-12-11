@@ -12,7 +12,7 @@
  * sharp-sighted viewer). Sharp observer; acuity in logMAR (lower is better) and legibility reserve
  * at 0.1 logMAR above the original's matched threshold (higher is better). Simulated predictions only.
  * "v3 polarity-aware" is the shipped design (LEGIBILITY_DARK_BACKGROUND_LIFT): it lifts only dark local
- * backgrounds, so it must equal v2 in light mode and the uniform 40% lift in dark mode.
+ * backgrounds, so it must equal v2 in light mode (see android_darkmode.ts for realistic colours).
  * Writes scripts/effectiveness/results/android/polarity-<residual>-<strength>.json.
  */
 import fs from 'node:fs';
@@ -90,7 +90,7 @@ function main() {
   const methods: Method[] = [
     { name: 'Original', maxRadiance: 1, fn: (s) => s },
     leg('v2 (true black, SDR)', 0, 1),
-    leg('v3 polarity-aware (40% dark lift)', 0, 1, LEGIBILITY_DARK_BACKGROUND_LIFT),
+    leg('v3 polarity-aware (shipped dark lift)', 0, 1, LEGIBILITY_DARK_BACKGROUND_LIFT),
     leg('Raised black 40% (uniform)', 0.4, 1),
     leg('Raised black 100%', 1, 1),
     leg('HDR 2x (true black)', 0, 2),

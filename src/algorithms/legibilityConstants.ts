@@ -15,11 +15,12 @@ export const LEGIBILITY_LOWER_HEADROOM_FRACTION = 0;
  *   lift(x) = LIFT · (1 − α) · (1 − smoothstep(EDGE_LO, EDGE_HI, B(x))),
  * where B is the local mean luminance (Gaussian, σ = SIGMA_PX × pixelScale, on the reflect-padded
  * FFT workspace). Light backgrounds (B ≥ EDGE_HI) get exactly zero lift, so light-mode output and
- * true-black text are unchanged. At strength 0.6 a black background rises to about #6A6A6A.
- * The Android observer study (scripts/effectiveness/android_polarity.ts) found 40% recovers almost all
- * of the dark-mode gain of a full mirror (100%) of the light-mode mapping.
+ * true-black text are unchanged. At strength 0.6 a black background rises to about #4C4C4C.
+ * 20% rather than 40%: on the device 40% washed dark pages out and left grey (secondary) text at 3.4:1
+ * screen contrast; 20% keeps about two-thirds of the predicted gain with 5.3:1 at strength 0.5 (3.8:1 at 0.6)
+ * (scripts/effectiveness/android_darkmode.ts, docs/COMPENSATION_EFFECTIVENESS.md §14).
  */
-export const LEGIBILITY_DARK_BACKGROUND_LIFT = 0.4;
+export const LEGIBILITY_DARK_BACKGROUND_LIFT = 0.2;
 /** Background estimate scale at 1× (CSS px / dp): about one and a half lines of body text. */
 export const LEGIBILITY_BACKGROUND_SIGMA_PX = 8;
 /** Linear-luminance smoothstep edges of the local background: fully lifted below LO, untouched above HI. */

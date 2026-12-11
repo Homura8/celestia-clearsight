@@ -397,7 +397,7 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
   });
 
   it('lifts only dark local backgrounds (polarity-aware target) and improves dark-mode letter identification', () => {
-    expect(LEGIBILITY_DARK_BACKGROUND_LIFT).toBe(0.4);
+    expect(LEGIBILITY_DARK_BACKGROUND_LIFT).toBe(0.2);
     const ppd = psf.residual.pixelsPerDegree;
     const h = letterHeightPxForLogMar(0.5, ppd);
     const light = buildLetterChart(h, psf.size, 'positive');
@@ -419,7 +419,7 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf, legibilitySpreadD('clearsight-legibility'));
     const v3 = runAlgorithm('clearsight-legibility', dark.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble }).displayed;
     expect(countMismatches(v3.r, v3.g) + countMismatches(v3.r, v3.b)).toBe(0); // still exactly achromatic
-    expect(v3.r[0]).toBeGreaterThan(0.5 * 0.4 * (1 - alpha)); // background visibly lifted, not true black
+    expect(v3.r[0]).toBeGreaterThan(0.5 * LEGIBILITY_DARK_BACKGROUND_LIFT * (1 - alpha)); // background lifted, not true black
     const v2 = runLegibilityAdmm(dark.image, psf, {
       targetContrast: alpha, ensemble, luminanceCdM2: 180, iterations: 8, tvWeight: 0.001, lowerHeadroomFraction: 0, darkBackgroundLift: 0,
     }).displayed;

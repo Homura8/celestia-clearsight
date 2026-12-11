@@ -13,8 +13,8 @@ object Legibility {
     const val TV_WEIGHT = 0.001
     const val ADMM_ITERATIONS = 8
     const val LOWER_HEADROOM_FRACTION = 0.0
-    /** Polarity-aware target (legibilityConstants.ts): dark local backgrounds lifted by up to 40% of (1 - alpha). */
-    const val DARK_BACKGROUND_LIFT = 0.4
+    /** Polarity-aware target (legibilityConstants.ts): dark local backgrounds lifted by up to 20% of (1 - alpha). */
+    const val DARK_BACKGROUND_LIFT = 0.2
     const val BACKGROUND_SIGMA_PX = 8.0
     const val BACKGROUND_EDGE_LO = 0.1
     const val BACKGROUND_EDGE_HI = 0.4

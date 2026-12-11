@@ -178,7 +178,7 @@ All guard outputs are simulated predictions, and the app says so.
 
 ## 10. Known limitations and next steps
 
-- **Dark mode.** Live compensation (Quality and Performance both run the ADMM) lifts dark local backgrounds so light text gets the dark halos it needs ([COMPENSATION_EFFECTIVENESS.md §14](COMPENSATION_EFFECTIVENESS.md#14-dark-mode-polarity-aware-target-v3-simulated); +1 D: 0.33 → 0.27 logMAR in the phone study). Lifted backgrounds look grey (about #6A6A6A at 60% strength); comfort and preference are open questions for human testing. The real-time FIR tier, not used for live capture, still keeps true black.
+- **Dark mode.** Live compensation (Quality and Performance both run the ADMM) lifts dark local backgrounds by 20% of the freed range so light text gets room for the dark halos it needs ([COMPENSATION_EFFECTIVENESS.md §14](COMPENSATION_EFFECTIVENESS.md#14-dark-mode-polarity-aware-target-v3-simulated); +1 D: 0.33 → 0.29 logMAR in the phone study). Pages look dark grey (about #4C4C4C at 60% strength). A 40% lift washed pages out on the device and was dropped. At the 60% default, grey secondary text drops to about 3.8:1 screen contrast. The real-time FIR tier, not used for live capture, still keeps true black.
 - **One app at a time.** Live mode follows the one app the user shares. A "follow any app" reading mode (`takeScreenshotOfWindow`, about 3 frames/s) is planned.
 - **Assumed text size.** The readability guard assumes 16 sp body text; it does not yet measure the text on screen.
 - **Screen scale.** The screen's physical scale comes from the OS-reported xdpi; card-based PPI calibration is not yet available on Android.
