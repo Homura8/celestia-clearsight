@@ -1068,6 +1068,8 @@ test.describe('Celestia ClearSight Browser Regression Suite', () => {
   test('measures viewing distance with the flagged blind-spot check only on a calibrated screen and applies it', async ({
     page,
   }) => {
+    // About 12 s of deliberate response delays plus two page loads: already ~54 s of the 60 s default on CI.
+    test.setTimeout(120_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     // Without the flag the experimental check is absent
     await page.goto('/', { waitUntil: 'networkidle' });

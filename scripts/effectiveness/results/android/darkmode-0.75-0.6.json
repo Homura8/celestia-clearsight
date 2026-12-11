@@ -63,7 +63,35 @@
   },
   {
    "scheme": "light mode: #202124 on #FFFFFF",
-   "method": "v3 flat lift 20% (shipped)",
+   "method": "flat lift 20%, no cap",
+   "acuity": {
+    "matched": 0.1671033478893741,
+    "+0.25": 0.3282918149466192,
+    "-0.25": 0.08935897435897439,
+    "focus": 0.048858921161825726
+   },
+   "appearanceAtLogMar": 0.4,
+   "backgroundLinear": 0.6407592919723956,
+   "textLinear": 0.019440916312579635,
+   "contrastRatio": 22.103907536815914
+  },
+  {
+   "scheme": "light mode: #202124 on #FFFFFF",
+   "method": "v3: 20% lift, 4.5:1 cap (shipped)",
+   "acuity": {
+    "matched": 0.1671033478893741,
+    "+0.25": 0.3282918149466192,
+    "-0.25": 0.08935897435897439,
+    "focus": 0.048858921161825726
+   },
+   "appearanceAtLogMar": 0.4,
+   "backgroundLinear": 0.6407592919723956,
+   "textLinear": 0.019440916312579635,
+   "contrastRatio": 22.103907536815914
+  },
+  {
+   "scheme": "light mode: #202124 on #FFFFFF",
+   "method": "20% lift, 3.5:1 cap",
    "acuity": {
     "matched": 0.1671033478893741,
     "+0.25": 0.3282918149466192,
@@ -78,34 +106,6 @@
   {
    "scheme": "light mode: #202124 on #FFFFFF",
    "method": "content-scaled 40%, ref 0.15",
-   "acuity": {
-    "matched": 0.1671033478893741,
-    "+0.25": 0.3282918149466192,
-    "-0.25": 0.08935897435897439,
-    "focus": 0.048858921161825726
-   },
-   "appearanceAtLogMar": 0.4,
-   "backgroundLinear": 0.6407592919723956,
-   "textLinear": 0.019440916312579635,
-   "contrastRatio": 22.103907536815914
-  },
-  {
-   "scheme": "light mode: #202124 on #FFFFFF",
-   "method": "content-scaled 40%, ref 0.25",
-   "acuity": {
-    "matched": 0.1671033478893741,
-    "+0.25": 0.3282918149466192,
-    "-0.25": 0.08935897435897439,
-    "focus": 0.048858921161825726
-   },
-   "appearanceAtLogMar": 0.4,
-   "backgroundLinear": 0.6407592919723956,
-   "textLinear": 0.019440916312579635,
-   "contrastRatio": 22.103907536815914
-  },
-  {
-   "scheme": "light mode: #202124 on #FFFFFF",
-   "method": "content-scaled 25%, ref 0.15",
    "acuity": {
     "matched": 0.1671033478893741,
     "+0.25": 0.3282918149466192,
@@ -161,7 +161,7 @@
   },
   {
    "scheme": "dark mode primary: #E8EAED on #202124",
-   "method": "v3 flat lift 20% (shipped)",
+   "method": "flat lift 20%, no cap",
    "acuity": {
     "matched": 0.14692202462380302,
     "+0.25": 0.32156398104265405,
@@ -172,6 +172,34 @@
    "backgroundLinear": 0.07880795577669036,
    "textLinear": 0.6948620855292332,
    "contrastRatio": 7.936925012682705
+  },
+  {
+   "scheme": "dark mode primary: #E8EAED on #202124",
+   "method": "v3: 20% lift, 4.5:1 cap (shipped)",
+   "acuity": {
+    "matched": 0.1611280487804878,
+    "+0.25": 0.3334610472541507,
+    "-0.25": 0.08966442953020137,
+    "focus": 0.058351893095768374
+   },
+   "appearanceAtLogMar": 0.4,
+   "backgroundLinear": 0.04844713699382128,
+   "textLinear": 0.6535670732407851,
+   "contrastRatio": 11.353286189380567
+  },
+  {
+   "scheme": "dark mode primary: #E8EAED on #202124",
+   "method": "20% lift, 3.5:1 cap",
+   "acuity": {
+    "matched": 0.14937413073713493,
+    "+0.25": 0.32382671480144404,
+    "-0.25": 0.08203821656050954,
+    "focus": 0.05574837310195228
+   },
+   "appearanceAtLogMar": 0.4,
+   "backgroundLinear": 0.07227722377474444,
+   "textLinear": 0.6862278618715142,
+   "contrastRatio": 8.4619756225322
   },
   {
    "scheme": "dark mode primary: #E8EAED on #202124",
@@ -186,34 +214,6 @@
    "backgroundLinear": 0.03863780241953068,
    "textLinear": 0.6776947601643332,
    "contrastRatio": 14.139100163953685
-  },
-  {
-   "scheme": "dark mode primary: #E8EAED on #202124",
-   "method": "content-scaled 40%, ref 0.25",
-   "acuity": {
-    "matched": 0.17231012658227848,
-    "+0.25": 0.3460689655172414,
-    "-0.25": 0.10246153846153847,
-    "focus": 0.06783625730994151
-   },
-   "appearanceAtLogMar": 0.4,
-   "backgroundLinear": 0.026512391836889755,
-   "textLinear": 0.6457755573420139,
-   "contrastRatio": 17.96035604217691
-  },
-  {
-   "scheme": "dark mode primary: #E8EAED on #202124",
-   "method": "content-scaled 25%, ref 0.15",
-   "acuity": {
-    "matched": 0.17177033492822966,
-    "+0.25": 0.3460164835164835,
-    "-0.25": 0.10226104830421379,
-    "focus": 0.06736842105263159
-   },
-   "appearanceAtLogMar": 0.4,
-   "backgroundLinear": 0.027268192797703532,
-   "textLinear": 0.6477838825252354,
-   "contrastRatio": 17.6500075036042
   },
   {
    "scheme": "dark mode secondary: #9AA0A6 on #202124",
@@ -259,7 +259,7 @@
   },
   {
    "scheme": "dark mode secondary: #9AA0A6 on #202124",
-   "method": "v3 flat lift 20% (shipped)",
+   "method": "flat lift 20%, no cap",
    "acuity": {
     "matched": 0.15527369826435247,
     "+0.25": 0.31306638566912537,
@@ -270,6 +270,34 @@
    "backgroundLinear": 0.07994184839919813,
    "textLinear": 0.33394051303749417,
    "contrastRatio": 3.82403207360102
+  },
+  {
+   "scheme": "dark mode secondary: #9AA0A6 on #202124",
+   "method": "v3: 20% lift, 4.5:1 cap (shipped)",
+   "acuity": {
+    "matched": 0.16153846153846158,
+    "+0.25": 0.3251764705882353,
+    "-0.25": 0.1012987012987013,
+    "focus": 0.07208480565371027
+   },
+   "appearanceAtLogMar": 0.4,
+   "backgroundLinear": 0.0491904927895029,
+   "textLinear": 0.2980734279337519,
+   "contrastRatio": 5.204778899701727
+  },
+  {
+   "scheme": "dark mode secondary: #9AA0A6 on #202124",
+   "method": "20% lift, 3.5:1 cap",
+   "acuity": {
+    "matched": 0.15621621621621623,
+    "+0.25": 0.3146420824295011,
+    "-0.25": 0.09929775280898875,
+    "focus": 0.07184579439252335
+   },
+   "appearanceAtLogMar": 0.4,
+   "backgroundLinear": 0.07332990249050811,
+   "textLinear": 0.3264756803372363,
+   "contrastRatio": 4.037874403795965
   },
   {
    "scheme": "dark mode secondary: #9AA0A6 on #202124",
@@ -284,34 +312,6 @@
    "backgroundLinear": 0.029371866419861826,
    "textLinear": 0.2871074632811692,
    "contrastRatio": 7.546186917145695
-  },
-  {
-   "scheme": "dark mode secondary: #9AA0A6 on #202124",
-   "method": "content-scaled 40%, ref 0.25",
-   "acuity": {
-    "matched": 0.17390599675850893,
-    "+0.25": 0.3382470119521912,
-    "-0.25": 0.10612021857923498,
-    "focus": 0.07370325693606755
-   },
-   "appearanceAtLogMar": 0.4,
-   "backgroundLinear": 0.021120249401982014,
-   "textLinear": 0.2707965938287148,
-   "contrastRatio": 9.022954482197408
-  },
-  {
-   "scheme": "dark mode secondary: #9AA0A6 on #202124",
-   "method": "content-scaled 25%, ref 0.15",
-   "acuity": {
-    "matched": 0.17353896103896105,
-    "+0.25": 0.33791281373844123,
-    "-0.25": 0.10570175438596491,
-    "focus": 0.07349397590361445
-   },
-   "appearanceAtLogMar": 0.4,
-   "backgroundLinear": 0.02163405245282033,
-   "textLinear": 0.2718360080988793,
-   "contrastRatio": 8.909260314315254
   }
  ]
 }

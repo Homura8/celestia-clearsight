@@ -11,6 +11,10 @@ import {
   type PaddedWorkspace,
 } from './linearConvolve';
 import {
+  LEGIBILITY_DARK_LIFT_FLARE,
+  LEGIBILITY_DARK_LIFT_MIN_CONTRAST,
+  LEGIBILITY_DARK_LIFT_REF_BACKGROUND_Y,
+  LEGIBILITY_DARK_LIFT_REF_TEXT_Y,
   LEGIBILITY_BACKGROUND_EDGE_HI,
   LEGIBILITY_BACKGROUND_EDGE_LO,
   LEGIBILITY_BACKGROUND_SIGMA_PX,
@@ -42,6 +46,8 @@ export interface LegibilityAdmmOptions {
    * (empty dark areas stay dark; grey text gets proportionally less lift). 0 or undefined = flat lift.
    */
   darkLiftContentRef?: number;
+  /** Contrast cap on the lift (see legibilityDarkLiftAmplitude); 0 disables it. Default LEGIBILITY_DARK_LIFT_MIN_CONTRAST. */
+  darkLiftMinContrast?: number;
   /** Optional defocus-uncertainty ensemble (expected-loss / robust design). Defaults to [psf]. */
   ensemble?: PsfEnsembleMember[];
   luminanceCdM2: number;
@@ -142,7 +148,15 @@ export function runLegibilityAdmm(
   const kernelSize = Math.max(...ensemble.map((m) => m.psf.size));
   const ws = createPaddedWorkspace(width, height, kernelSize);
 
-  const lift = legibilityBackgroundLift(srcY, ws, alpha, scale, opts.darkBackgroundLift ?? 0, opts.darkLiftContentRef ?? 0);
+  const lift = legibilityBackgroundLift(
+    srcY,
+    ws,
+    alpha,
+    scale,
+    opts.darkBackgroundLift ?? 0,
+    opts.darkLiftContentRef ?? 0,
+    opts.darkLiftMinContrast ?? LEGIBILITY_DARK_LIFT_MIN_CONTRAST
+  );
   const targetSmall = new Float32Array(n);
   for (let i = 0; i < n; i++) targetSmall[i] = lo + (lift ? lift[i] : 0) + alpha * srcY[i];
   const { fftW, fftH } = ws;
@@ -310,6 +324,25 @@ export function runLegibilityAdmm(
 }
 
 /**
+ * Maximum dark-page lift: liftFraction * (1 - alpha), capped so the reference secondary-text pair keeps
+ * minContrast in the target (L + a*Yt + F) / (L + a*Yb + F) >= minContrast. minContrast <= 1 disables the cap.
+ * Shared by the CPU reference and WebGPU; ported to the Android engine (LegibilityAdmm.coefficients).
+ */
+export function legibilityDarkLiftAmplitude(
+  alpha: number,
+  liftFraction: number,
+  minContrast: number = LEGIBILITY_DARK_LIFT_MIN_CONTRAST
+): number {
+  const amp = Math.max(0, Math.min(1, liftFraction)) * (1 - alpha);
+  if (!(minContrast > 1)) return amp;
+  const f = LEGIBILITY_DARK_LIFT_FLARE;
+  const cap =
+    (alpha * LEGIBILITY_DARK_LIFT_REF_TEXT_Y + f - minContrast * (alpha * LEGIBILITY_DARK_LIFT_REF_BACKGROUND_Y + f)) /
+    (minContrast - 1);
+  return Math.max(0, Math.min(amp, cap));
+}
+
+/**
  * Polarity-aware target lift (null when disabled): liftFraction * (1 - alpha) * (1 - smoothstep(EDGE_LO,
  * EDGE_HI, B)), where B is the local mean luminance, a Gaussian of sigma LEGIBILITY_BACKGROUND_SIGMA_PX x
  * pixelScale applied in the Fourier domain on the same reflect-padded workspace as the solve. Shared
@@ -321,9 +354,10 @@ export function legibilityBackgroundLift(
   alpha: number,
   pixelScale: number,
   liftFraction: number,
-  contentRef = 0
+  contentRef = 0,
+  minContrast: number = LEGIBILITY_DARK_LIFT_MIN_CONTRAST
 ): Float32Array | null {
-  const amp = Math.max(0, Math.min(1, liftFraction)) * (1 - alpha);
+  const amp = legibilityDarkLiftAmplitude(alpha, liftFraction, minContrast);
   if (amp <= 0) return null;
   const { fftW, fftH } = ws;
   const re = reflectPadPlane(srcY, ws);

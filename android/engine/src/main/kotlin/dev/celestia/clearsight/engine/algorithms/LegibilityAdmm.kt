@@ -54,6 +54,8 @@ object LegibilityAdmm {
         val lowerHeadroomFraction: Double = 0.4,
         /** Polarity-aware target: lift dark local backgrounds by up to this fraction of (1 - alpha); 0 disables. */
         val darkBackgroundLift: Double = 0.0,
+        /** Contrast cap on the lift (see [darkLiftAmplitude]); <= 1 disables it. */
+        val darkLiftMinContrast: Double = Legibility.DARK_LIFT_MIN_CONTRAST,
         val ensemble: List<PsfEnsembleMember>? = null,
         val luminanceCdM2: Double,
         val maxDisplayRadiance: Double = 1.0,
@@ -94,9 +96,18 @@ object LegibilityAdmm {
             lambdaTv = tvBase * alpha * scale, rhoZ = 0.08, rhoW = max(0.02, tvBase * 14 * scale * scale),
             alpha = alpha, lo = (1 - alpha) * lowFrac, maxVal = max(1.0, o.maxDisplayRadiance),
             strength = max(0.0, min(1.0, o.strength)), iterations = max(3, min(200, o.iterations)),
-            liftAmp = max(0.0, min(1.0, o.darkBackgroundLift)) * (1 - alpha),
+            liftAmp = darkLiftAmplitude(alpha, o.darkBackgroundLift, o.darkLiftMinContrast),
             backgroundSigmaPx = Legibility.BACKGROUND_SIGMA_PX * scale,
         )
+    }
+
+    /** Port of legibilityDarkLiftAmplitude: liftFraction (1 - alpha), capped for the reference text contrast. */
+    fun darkLiftAmplitude(alpha: Double, liftFraction: Double, minContrast: Double = Legibility.DARK_LIFT_MIN_CONTRAST): Double {
+        val amp = max(0.0, min(1.0, liftFraction)) * (1 - alpha)
+        if (!(minContrast > 1)) return amp
+        val f = Legibility.DARK_LIFT_FLARE
+        val cap = (alpha * Legibility.DARK_LIFT_REF_TEXT_Y + f - minContrast * (alpha * Legibility.DARK_LIFT_REF_BACKGROUND_Y + f)) / (minContrast - 1)
+        return max(0.0, min(amp, cap))
     }
 
     /** Gaussian transfer function exp(-2 pi^2 sigma^2 |f|^2) (f in cycles per sample) of the background estimate. */

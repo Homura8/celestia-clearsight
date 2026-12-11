@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { simulateRetinalImage } from '../../src/algorithms';
-import { LEGIBILITY_DARK_BACKGROUND_LIFT, legibilityContextEnsemble, legibilityTargetContrast, LEGIBILITY_ADMM_ITERATIONS, LEGIBILITY_TV_WEIGHT } from '../../src/algorithms/legibility';
+import { LEGIBILITY_DARK_BACKGROUND_LIFT, LEGIBILITY_DARK_LIFT_MIN_CONTRAST, legibilityContextEnsemble, legibilityTargetContrast, LEGIBILITY_ADMM_ITERATIONS, LEGIBILITY_TV_WEIGHT } from '../../src/algorithms/legibility';
 import { runLegibilityAdmm } from '../../src/algorithms/legibilityAdmm';
 import { DEFAULT_OPTICAL_CONFIG, type LinearRgbImage, type OpticalConfig, type PsfResult } from '../../src/optics';
 import { buildLetterChart, extractLetterWindows, letterHeightPxForLogMar, neuralContrastImage } from '../../src/metrics/letterAcuity';
@@ -82,22 +82,22 @@ function main() {
     { label: 'focus', psf: focus },
   ];
   const alpha = legibilityTargetContrast(strength);
-  const leg = (name: string, lift: number, contentRef = 0): Method => ({
+  const leg = (name: string, lift: number, contentRef = 0, minContrast = 0): Method => ({
     name,
     fn: (src) =>
       runLegibilityAdmm(src, design, {
         targetContrast: alpha, ensemble, luminanceCdM2: LUM, pixelScale: SCALE, iterations: LEGIBILITY_ADMM_ITERATIONS,
-        tvWeight: LEGIBILITY_TV_WEIGHT, lowerHeadroomFraction: 0, darkBackgroundLift: lift, darkLiftContentRef: contentRef, strength: 1,
+        tvWeight: LEGIBILITY_TV_WEIGHT, lowerHeadroomFraction: 0, darkBackgroundLift: lift, darkLiftContentRef: contentRef, darkLiftMinContrast: minContrast, strength: 1,
       }).displayed,
   });
   const methods: Method[] = [
     { name: 'Original', fn: (s) => s },
     leg('v2 (true black)', 0),
     leg('flat lift 40% (first v3 draft)', 0.4),
-    leg('v3 flat lift 20% (shipped)', LEGIBILITY_DARK_BACKGROUND_LIFT),
+    leg('flat lift 20%, no cap', 0.2),
+    leg('v3: 20% lift, 4.5:1 cap (shipped)', LEGIBILITY_DARK_BACKGROUND_LIFT, 0, LEGIBILITY_DARK_LIFT_MIN_CONTRAST),
+    leg('20% lift, 3.5:1 cap', 0.2, 0, 3.5),
     leg('content-scaled 40%, ref 0.15', 0.4, 0.15),
-    leg('content-scaled 40%, ref 0.25', 0.4, 0.25),
-    leg('content-scaled 25%, ref 0.15', 0.25, 0.15),
   ];
   const grid = logMarGrid(-0.2, 1.1, 0.1);
   const results: Record<string, unknown>[] = [];

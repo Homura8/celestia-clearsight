@@ -33,6 +33,7 @@ import {
   LEGIBILITY_BACKGROUND_SIGMA_PX,
   LEGIBILITY_DARK_BACKGROUND_LIFT,
   LEGIBILITY_LOWER_HEADROOM_FRACTION,
+  legibilityDarkLiftAmplitude,
   LEGIBILITY_TV_WEIGHT,
   legibilityContextEnsemble,
   legibilityTargetContrast,
@@ -2575,7 +2576,7 @@ export class WebGpuOpticalEngine {
         // low-pass in the Fourier domain, then write Y' = Y + lift / alpha so the reflect-pad pass below
         // still computes T = lo + alpha * Y' = lo + lift + alpha * Y. srcYBuf stays the true luminance
         // for the strength blend and chroma in the finalise pass.
-        const liftAmp = Math.max(0, Math.min(1, LEGIBILITY_DARK_BACKGROUND_LIFT)) * (1 - alpha);
+        const liftAmp = legibilityDarkLiftAmplitude(alpha, LEGIBILITY_DARK_BACKGROUND_LIFT);
         let targetSrcBuf = srcYBuf;
         if (liftAmp > 0) {
           const bgPadData = new ArrayBuffer(48);
