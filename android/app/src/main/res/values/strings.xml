@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClearSight</string>
+    <string name="a11y_service_label">ClearSight overlay</string>
+    <string name="a11y_service_description">Draws ClearSight\'s experimental compensated view of the app you choose on top of that app. Touches pass straight through to the app underneath. ClearSight reads window positions only to keep the overlay aligned and to step aside for the keyboard and system panels. All processing stays on this device; ClearSight has no internet permission. ClearSight is an experimental accessibility aid, not a medical device.</string>
+</resources>
