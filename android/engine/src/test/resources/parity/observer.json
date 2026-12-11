@@ -1,0 +1,189 @@
+{
+ "noise": {
+  "add": 0.0000012117160083587913,
+  "mult": 0.00007482887463989677
+ },
+ "trials": 200,
+ "seed": 9001,
+ "rngSamples": [
+  -0.47175345687285924,
+  0.24920349321026472,
+  -0.9210260980468926,
+  0.6514527267112404,
+  -1.6628986430396455,
+  1.5542204179990498,
+  0.6841774106713524,
+  1.18917047744402
+ ],
+ "chart": {
+  "width": 175,
+  "height": 70,
+  "cellSize": 35,
+  "sum": 11961.222217142582
+ },
+ "cases": [
+  {
+   "id": "phone-myopia-1.0",
+   "config": {
+    "eye": {
+     "sphereD": -3.8571,
+     "cylinderD": 0,
+     "axisDeg": 0,
+     "vertexDistanceMm": 0
+    },
+    "otherEye": {
+     "sphereD": -1.75,
+     "cylinderD": 0,
+     "axisDeg": 0,
+     "vertexDistanceMm": 12
+    },
+    "ageYears": 40,
+    "useManualAccommodationMax": false,
+    "manualAccommodationMaxD": 8,
+    "accommodationMode": "relaxed",
+    "manualAccommodationD": 0,
+    "viewingDistanceCm": 35,
+    "displayPpi": 139.13837333333333,
+    "displayLuminanceCdM2": 250,
+    "polarity": "positive",
+    "autoPupilFromLuminance": false,
+    "pupilDiameterMm": 3,
+    "psfModel": "wave-polychromatic",
+    "enableStilesCrawford": false,
+    "hoa": {
+     "c3m3": 0,
+     "c3m1": 0,
+     "c3p1": 0,
+     "c3p3": 0,
+     "c40": 0,
+     "c4m2": 0,
+     "c4p2": 0
+    }
+   },
+   "strength": 0.6,
+   "pixelScale": 1,
+   "ppd": 33.46336740515224,
+   "sizes": [
+    {
+     "logMar": 0.3,
+     "heightPx": 5.564016326288184,
+     "templateEnergy": 57.37935074222818,
+     "viewEnergy": [
+      21.394188193795134,
+      44.08297796149935,
+      154.81432506218826
+     ],
+     "pc": [
+      0.3195,
+      0.527,
+      0.9445
+     ]
+    },
+    {
+     "logMar": 0.5,
+     "heightPx": 8.818371598276636,
+     "templateEnergy": 151.82854738524313,
+     "viewEnergy": [
+      55.05200592922663,
+      97.85824180974342,
+      441.99158039707913
+     ],
+     "pc": [
+      0.938,
+      0.9755,
+      0.9875
+     ]
+    },
+    {
+     "logMar": 0.7,
+     "heightPx": 13.97617711470107,
+     "templateEnergy": 457.241854756479,
+     "viewEnergy": [
+      178.71383179003124,
+      286.0904616719278,
+      1087.1666114954635
+     ],
+     "pc": [
+      1,
+      1,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "id": "phone-presby-1.5-hidpi",
+   "config": {
+    "eye": {
+     "sphereD": -1.3571,
+     "cylinderD": 0,
+     "axisDeg": 0,
+     "vertexDistanceMm": 0
+    },
+    "otherEye": {
+     "sphereD": -1.75,
+     "cylinderD": 0,
+     "axisDeg": 0,
+     "vertexDistanceMm": 12
+    },
+    "ageYears": 40,
+    "useManualAccommodationMax": false,
+    "manualAccommodationMaxD": 8,
+    "accommodationMode": "relaxed",
+    "manualAccommodationD": 0,
+    "viewingDistanceCm": 35,
+    "displayPpi": 139.13837333333333,
+    "displayLuminanceCdM2": 250,
+    "polarity": "positive",
+    "autoPupilFromLuminance": false,
+    "pupilDiameterMm": 3,
+    "psfModel": "wave-polychromatic",
+    "enableStilesCrawford": false,
+    "hoa": {
+     "c3m3": 0,
+     "c3m1": 0,
+     "c3p1": 0,
+     "c3p3": 0,
+     "c40": 0,
+     "c4m2": 0,
+     "c4p2": 0
+    }
+   },
+   "strength": 0.6,
+   "pixelScale": 1.5,
+   "ppd": 50.19505110772836,
+   "sizes": [
+    {
+     "logMar": 0.6,
+     "heightPx": 16.652508143571602,
+     "templateEnergy": 664.6395355314992,
+     "viewEnergy": [
+      135.30337517141476,
+      259.77930637342763,
+      2548.892293943869
+     ],
+     "pc": [
+      0.7165,
+      0.984,
+      0.614
+     ]
+    },
+    {
+     "logMar": 0.8,
+     "heightPx": 26.392446794149897,
+     "templateEnergy": 1766.9784996386327,
+     "viewEnergy": [
+      415.99202572265324,
+      782.7871286531131,
+      5332.434708115841
+     ],
+     "pc": [
+      0.999,
+      1,
+      1
+     ]
+    }
+   ]
+  }
+ ]
+}

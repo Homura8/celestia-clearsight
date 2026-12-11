@@ -40,9 +40,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.celestia.clearsight.settings.CompensationMode
+import dev.celestia.clearsight.settings.ReadabilityGuard
 import dev.celestia.clearsight.settings.VisionInput
 import dev.celestia.clearsight.settings.VisionProfile
+import dev.celestia.clearsight.engine.metrics.Readability
+import dev.celestia.clearsight.engine.optics.OpticalModelReliability
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Live status the activity polls from the services. */
@@ -53,12 +57,13 @@ class MainActions(
     val openAccessibilitySettings: () -> Unit,
     val startLive: () -> Unit,
     val stopLive: () -> Unit,
+    val openFontSettings: () -> Unit,
 )
 
 private enum class Tab(val label: String) { LIVE("Live"), VISION("Vision"), ABOUT("About") }
 
 @Composable
-fun MainScreen(profile: VisionProfile, status: LiveStatus, actions: MainActions) {
+fun MainScreen(profile: VisionProfile, status: LiveStatus, readability: ReadabilityGuard.State, actions: MainActions) {
     var tab by rememberSaveable { mutableStateOf(Tab.LIVE) }
     SkyBackground {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -68,8 +73,8 @@ fun MainScreen(profile: VisionProfile, status: LiveStatus, actions: MainActions)
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 when (tab) {
-                    Tab.LIVE -> LiveTab(profile, status, actions)
-                    Tab.VISION -> VisionTab(profile, actions)
+                    Tab.LIVE -> LiveTab(profile, status, readability, actions)
+                    Tab.VISION -> VisionTab(profile, readability, actions)
                     Tab.ABOUT -> AboutTab()
                 }
                 Spacer(Modifier.heightIn(min = 8.dp))
@@ -124,7 +129,7 @@ private fun TabBar(tab: Tab, onSelect: (Tab) -> Unit) {
 }
 
 @Composable
-private fun LiveTab(profile: VisionProfile, status: LiveStatus, actions: MainActions) {
+private fun LiveTab(profile: VisionProfile, status: LiveStatus, readability: ReadabilityGuard.State, actions: MainActions) {
     SilkCard {
         Eyebrow("Live compensation")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -152,6 +157,7 @@ private fun LiveTab(profile: VisionProfile, status: LiveStatus, actions: MainAct
         }
         status.lastStopReason?.let { Note(it, Tone.WARN) }
     }
+    if (readability.needsAttention()) ReadabilityCard(readability, actions)
     SilkCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -204,7 +210,7 @@ private fun profileSummary(p: VisionProfile): String {
 }
 
 @Composable
-private fun VisionTab(profile: VisionProfile, actions: MainActions) {
+private fun VisionTab(profile: VisionProfile, readability: ReadabilityGuard.State, actions: MainActions) {
     var draft by remember(profile) { mutableStateOf(profile) }
     fun change(v: VisionProfile) { draft = v; actions.onProfileChange(v, false) }
     fun commit() = actions.onProfileChange(draft, true)
@@ -263,6 +269,7 @@ private fun VisionTab(profile: VisionProfile, actions: MainActions) {
             help = "Nearsighted eyes often see a phone sharply when it is held close.",
         )
     }
+    ReadabilityCard(readability, actions)
     SilkCard {
         Eyebrow("Advanced")
         Text("Astigmatism", style = MaterialTheme.typography.titleLarge)
@@ -301,4 +308,75 @@ private fun AboutTab() {
             style = MaterialTheme.typography.bodyMedium)
     }
     Note("Experimental accessibility research software. Not a medical device. Quicksand font © The Quicksand Project Authors, SIL Open Font License 1.1.")
+}
+
+private fun ReadabilityGuard.State.needsAttention(): Boolean =
+    this is ReadabilityGuard.State.Ready && (result.verdict >= Readability.Verdict.NEAR_LIMIT || result.hardForSharpEyes || !result.compensationHelps)
+
+/** Android font-size setting at which body text sits exactly at a predicted threshold. */
+private fun thresholdScale(r: Readability.Result, fontScale: Double, thresholdLogMar: Double): Double =
+    fontScale * 10.0.pow(thresholdLogMar - r.textLogMar)
+
+private fun pct(scale: Double) = "${(scale * 100).roundToInt()}%"
+
+@Composable
+private fun ReadabilityCard(state: ReadabilityGuard.State, actions: MainActions) {
+    SilkCard {
+        Eyebrow("Readability check")
+        when (state) {
+            ReadabilityGuard.State.Idle, ReadabilityGuard.State.Checking -> {
+                StatusPill("Checking…", Tone.INFO)
+                Text("Simulating how letters at your font size look through this blur, with and without ClearSight. This takes a few seconds.",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            is ReadabilityGuard.State.Failed -> Note("The readability check could not run: ${state.message}", Tone.WARN)
+            is ReadabilityGuard.State.Ready -> {
+                val r = state.result
+                val body = "at your ${pct(state.fontScale)} font size"
+                val (pill, tone) = when (r.verdict) {
+                    Readability.Verdict.COMFORTABLE -> "Comfortable" to Tone.OK
+                    Readability.Verdict.SMALL -> "Readable, a little small" to Tone.INFO
+                    Readability.Verdict.NEAR_LIMIT -> "Near the limit" to Tone.WARN
+                    Readability.Verdict.TOO_SMALL -> "Too small to fix" to Tone.DANGER
+                }
+                StatusPill(pill, tone)
+                Text(
+                    when (r.verdict) {
+                        Readability.Verdict.COMFORTABLE -> "Everyday text ($body) should stay comfortably readable with this setting."
+                        Readability.Verdict.SMALL -> "Everyday text ($body) should be readable, but it is close to the smallest comfortable size. Slightly larger text would read more easily."
+                        Readability.Verdict.NEAR_LIMIT -> "Everyday text ($body) is close to the smallest size ClearSight can make readable at this blur. Compensation can only do so much: larger text will help more than a stronger filter."
+                        Readability.Verdict.TOO_SMALL -> "At this blur, everyday text ($body) is too small for compensation to make readable. Making text larger is the reliable fix."
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                val orig = r.originalThreshold; val comp = r.compensatedThreshold
+                Text(
+                    "Smallest font size you could just read: about ${fmtScale(r, state.fontScale, orig)} without ClearSight, ${fmtScale(r, state.fontScale, comp)} with it. Comfortable reading needs about twice that size.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                r.recommendedFontScale?.let { rec ->
+                    Note(
+                        if (rec <= 2.0) "Recommended: set Android’s font size to ${pct(rec)} or more."
+                        else "Even Android’s largest font size may not be enough. Zoom into pages as well, or ${if (rec > 3) "consider a magnifier" else "use the app’s own text size setting"}.",
+                        if (r.verdict >= Readability.Verdict.NEAR_LIMIT) Tone.WARN else Tone.INFO,
+                    )
+                    PrimaryPill("Make text larger", actions.openFontSettings, Modifier.fillMaxWidth())
+                }
+                if (!r.compensationHelps) Note("At this setting the filter is not predicted to improve legibility. Try a lower strength, or larger text instead.", Tone.WARN)
+                if (r.hardForSharpEyes) Note("The filtered text will look hard to read to someone who sees sharply, including you while wearing glasses. Turn compensation off with glasses on.", Tone.INFO)
+                if (r.reliability != OpticalModelReliability.RELIABLE) Note("The optical model is ${r.reliability.id} for this setting, so treat this check with extra caution.", Tone.WARN)
+                Text("A simulated prediction from ClearSight’s letter-reading model (${ReadabilityGuard.BODY_TEXT_SP.roundToInt()} sp body text), not a vision test.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+private fun fmtScale(r: Readability.Result, fontScale: Double, t: dev.celestia.clearsight.engine.metrics.LetterAcuity.Threshold): String {
+    val v = pct(thresholdScale(r, fontScale, t.logMar))
+    return when (t.censored) {
+        dev.celestia.clearsight.engine.metrics.LetterAcuity.Censoring.CEILING -> "more than $v"
+        dev.celestia.clearsight.engine.metrics.LetterAcuity.Censoring.FLOOR -> "under $v"
+        dev.celestia.clearsight.engine.metrics.LetterAcuity.Censoring.NONE -> v
+    }
 }

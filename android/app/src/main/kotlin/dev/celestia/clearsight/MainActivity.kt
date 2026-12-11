@@ -16,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import dev.celestia.clearsight.capture.ClearSightAccessibilityService
 import dev.celestia.clearsight.capture.ProjectionCaptureService
+import dev.celestia.clearsight.settings.CompensationMode
+import dev.celestia.clearsight.settings.ReadabilityGuard
 import dev.celestia.clearsight.settings.SettingsStore
 import dev.celestia.clearsight.ui.CelestiaTheme
 import dev.celestia.clearsight.ui.LiveStatus
@@ -37,12 +39,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             var profile by remember { mutableStateOf(initial) }
             var status by remember { mutableStateOf(readStatus()) }
+            var readability by remember { mutableStateOf<ReadabilityGuard.State>(ReadabilityGuard.State.Idle) }
+            // Only committed profiles are checked (not every slider step); UI-only fields do not re-run it.
+            var committed by remember { mutableStateOf(initial) }
+            LaunchedEffect(committed.copy(enabled = true, mode = CompensationMode.QUALITY, highContrastUi = false)) {
+                ReadabilityGuard.check(this@MainActivity, committed) { readability = it }
+            }
             LaunchedEffect(Unit) { while (true) { status = readStatus(); delay(700) } }
             val actions = remember {
                 MainActions(
                     onProfileChange = { p, commit ->
                         profile = p
-                        if (commit) { SettingsStore.save(this, p); SettingsStore.publish(this, p) }
+                        if (commit) { SettingsStore.save(this, p); SettingsStore.publish(this, p); committed = p }
                     },
                     openAccessibilitySettings = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     startLive = {
@@ -51,9 +59,14 @@ class MainActivity : ComponentActivity() {
                         projectionLauncher.launch(mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice()))
                     },
                     stopLive = { ProjectionCaptureService.stop(this) },
+                    openFontSettings = {
+                        // Android 13+ "Display size and text"; older builds fall back to Display settings.
+                        val reading = Intent("android.settings.TEXT_READING_SETTINGS")
+                        startActivity(if (reading.resolveActivity(packageManager) != null) reading else Intent(Settings.ACTION_DISPLAY_SETTINGS))
+                    },
                 )
             }
-            CelestiaTheme(highContrast = profile.highContrastUi) { MainScreen(profile, status, actions) }
+            CelestiaTheme(highContrast = profile.highContrastUi) { MainScreen(profile, status, readability, actions) }
         }
     }
 
