@@ -4,6 +4,8 @@ import {
   compactKernelAffine,
   buildLegibilityEnsemble,
   buildLegibilityRealtimeKernel,
+  createPaddedWorkspace,
+  legibilityBackgroundLift,
   legibilityContextEnsemble,
   DEFAULT_ALGORITHM_PARAMS,
   legibilityTargetContrast,
@@ -25,7 +27,7 @@ import {
   SLOAN_LETTERS,
   thresholdFromPsychometric,
 } from '../src/metrics/letterAcuity';
-import { LEGIBILITY_LOWER_HEADROOM_FRACTION, legibilitySpreadD } from '../src/algorithms/legibility';
+import { LEGIBILITY_DARK_BACKGROUND_LIFT, LEGIBILITY_LOWER_HEADROOM_FRACTION, legibilitySpreadD } from '../src/algorithms/legibility';
 import {
   buildWebGpuStartupChecks,
   evaluateWebGpuParityResult,
@@ -392,6 +394,40 @@ describe('ClearSight Legibility pre-compensation (effectiveness study outcome)',
     expect(inkN).toBeGreaterThan(100);
     expect(inkNearBlack / inkN).toBeGreaterThan(0.5);
     expect(planeStats(out.displayed.r).min).toBe(0);
+  });
+
+  it('lifts only dark local backgrounds (polarity-aware target) and improves dark-mode letter identification', () => {
+    expect(LEGIBILITY_DARK_BACKGROUND_LIFT).toBe(0.4);
+    const ppd = psf.residual.pixelsPerDegree;
+    const h = letterHeightPxForLogMar(0.5, ppd);
+    const light = buildLetterChart(h, psf.size, 'positive');
+    const dark = buildLetterChart(h, psf.size, 'negative');
+    const alpha = legibilityTargetContrast(DEFAULT_ALGORITHM_PARAMS.strength);
+    const ws = createPaddedWorkspace(light.image.width, light.image.height, psf.size);
+    const lum = (img: typeof light.image) => {
+      const y = new Float32Array(img.r.length);
+      for (let i = 0; i < y.length; i++) y[i] = 0.2126 * img.r[i] + 0.7152 * img.g[i] + 0.0722 * img.b[i];
+      return y;
+    };
+    // Light page: exactly zero lift everywhere, so light-mode output and true-black text are unchanged.
+    expect(planeStats(legibilityBackgroundLift(lum(light.image), ws, alpha, 1, 0.4)!).max).toBe(0);
+    expect(legibilityBackgroundLift(lum(light.image), ws, alpha, 1, 0)).toBeNull();
+    // Dark page: the background far from the letters is lifted by the full 40% of (1 - alpha).
+    const darkLift = legibilityBackgroundLift(lum(dark.image), ws, alpha, 1, 0.4)!;
+    expect(darkLift[0]).toBeCloseTo(0.4 * (1 - alpha), 3);
+
+    const ensemble = buildLegibilityEnsemble(myopic1D, 65, psf, legibilitySpreadD('clearsight-legibility'));
+    const v3 = runAlgorithm('clearsight-legibility', dark.image, { psf, luminanceCdM2: 180, psfEnsemble: ensemble }).displayed;
+    expect(countMismatches(v3.r, v3.g) + countMismatches(v3.r, v3.b)).toBe(0); // still exactly achromatic
+    expect(v3.r[0]).toBeGreaterThan(0.5 * 0.4 * (1 - alpha)); // background visibly lifted, not true black
+    const v2 = runLegibilityAdmm(dark.image, psf, {
+      targetContrast: alpha, ensemble, luminanceCdM2: 180, iterations: 8, tvWeight: 0.001, lowerHeadroomFraction: 0, darkBackgroundLift: 0,
+    }).displayed;
+    const focus = generatePsf(buildCalibrationConfigForResidual(BASE, 0), { maxKernelSize: 65 });
+    const templates = neuralWindows(dark, dark.image, focus);
+    const pcV2 = sharpObserverPc(neuralWindows(dark, v2, psf), templates, h, ppd);
+    const pcV3 = sharpObserverPc(neuralWindows(dark, v3, psf), templates, h, ppd);
+    expect(pcV3).toBeGreaterThan(pcV2);
   });
 
   it('runs Legibility-RT v2 at true black through one explicit display affine shared by every backend', () => {

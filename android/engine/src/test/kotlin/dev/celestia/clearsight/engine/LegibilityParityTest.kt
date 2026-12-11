@@ -27,6 +27,11 @@ class LegibilityParityTest {
         LinearImage(it["width"]!!.i, it["height"]!!.i, it["r"]!!.floats(), it["g"]!!.floats(), it["b"]!!.floats())
     }
 
+    private val inverted = LinearImage(image.width, image.height,
+        FloatArray(image.r.size) { 1f - image.r[it] }, FloatArray(image.g.size) { 1f - image.g[it] }, FloatArray(image.b.size) { 1f - image.b[it] })
+
+    private fun imageFor(o: kotlinx.serialization.json.JsonObject) = if (o["inverted"]?.b == true) inverted else image
+
     private fun assertImage(label: String, ref: kotlinx.serialization.json.JsonObject, img: LinearImage, tol: Double) {
         val dr = Fixtures.maxAbsDiff(ref["r"]!!.floats(), img.r)
         val dg = Fixtures.maxAbsDiff(ref["g"]!!.floats(), img.g)
@@ -42,7 +47,7 @@ class LegibilityParityTest {
             val ctx = DesignContext.create(Fixtures.config(o["config"]!!.obj), o["pixelScale"]!!.d, o["maxDisplayRadiance"]!!.d)
             assertEquals("$id maxKernel", o["maxKernel"]!!.i, ctx.maxKernel)
             val plan = Compensators.legibility.plan(ctx, o["strength"]!!.d) as LuminanceAdmmPlan
-            val out = CpuReference.execute(image, plan)
+            val out = CpuReference.execute(imageFor(o), plan)
             val ref = o["admm"]!!.obj
             assertImage("$id ADMM", ref, out.image, 2e-6)
             assertEquals("$id iterations", ref["iterationsUsed"]!!.i, out.iterationsUsed)
@@ -67,7 +72,7 @@ class LegibilityParityTest {
             val aff = plan.kernel.resolveAffine()
             assertEquals("$id cLow", ref["affine"]!!.obj["cLow"]!!.d, aff.cLow, 1e-12)
             assertEquals("$id cSpan", ref["affine"]!!.obj["cSpan"]!!.d, aff.cSpan, 1e-12)
-            val out = CpuReference.execute(image, plan)
+            val out = CpuReference.execute(imageFor(o), plan)
             assertImage("$id RT", ref, out.image, 2e-6)
             assertEquals("$id RT clipped", ref["clippedFraction"]!!.d, out.clippedFraction, 1e-12)
         }
@@ -96,7 +101,7 @@ class LegibilityParityTest {
         for (c in fx["cases"]!!.jsonArray) {
             val o = c.obj
             val ctx = DesignContext.create(Fixtures.config(o["config"]!!.obj), o["pixelScale"]!!.d, o["maxDisplayRadiance"]!!.d)
-            val sim = RetinalSimulation.simulate(image, ctx.psf, o["maxDisplayRadiance"]!!.d)
+            val sim = RetinalSimulation.simulate(imageFor(o), ctx.psf, o["maxDisplayRadiance"]!!.d)
             assertImage("${o["id"]} retinal", o["retinalUnmodified"]!!.obj, sim, 2e-6)
         }
     }

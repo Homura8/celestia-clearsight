@@ -1,6 +1,7 @@
 package dev.celestia.clearsight.gpu
 
 import android.opengl.GLES31
+import dev.celestia.clearsight.engine.algorithms.Legibility
 import dev.celestia.clearsight.engine.algorithms.PaddedWorkspace
 import dev.celestia.clearsight.engine.pipeline.LuminanceAdmmPlan
 import kotlin.math.max
@@ -52,6 +53,8 @@ class GpuLegibilityAdmm(val width: Int, val height: Int, val plan: LuminanceAdmm
     private val pZeroF = GlUtil.computeProgram(GpuKernels.ZERO_FLOAT)
     private val pMul = GlUtil.computeProgram(GpuKernels.COMPLEX_MUL_INPLACE)
     private val pPrepare = GlUtil.computeProgram(GpuKernels.LEGIBILITY_PREPARE)
+    private val pBgGauss = if (c.liftAmp > 0) GlUtil.computeProgram(GpuKernels.BACKGROUND_GAUSS) else 0
+    private val pBgLift = if (c.liftAmp > 0) GlUtil.computeProgram(GpuKernels.BACKGROUND_LIFT) else 0
     private val pProject = GlUtil.computeProgram(GpuKernels.PROJECT)
     private val pDual = GlUtil.computeProgram(GpuKernels.DUAL_TV)
     private val pFinal = GlUtil.computeProgram(GpuKernels.LEGIBILITY_FINALIZE)
@@ -165,6 +168,7 @@ class GpuLegibilityAdmm(val width: Int, val height: Int, val plan: LuminanceAdmm
         GLES31.glUniform1i(u(pPrepare, "uImgW"), width); GLES31.glUniform1i(u(pPrepare, "uImgH"), height)
         GLES31.glUniform1f(u(pPrepare, "uLo"), c.lo.toFloat()); GLES31.glUniform1f(u(pPrepare, "uAlpha"), c.alpha.toFloat())
         GLES31.glDispatchCompute(groups(n), 1, 1); barrier()
+        if (c.liftAmp > 0) addBackgroundLift()
         // rhs = P * FFT(R target)
         bindLoadInputs()
         fft.forward2d(xb, rhs, fftW, fftH, firstLoad = GpuFft.LOAD_REAL_PLANE) { p -> GLES31.glUniform1ui(u(p, "uImgW"), width) }
@@ -221,6 +225,27 @@ class GpuLegibilityAdmm(val width: Int, val height: Int, val plan: LuminanceAdmm
         GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT)
     }
 
+    /**
+     * Polarity-aware target (port of LegibilityAdmm.backgroundLift): Gaussian local mean of R(srcY) via
+     * the FFT (fq and xb are free before the first iteration), then zs += lift in the interior.
+     */
+    private fun addBackgroundLift() {
+        bindLoadInputs(); srcY.bind(2)
+        fft.forward2d(xb, fq, fftW, fftH, firstLoad = GpuFft.LOAD_REAL_PLANE) { p -> GLES31.glUniform1ui(u(p, "uImgW"), width) }
+        GLES31.glUseProgram(pBgGauss); fq.bind(0)
+        GLES31.glUniform1ui(u(pBgGauss, "uW"), fftW); GLES31.glUniform1ui(u(pBgGauss, "uH"), fftH)
+        GLES31.glUniform1f(u(pBgGauss, "uSigma"), c.backgroundSigmaPx.toFloat())
+        GLES31.glDispatchCompute(groups(total), 1, 1); barrier()
+        fft.inverse2d(fq, xb, fftW, fftH)
+        GLES31.glUseProgram(pBgLift); xb.bind(0); zs.bind(1)
+        GLES31.glUniform1i(u(pBgLift, "uImgW"), width); GLES31.glUniform1i(u(pBgLift, "uImgH"), height)
+        GLES31.glUniform1i(u(pBgLift, "uW"), fftW); GLES31.glUniform1i(u(pBgLift, "uPad"), ws.pad)
+        GLES31.glUniform1f(u(pBgLift, "uAmp"), c.liftAmp.toFloat())
+        GLES31.glUniform1f(u(pBgLift, "uEdgeLo"), Legibility.BACKGROUND_EDGE_LO.toFloat())
+        GLES31.glUniform1f(u(pBgLift, "uEdgeHi"), Legibility.BACKGROUND_EDGE_HI.toFloat())
+        GLES31.glDispatchCompute(groups(n), 1, 1); barrier()
+    }
+
     private fun bindLoadInputs() {
         zs.bind(2); uZ.bind(3); wXY.bind(4); uXY.bind(5); rx.bind(6); ry.bind(7); rhs.bind(8); invDenom.bind(9)
     }
@@ -240,7 +265,7 @@ class GpuLegibilityAdmm(val width: Int, val height: Int, val plan: LuminanceAdmm
     fun release() {
         listOf(xb, fq, rhs, pre, invDenom, uZ, wXY, uXY, zs, srcY, rx, ry, xOff, xIdx, yOff, yIdx).forEach { it.release() }
         res2?.release()
-        listOf(pZeroV2, pZeroF, pMul, pPrepare, pProject, pDual, pFinal).forEach { GLES31.glDeleteProgram(it) }
+        listOf(pZeroV2, pZeroF, pMul, pPrepare, pProject, pDual, pFinal, pBgGauss, pBgLift).filter { it != 0 }.forEach { GLES31.glDeleteProgram(it) }
         fft.release()
     }
 

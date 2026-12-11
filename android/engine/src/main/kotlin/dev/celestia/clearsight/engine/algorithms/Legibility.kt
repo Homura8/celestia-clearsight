@@ -13,6 +13,11 @@ object Legibility {
     const val TV_WEIGHT = 0.001
     const val ADMM_ITERATIONS = 8
     const val LOWER_HEADROOM_FRACTION = 0.0
+    /** Polarity-aware target (legibilityConstants.ts): dark local backgrounds lifted by up to 40% of (1 - alpha). */
+    const val DARK_BACKGROUND_LIFT = 0.4
+    const val BACKGROUND_SIGMA_PX = 8.0
+    const val BACKGROUND_EDGE_LO = 0.1
+    const val BACKGROUND_EDGE_HI = 0.4
 
     /** alpha = 1 - 0.6 strength (identity at 0); identical on every backend. */
     fun targetContrast(strength: Double): Double = 1 - 0.6 * max(0.0, min(1.0, strength))
@@ -40,6 +45,7 @@ object Legibility {
         LegibilityAdmm.Options(
             targetContrast = targetContrast(strength),
             lowerHeadroomFraction = LOWER_HEADROOM_FRACTION,
+            darkBackgroundLift = DARK_BACKGROUND_LIFT,
             ensemble = ensemble,
             luminanceCdM2 = luminanceCdM2,
             maxDisplayRadiance = maxDisplayRadiance,

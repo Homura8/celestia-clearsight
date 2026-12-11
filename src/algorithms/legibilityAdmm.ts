@@ -8,7 +8,13 @@ import {
   kernelToOtf,
   projectReflectBoxInPlace,
   reflectPadPlane,
+  type PaddedWorkspace,
 } from './linearConvolve';
+import {
+  LEGIBILITY_BACKGROUND_EDGE_HI,
+  LEGIBILITY_BACKGROUND_EDGE_LO,
+  LEGIBILITY_BACKGROUND_SIGMA_PX,
+} from './legibilityConstants';
 import { AlgorithmResult } from './types';
 
 /** One member of a defocus-uncertainty PSF ensemble with its prior probability weight. */
@@ -26,6 +32,11 @@ export interface LegibilityAdmmOptions {
   targetContrast: number;
   /** Fraction of the freed range (1 - alpha) placed below the target (dark headroom). */
   lowerHeadroomFraction?: number;
+  /**
+   * Polarity-aware target: lift dark local backgrounds by up to this fraction of (1 - alpha)
+   * (see legibilityBackgroundLift). 0 or undefined disables it.
+   */
+  darkBackgroundLift?: number;
   /** Optional defocus-uncertainty ensemble (expected-loss / robust design). Defaults to [psf]. */
   ensemble?: PsfEnsembleMember[];
   luminanceCdM2: number;
@@ -121,13 +132,14 @@ export function runLegibilityAdmm(
   // Effective target range: SDR keeps alpha * 1.0 of span; HDR headroom above 1.0 can host overshoot.
   const free = 1 - alpha;
   const lo = free * lowFrac;
-  const targetSmall = new Float32Array(n);
-  for (let i = 0; i < n; i++) targetSmall[i] = lo + alpha * srcY[i];
-
   const ensemble: PsfEnsembleMember[] =
     opts.ensemble && opts.ensemble.length > 0 ? opts.ensemble : [{ psf, weight: 1 }];
   const kernelSize = Math.max(...ensemble.map((m) => m.psf.size));
   const ws = createPaddedWorkspace(width, height, kernelSize);
+
+  const lift = legibilityBackgroundLift(srcY, ws, alpha, scale, opts.darkBackgroundLift ?? 0);
+  const targetSmall = new Float32Array(n);
+  for (let i = 0; i < n; i++) targetSmall[i] = lo + (lift ? lift[i] : 0) + alpha * srcY[i];
   const { fftW, fftH } = ws;
   const total = fftW * fftH;
 
@@ -290,6 +302,48 @@ export function runLegibilityAdmm(
     iterationsUsed: iterations,
     primalResidual,
   } as AlgorithmResult & { luminancePlane: Float32Array };
+}
+
+/**
+ * Polarity-aware target lift (null when disabled): liftFraction * (1 - alpha) * (1 - smoothstep(EDGE_LO,
+ * EDGE_HI, B)), where B is the local mean luminance, a Gaussian of sigma LEGIBILITY_BACKGROUND_SIGMA_PX x
+ * pixelScale applied in the Fourier domain on the same reflect-padded workspace as the solve. Shared
+ * by the CPU reference and the WebGPU path; ported exactly to the Android engine and GPU.
+ */
+export function legibilityBackgroundLift(
+  srcY: Float32Array,
+  ws: PaddedWorkspace,
+  alpha: number,
+  pixelScale: number,
+  liftFraction: number
+): Float32Array | null {
+  const amp = Math.max(0, Math.min(1, liftFraction)) * (1 - alpha);
+  if (amp <= 0) return null;
+  const { fftW, fftH } = ws;
+  const re = reflectPadPlane(srcY, ws);
+  const im = new Float64Array(fftW * fftH);
+  fft2d(re, im, fftW, fftH, false);
+  const sigma = LEGIBILITY_BACKGROUND_SIGMA_PX * Math.max(1, pixelScale);
+  const c = -2 * Math.PI * Math.PI * sigma * sigma;
+  for (let y = 0; y < fftH; y++) {
+    const fy = (y <= fftH >> 1 ? y : y - fftH) / fftH;
+    for (let x = 0; x < fftW; x++) {
+      const fx = (x <= fftW >> 1 ? x : x - fftW) / fftW;
+      const g = Math.exp(c * (fx * fx + fy * fy));
+      re[y * fftW + x] *= g;
+      im[y * fftW + x] *= g;
+    }
+  }
+  fft2d(re, im, fftW, fftH, true);
+  const b = cropPaddedPlane(re, ws);
+  const lo = LEGIBILITY_BACKGROUND_EDGE_LO;
+  const span = LEGIBILITY_BACKGROUND_EDGE_HI - lo;
+  const out = new Float32Array(b.length);
+  for (let i = 0; i < b.length; i++) {
+    const t = Math.max(0, Math.min(1, (b[i] - lo) / span));
+    out[i] = amp * (1 - t * t * (3 - 2 * t));
+  }
+  return out;
 }
 
 export interface LegibilityFilterOptions {

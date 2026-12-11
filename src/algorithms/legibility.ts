@@ -3,7 +3,7 @@ import { generatePsf } from '../optics/psf';
 import { OpticalConfig, PsfResult } from '../optics/types';
 import { PsfEnsembleMember, runLegibilityAdmm } from './legibilityAdmm';
 import { buildLegibilityRealtimeKernel, resolveLegibilityFirSize } from './legibilityRealtime';
-import { LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
+import { LEGIBILITY_DARK_BACKGROUND_LIFT, LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
 import { applyCompactKernel } from './realtimeKernel';
 import { AlgorithmParams, AlgorithmResult, PrecompensationContext } from './types';
 
@@ -24,7 +24,7 @@ export const LEGIBILITY_ADMM_SPREAD_D = 0.125;
 /** Total-variation weight of the default Legibility ADMM (lower = crisper strokes; §9). */
 export const LEGIBILITY_TV_WEIGHT = 0.001;
 
-export { LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
+export { LEGIBILITY_DARK_BACKGROUND_LIFT, LEGIBILITY_LOWER_HEADROOM_FRACTION } from './legibilityConstants';
 
 /**
  * The design ensemble a Legibility tier must run with, or `undefined` for every other algorithm.
@@ -127,6 +127,7 @@ export function runClearSightLegibility(
     iterations: LEGIBILITY_ADMM_ITERATIONS,
     tvWeight: LEGIBILITY_TV_WEIGHT,
     lowerHeadroomFraction: LEGIBILITY_LOWER_HEADROOM_FRACTION,
+    darkBackgroundLift: LEGIBILITY_DARK_BACKGROUND_LIFT,
     // Below 20% strength blend smoothly toward the exact identity (continuous slider behaviour)
     strength: strength < 0.2 ? strength / 0.2 : 1,
   });

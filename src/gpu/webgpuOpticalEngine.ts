@@ -28,7 +28,9 @@ import {
   compactKernelAffine,
   designCompactInverseKernel,
   LEGIBILITY_ADMM_ITERATIONS,
+  LEGIBILITY_DARK_BACKGROUND_LIFT,
   LEGIBILITY_LOWER_HEADROOM_FRACTION,
+  legibilityBackgroundLift,
   LEGIBILITY_TV_WEIGHT,
   legibilityContextEnsemble,
   legibilityTargetContrast,
@@ -2523,7 +2525,24 @@ export class WebGpuOpticalEngine {
         this.device.queue.writeBuffer(srcYBuf, 0, srcY);
         temps.push(srcYBuf);
 
-        // Target T = lo + alpha * Y, reflect-padded into tHatBuf (complex) and zCurBuf (real) channel 0
+        // Polarity-aware target: the dark-background lift plane comes from the shared CPU reference
+        // function (one Gaussian on the same padded workspace) and enters the target pass as
+        // Y + lift / alpha, so the reflect-pad shader still computes T = lo + alpha * Y' = lo + lift + alpha * Y.
+        // srcYBuf itself stays the true luminance for the strength blend and chroma in the finalise pass.
+        const lift = legibilityBackgroundLift(srcY, ws, alpha, scale, LEGIBILITY_DARK_BACKGROUND_LIFT);
+        let targetSrcBuf = srcYBuf;
+        if (lift) {
+          const tgt = new Float32Array(n);
+          for (let i = 0; i < n; i++) tgt[i] = srcY[i] + lift[i] / alpha;
+          targetSrcBuf = this.device.createBuffer({
+            size: Math.max(16, tgt.byteLength),
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+          });
+          this.device.queue.writeBuffer(targetSrcBuf, 0, tgt);
+          temps.push(targetSrcBuf);
+        }
+
+        // Target T = lo + alpha * Y', reflect-padded into tHatBuf (complex) and zCurBuf (real) channel 0
         const padData = new ArrayBuffer(48);
         new Uint32Array(padData).set([width, height, ws.pad, ws.fftW, ws.fftH, 1]);
         new Float32Array(padData, 24).set([lo, alpha, maxVal]);
@@ -2532,7 +2551,7 @@ export class WebGpuOpticalEngine {
         const bgTarget = this.device.createBindGroup({
           layout: this.pipes.reflectPad.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: { buffer: srcYBuf } },
+            { binding: 0, resource: { buffer: targetSrcBuf } },
             { binding: 1, resource: { buffer: wsBuf.tHatBuf } },
             { binding: 2, resource: { buffer: wsBuf.zCurBuf } },
             { binding: 3, resource: { buffer: padU } },
