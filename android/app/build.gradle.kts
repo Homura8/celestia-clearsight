@@ -20,7 +20,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 shrinking: Compose + Material 3 drop from ~25 MB to a few MB. The app uses no reflection
+            // (kotlinx.serialization is debug/test only); manifest components are kept automatically.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             // CI-distributed proof-of-concept APKs are signed with the debug key (documented in docs/ANDROID.md).
             signingConfig = signingConfigs.getByName("debug")
         }

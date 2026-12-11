@@ -7,7 +7,6 @@ import android.util.Log
 import android.util.TypedValue
 import dev.celestia.clearsight.engine.metrics.Readability
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Runs the readability guard ([Readability.evaluate]) for the current vision profile and the
@@ -32,7 +31,9 @@ object ReadabilityGuard {
     private const val TAG = "ClearSightReadability"
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "readability").apply { priority = Thread.MIN_PRIORITY + 1 } }
     private val main = Handler(Looper.getMainLooper())
-    private val generation = AtomicLong()
+    @Volatile private var latestKey: String? = null
+    @Volatile private var latestListener: ((State) -> Unit)? = null
+    private val pending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cache = LinkedHashMap<String, State.Ready>()
 
     /** Effective scale of [BODY_TEXT_SP] text at the current font size (Android 14+ scales large text non-linearly). */
@@ -50,11 +51,14 @@ object ReadabilityGuard {
         val density = ctx.resources.displayMetrics.density.toDouble()
         val key = listOf(profile.input, profile.residualD, profile.sphereD, profile.ageYears, profile.cylinderD, profile.axisDeg,
             profile.strength, profile.viewingDistanceCm, "%.3f".format(bodyDp), "%.2f".format(dpPpi)).joinToString("|")
-        val id = generation.incrementAndGet()
+        latestKey = key
+        latestListener = onState
         synchronized(cache) { cache[key] }?.let { onState(it); return }
         onState(State.Checking)
+        // The same input already queued or running (e.g. the activity was recreated): its result is delivered to the latest listener.
+        if (!pending.add(key)) return
         executor.execute {
-            if (generation.get() != id) return@execute
+            if (latestKey != key) { pending.remove(key); return@execute }
             val state = try {
                 val settings = profile.toSettings(dpPpi)
                 // Font scale passed as the effective body-text ratio so the recommendation is in on-screen size.
@@ -66,7 +70,8 @@ object ReadabilityGuard {
                 Log.e(TAG, "readability check failed", t)
                 State.Failed(t.message ?: t.javaClass.simpleName)
             }
-            main.post { if (generation.get() == id) onState(state) }
+            pending.remove(key)
+            main.post { if (latestKey == key) latestListener?.invoke(state) }
         }
     }
 }

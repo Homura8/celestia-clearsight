@@ -27,11 +27,13 @@ class ProjectionCaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var renderer: CaptureRenderer? = null
     private val main = Handler(Looper.getMainLooper())
+    /** Set when ClearSight itself ends the projection (Stop action, recursion guard), so onStop is not reported as external. */
+    private var stoppedByUs = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP) { stoppedByUs = true; stopSelf(); return START_NOT_STICKY }
         val resultCode = intent?.getIntExtra(EXTRA_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val data: Intent? = intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
         startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -40,7 +42,12 @@ class ProjectionCaptureService : Service() {
         val mp = mpm.getMediaProjection(resultCode, data) ?: run { stopSelf(); return START_NOT_STICKY }
         projection = mp
         mp.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { Log.i(TAG, "projection stopped by system/user"); stopSelf() }
+            override fun onStop() {
+                Log.i(TAG, "projection stopped by system/user")
+                // Ended outside ClearSight (Android's "Stop sharing" control, screen lock policy, or the shared app closing).
+                if (!stoppedByUs && lastStopReason == null) lastStopReason = "Sharing ended outside ClearSight, so the app is shown unchanged. Start again to continue."
+                stopSelf()
+            }
             override fun onCapturedContentResize(width: Int, height: Int) {
                 Log.i(TAG, "captured content resize ${width}x$height")
                 renderer?.onContentResize(width, height)
@@ -62,6 +69,7 @@ class ProjectionCaptureService : Service() {
         if (dev.celestia.clearsight.settings.CompensationState.settings == null) dev.celestia.clearsight.settings.SettingsStore.publish(this)
         val r = CaptureRenderer(w, h, pxPerDp) {
             main.post {
+                stoppedByUs = true
                 lastStopReason = "Entire-screen sharing feeds ClearSight's own overlay back into the capture. Start again and choose \"A single app\"."
                 android.widget.Toast.makeText(this, lastStopReason, android.widget.Toast.LENGTH_LONG).show()
                 stopSelf()
@@ -89,6 +97,7 @@ class ProjectionCaptureService : Service() {
         OverlayBus.requestOverlay(false)
         virtualDisplay?.release(); virtualDisplay = null
         renderer?.release(); renderer = null; activeRenderer = null
+        stoppedByUs = true
         projection?.stop(); projection = null
         super.onDestroy()
     }
@@ -99,7 +108,7 @@ class ProjectionCaptureService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, ProjectionCaptureService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setSmallIcon(R.drawable.ic_stat_clearsight)
             .setContentTitle(getString(R.string.app_name) + " live compensation")
             .setContentText("Processing stays on this device. Tap Stop to show the original app.")
             .setContentIntent(open)

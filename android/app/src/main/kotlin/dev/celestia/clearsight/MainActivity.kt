@@ -61,8 +61,8 @@ class MainActivity : ComponentActivity() {
                     stopLive = { ProjectionCaptureService.stop(this) },
                     openFontSettings = {
                         // Android 13+ "Display size and text"; older builds fall back to Display settings.
-                        val reading = Intent("android.settings.TEXT_READING_SETTINGS")
-                        startActivity(if (reading.resolveActivity(packageManager) != null) reading else Intent(Settings.ACTION_DISPLAY_SETTINGS))
+                        try { startActivity(Intent("android.settings.TEXT_READING_SETTINGS")) }
+                        catch (_: android.content.ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
                     },
                 )
             }
@@ -74,5 +74,6 @@ class MainActivity : ComponentActivity() {
         overlayReady = ClearSightAccessibilityService.instance != null,
         running = ProjectionCaptureService.running,
         lastStopReason = ProjectionCaptureService.lastStopReason,
+        protectedContent = ProjectionCaptureService.running && dev.celestia.clearsight.gpu.CompensationPipeline.protectedNow,
     )
 }

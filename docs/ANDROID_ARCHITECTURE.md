@@ -1,6 +1,6 @@
 # Celestia ClearSight — Future Android Portability Architecture
 
-> **Status:** Design blueprint only (not implemented in this initial web research phase). Informed directly by empirical WebGL2 shader measurements and CPU/GPU benchmarks gathered in ClearSight Optical Lab.
+> **Status:** Original pre-implementation blueprint, kept for its reasoning. The native app now exists; see [ANDROID.md](ANDROID.md) for what was built and measured. In particular, live mode uses single-app MediaProjection with a settle-then-solve GPU Legibility ADMM rather than a per-frame filter, and entire-screen capture is detected and stopped by a recursion guard.
 
 ---
 

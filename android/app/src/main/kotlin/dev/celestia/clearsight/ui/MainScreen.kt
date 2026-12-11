@@ -50,7 +50,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Live status the activity polls from the services. */
-data class LiveStatus(val overlayReady: Boolean, val running: Boolean, val lastStopReason: String?)
+data class LiveStatus(val overlayReady: Boolean, val running: Boolean, val lastStopReason: String?, val protectedContent: Boolean = false)
 
 class MainActions(
     val onProfileChange: (VisionProfile, commit: Boolean) -> Unit,
@@ -156,6 +156,7 @@ private fun LiveTab(profile: VisionProfile, status: LiveStatus, readability: Rea
                 style = MaterialTheme.typography.bodySmall)
         }
         status.lastStopReason?.let { Note(it, Tone.WARN) }
+        if (status.running && status.protectedContent) Note("This app protects what it shows (for example banking or DRM video), so Android hides it from ClearSight. It is shown unchanged.", Tone.INFO)
     }
     if (readability.needsAttention()) ReadabilityCard(readability, actions)
     SilkCard {
@@ -304,10 +305,14 @@ private fun AboutTab() {
         Text("• Works best on light pages. On dark mode, dim text has little room to be sharpened.\n" +
             "• Apps that protect their content (banking, DRM video) appear unchanged.\n" +
             "• Share a single app. Entire-screen sharing is detected and stopped.\n" +
+            "• Turn compensation off while wearing glasses: the filter is designed for the uncorrected eye.\n" +
+            "• Compensation cannot restore detail the eye’s optics remove. When text is too small, the readability check suggests a larger font size, which helps more than a stronger filter.\n" +
             "• Predicted legibility gains come from a computational observer, not from human testing.",
             style = MaterialTheme.typography.bodyMedium)
     }
-    Note("Experimental accessibility research software. Not a medical device. Quicksand font © The Quicksand Project Authors, SIL Open Font License 1.1.")
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
+    Note("Experimental accessibility research software. Not a medical device and not a substitute for prescribed eyewear. Version $version. Quicksand font © The Quicksand Project Authors, SIL Open Font License 1.1.")
 }
 
 private fun ReadabilityGuard.State.needsAttention(): Boolean =

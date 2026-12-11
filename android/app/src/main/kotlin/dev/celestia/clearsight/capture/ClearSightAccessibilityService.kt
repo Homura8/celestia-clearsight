@@ -59,7 +59,8 @@ class ClearSightAccessibilityService : AccessibilityService() {
                 A11yScreenshotProbe(this@ClearSightAccessibilityService).run(display = i.getBooleanExtra("display", false))
             }
         }
-        registerReceiver(r, android.content.IntentFilter("dev.celestia.clearsight.PROBE"), RECEIVER_EXPORTED)
+        // Only shell (adb) and system callers hold DUMP, so no other app can trigger the probe.
+        registerReceiver(r, android.content.IntentFilter("dev.celestia.clearsight.PROBE"), android.Manifest.permission.DUMP, null, RECEIVER_EXPORTED)
         probeReceiver = r
     }
 
@@ -151,6 +152,8 @@ class ClearSightAccessibilityService : AccessibilityService() {
 
     companion object {
         const val TAG = "ClearSightA11y"
+        /** The bound service, cleared in onUnbind/onDestroy, so it never outlives the service. */
+        @android.annotation.SuppressLint("StaticFieldLeak")
         @Volatile var instance: ClearSightAccessibilityService? = null
     }
 }

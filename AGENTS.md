@@ -9,7 +9,7 @@ Before any non-trivial change, inspect the relevant code and docs:
 - `README.md` for architecture layout and local verification commands;
 - `docs/RESEARCH_AND_VALIDATION.md` for optical equations, literature audit findings, benchmark baselines, and documented model assumptions;
 - `docs/COMPENSATION_EFFECTIVENESS.md` for the letter-acuity observer, effectiveness diagnoses, the Legibility design rationale, Phase 2 quality/cost trade-offs, and the human-testing protocol;
-- `docs/ANDROID_ARCHITECTURE.md` for future rootless Android portability constraints;
+- `docs/ANDROID.md` for the native Android app (engine parity contract, capture architecture, measured performance, device validation) and `docs/ANDROID_ARCHITECTURE.md` for the original portability analysis;
 - `src/styles/tokens.css` (and canonical `Homura8/celestiaglow` `DESIGN_LANGUAGE.md`) for the Celestia Design Language v4.0 visual system;
 - `package.json`, `.github/workflows/ci.yml`, `tests/`, and `scripts/` before changing builds, solvers, or verification workflows.
 
@@ -50,6 +50,12 @@ Confidence is not evidence. Verify claims against code, equations, or live execu
   - Require verified `calibratedPpi` provenance for `'calibrated'` scale status (treat legacy metadata without `calibratedPpi` as unverified) and block saving calibration while zoomed or when the card reference exceeds the viewport.
   - Keep calibration sweep previews, per-tile readiness locks, reliability checks, labels, and applied states 100% consistent across all tiles including `0.00 D`; never allow selecting stale tiles under updated labels, and derive consumer preset selection/labels from live shared `OpticalConfig` rather than stale local component state.
 
+- **Android (`android/`):**
+  - Keep the Kotlin engine (`android/engine`) numerically equivalent to the TypeScript reference. After changing `src/optics/`, `src/algorithms/` or `src/metrics/letterAcuity.ts`, regenerate the fixtures (`npx tsx scripts/android/export_parity_fixtures.ts`, `npx tsx scripts/android/export_observer_fixture.ts`) and keep `./gradlew :engine:test` passing; CI fails if committed fixtures are stale. GPU kernels must keep passing the on-device `GpuParityCheck`.
+  - Never add `android.permission.INTERNET`, analytics, or backups of vision settings. Capture only through Android's own MediaProjection consent with a visible foreground notification and Stop action; never draw over solid-black (protected) frames; keep the recursion guard's start-up probe so entire-screen sharing stops before anything visible is drawn.
+  - Judge Android defaults and tiers with the observer at the phone geometry (`scripts/effectiveness/android_*.ts`), including a sharp-sighted viewer, because live compensation is visible to everyone looking at the screen. Keep readability-guard outputs labelled as simulated predictions.
+  - Do not use instrumentation (`connectedAndroidTest`) on a device where the user relies on the accessibility service: it force-stops the app and disables the service. Use the in-process debug `GpuSelfTestReceiver` instead.
+
 ## 4. Design philosophy & accessibility first
 
 - **Celestia Design Language v4.0 (*Frosted Observatory · Luminous Silk Glass*):** Soft pastel light sky and deep plum-indigo dark sky shifted calmly by local sky phase, paired with self-hosted `Quicksand` (`400–700`) and selective warm editorial italic (`--font-serif`).
@@ -74,6 +80,8 @@ npm test
 python3 scripts/cross_validate_reference.py
 npm run test:e2e
 ```
+
+For changes under `android/` (or to the TypeScript code its fixtures come from), also run `cd android && ./gradlew :engine:test :app:lintDebug :app:assembleDebug` (JDK 21), and on a physical device the debug GPU self-test (see `docs/ANDROID.md`).
 
 Run `npm run benchmark` when optical physics or pre-compensation algorithms change, and for compensation changes also run at least `npm run study:effectiveness -- desk-myopia-1.0 --quick` (commit the updated `scripts/effectiveness/results/*.json` when results change). Add focused regression tests (unit, Python reference, or Playwright E2E) whenever fixing a real defect, and keep test names/assertions honest about what is verified.
 

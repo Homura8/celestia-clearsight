@@ -71,9 +71,14 @@ class CompensationPipeline(
     private val thumbH = (captureH + THUMB_STEP - 1) / THUMB_STEP
     private var thumbNew: LinearTexture? = null
     private var thumbSolved: LinearTexture? = null
+    private var thumbBlack: LinearTexture? = null
     private var thumbProgram = 0
     private var diffProgram = 0
     private var diffCounter: Ssbo? = null
+    /** The latest settled frame was solid black (protected content); see [startSolve]. */
+    private var protectedContent: Boolean
+        get() = protectedNow
+        set(v) { protectedNow = v }
     /** Fraction of the screen that changed in the last frame relative to the shown/solving frame. */
     var lastChangedFraction = 1.0; private set
     private val stepRunnable = Runnable { step() }
@@ -86,6 +91,7 @@ class CompensationPipeline(
         diffProgram = GlUtil.computeProgram(GpuKernels.THUMB_DIFF)
         thumbNew = LinearTexture(thumbW, thumbH)
         thumbSolved = LinearTexture(thumbW, thumbH)
+        thumbBlack = LinearTexture(thumbW, thumbH).also { it.upload(FloatArray(thumbW * thumbH * 4)) }
         diffCounter = Ssbo(4)
     }
 
@@ -178,8 +184,15 @@ class CompensationPipeline(
     private fun changedFraction(): Double {
         val a = thumbNew ?: return 1.0
         val b = thumbSolved ?: return 1.0
-        val counter = diffCounter ?: return 1.0
         renderThumb(a)
+        val n = countDiff(a, b, 0.01f) ?: return 1.0
+        lastChangedFraction = n.toDouble() / (thumbW * thumbH)
+        return lastChangedFraction
+    }
+
+    /** Number of thumbnail texels whose luminance differs by more than [thresh] (atomic counter, 4-byte readback). */
+    private fun countDiff(a: LinearTexture, b: LinearTexture, thresh: Float): Long? {
+        val counter = diffCounter ?: return null
         GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
         counter.upload(IntArray(1))
         GLES31.glUseProgram(diffProgram)
@@ -190,12 +203,10 @@ class CompensationPipeline(
         counter.bind(2)
         GLES31.glUniform1i(GLES31.glGetUniformLocation(diffProgram, "uW"), thumbW)
         GLES31.glUniform1i(GLES31.glGetUniformLocation(diffProgram, "uH"), thumbH)
-        GLES31.glUniform1f(GLES31.glGetUniformLocation(diffProgram, "uThresh"), 0.01f)
+        GLES31.glUniform1f(GLES31.glGetUniformLocation(diffProgram, "uThresh"), thresh)
         GLES31.glDispatchCompute((thumbW * thumbH + 255) / 256, 1, 1)
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-        val n = counter.readInts(1)[0].toLong() and 0xffffffffL
-        lastChangedFraction = n.toDouble() / (thumbW * thumbH)
-        return lastChangedFraction
+        return counter.readInts(1)[0].toLong() and 0xffffffffL
     }
 
     /** Re-solve the current content (e.g. after bypass ends or the app becomes visible again). */
@@ -224,7 +235,15 @@ class CompensationPipeline(
         val l = lin ?: return
         if (solvedSeq == contentSeq) { showing = true; requestRedraw(); return }
         solveStart = SystemClock.elapsedRealtimeNanos()
-        thumbSolved?.let { renderThumb(it) }
+        val thumb = thumbSolved
+        thumb?.let { renderThumb(it) }
+        // Apps with FLAG_SECURE (banking, DRM video) reach MediaProjection as solid black frames. Never
+        // draw over them: the overlay stays transparent, so the real app shows unchanged.
+        val lit = thumb?.let { t -> thumbBlack?.let { countDiff(t, it, 0.002f) } }
+        val blackFrame = lit == 0L
+        if (blackFrame != protectedContent) Log.i(TAG, if (blackFrame) "black frame: protected content, showing the app unchanged" else "content visible again")
+        protectedContent = blackFrame
+        if (blackFrame) { solvedSeq = -1; showing = false; requestRedraw(); return }
         decodeInto(l)
         a.begin(l)
         GLES31.glFlush()
@@ -282,7 +301,8 @@ class CompensationPipeline(
         designer.shutdownNow()
         cancelSolve()
         admm?.release(); lin?.release(); out?.release()
-        thumbNew?.release(); thumbSolved?.release(); diffCounter?.release()
+        thumbNew?.release(); thumbSolved?.release(); thumbBlack?.release(); diffCounter?.release()
+        protectedNow = false
         if (thumbProgram != 0) GLES31.glDeleteProgram(thumbProgram)
         if (diffProgram != 0) GLES31.glDeleteProgram(diffProgram)
         if (decode != 0) GLES31.glDeleteProgram(decode)
@@ -295,6 +315,8 @@ class CompensationPipeline(
         const val SETTLE_MS = 150L
         /** Changes below this screen fraction keep the current result on screen (re-solved in the background). */
         const val MINOR_CHANGE_FRACTION = 0.03
+        /** Read by the UI: the captured app currently shows protected (solid black) content. */
+        @Volatile var protectedNow = false
         /** Thumbnail texel = THUMB_STEP x THUMB_STEP device pixels (90 x 200 at 1440 x 3200). */
         const val THUMB_STEP = 16
     }
