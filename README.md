@@ -103,14 +103,18 @@ celestia-clearsight/
 │   ├── legibility.test.ts # Letter-acuity observer + Legibility ADMM/FFT/real-time tier & GPU-parity regression tests (17 tests)
 │   ├── viewingDistance.test.ts # Blind-spot viewing-distance geometry, trial acceptance & feature flag (4 tests)
 │   └── e2e/             # Automated Playwright browser regression suite (+ isolated WebGPU parity project)
+├── android/             # Native Android app (Kotlin): engine/ (JVM optics + Legibility + observer, TS-parity tested)
+│                        #   and app/ (live cross-app compensation, GLES 3.1 compute, Compose UI) — see docs/ANDROID.md
 ├── scripts/
+│   ├── android/                     # Parity fixture exporters for the Android engine (TS reference -> JSON)
 │   ├── cross_validate_reference.py  # Independent Python end-to-end verification (22 checks)
 │   ├── run_benchmark.ts             # Reproducible 3-stimulus × 6-condition pixel-fidelity benchmark CLI
 │   └── effectiveness/               # Letter-acuity effectiveness study, Phase 2 tier/timing scripts & committed results
 └── docs/
     ├── RESEARCH_AND_VALIDATION.md   # Literature review, independent findings, benchmark tables & limits
     ├── COMPENSATION_EFFECTIVENESS.md # Effectiveness diagnosis, observer-based study, Phase 2 optimisation & human protocol
-    └── ANDROID_ARCHITECTURE.md      # Rootless Android accessibility filter portability analysis
+    ├── ANDROID.md                   # Native Android app: architecture, parity, measured performance, device validation, limits
+    └── ANDROID_ARCHITECTURE.md      # Original (pre-implementation) rootless Android portability analysis
 ```
 
 ---
@@ -120,7 +124,8 @@ celestia-clearsight/
 - **Contributor & Agent Architecture Guidance**: [AGENTS.md](AGENTS.md)
 - **Scientific Analysis, Validation & Limitations**: [docs/RESEARCH_AND_VALIDATION.md](docs/RESEARCH_AND_VALIDATION.md)
 - **Compensation Effectiveness & Optimisation Study**: [docs/COMPENSATION_EFFECTIVENESS.md](docs/COMPENSATION_EFFECTIVENESS.md)
-- **Future Android Portability Architecture**: [docs/ANDROID_ARCHITECTURE.md](docs/ANDROID_ARCHITECTURE.md)
+- **Native Android App (live cross-app compensation)**: [docs/ANDROID.md](docs/ANDROID.md)
+- **Original Android Portability Analysis**: [docs/ANDROID_ARCHITECTURE.md](docs/ANDROID_ARCHITECTURE.md)
 
 ---
 
