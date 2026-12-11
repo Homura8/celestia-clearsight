@@ -31,9 +31,10 @@ jobs:
       - name: Check committed parity fixtures match the TypeScript reference
         working-directory: .
         run: |
+          cp -r android/engine/src/test/resources/parity "$RUNNER_TEMP/committed-parity"
           npx tsx scripts/android/export_parity_fixtures.ts
           npx tsx scripts/android/export_observer_fixture.ts
-          git diff --exit-code --stat -- android/engine/src/test/resources/parity
+          npx tsx scripts/android/compare_fixtures.ts "$RUNNER_TEMP/committed-parity" android/engine/src/test/resources/parity
 
       - name: Setup JDK 21
         uses: actions/setup-java@v4
